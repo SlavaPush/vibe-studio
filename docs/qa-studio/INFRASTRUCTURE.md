@@ -94,6 +94,7 @@
 | `DATABASE_URL` | Роль `chat_stage` | Роль `chat_demo_a` |
 | `SUPABASE_STORAGE_BUCKET` | Свой | Свой |
 | `ALLOWED_ORIGINS` | Точный адрес домена | Точный адрес домена |
+| `APP_ENVIRONMENT` | `stage` | `demo-a` |
 
 - Для обоих: `apps/chat/infra/Dockerfile`, контекст `apps/chat`, проверка `/healthz`, автоматический деплой выключен.
 - Render сам задаёт `RENDER`. В этом режиме чат требует `QUOTA_SALT`, ключи двух провайдеров, адрес и ключ хранилища, внешнюю базу и защищённые cookie. `APP_VERSION` не задавать: иначе версия перестанет зависеть от `RENDER_GIT_COMMIT`.
