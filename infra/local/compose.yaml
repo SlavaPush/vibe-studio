@@ -1,0 +1,65 @@
+name: qa-stand
+
+x-chat: &chat
+  image: vibe-chat:${CHAT_SHA:?}
+  pull_policy: never
+  depends_on:
+    postgres:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:10000/healthz', timeout=3)"]
+    interval: 5s
+    timeout: 5s
+    retries: 12
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: vibe
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "vibe"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  prepare-db:
+    image: postgres:17-alpine
+    profiles: [prepare]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      PGDATABASE: vibe
+      CHAT_STAGE_PASSWORD: ${CHAT_STAGE_PASSWORD:?}
+      CHAT_DEMO_A_PASSWORD: ${CHAT_DEMO_A_PASSWORD:?}
+    volumes:
+      - ./prepare-db.sql:/prepare-db.sql:ro
+    command: ["psql", "-X", "-f", "/prepare-db.sql"]
+
+  stage:
+    <<: *chat
+    environment:
+      RENDER_GIT_COMMIT: ${CHAT_SHA:?}
+      DATABASE_URL: postgresql://chat_stage:${CHAT_STAGE_PASSWORD:?}@postgres:5432/vibe
+    ports:
+      - "127.0.0.1:8002:10000"
+
+  demo-a:
+    <<: *chat
+    environment:
+      RENDER_GIT_COMMIT: ${CHAT_SHA:?}
+      DATABASE_URL: postgresql://chat_demo_a:${CHAT_DEMO_A_PASSWORD:?}@postgres:5432/vibe
+    ports:
+      - "127.0.0.1:8004:10000"
+
+volumes:
+  postgres-data:
