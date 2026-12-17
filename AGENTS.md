@@ -4,11 +4,11 @@
 
 | Репозиторий | Что в нём лежит |
 |---|---|
-| `vibe-studio` | Back-office в `apps/office`, QA Studio в `apps/qa`, админка, документация и журнал |
-| `vibe-chat-app` | Чат в `apps/chat`. Создаётся в `QA-0.1` |
-| `vibe-chat-e2e` | Тесты Playwright. Создаётся в `QA-0.4` |
+| `vibe-studio` | Back-office в `apps/office`, QA Studio в `apps/qa`, админка, локальный стенд в `infra/local`, документация и журнал |
+| `vibe-chat-app` | Чат в `apps/chat` |
+| `vibe-chat-e2e` | Тесты Playwright |
 
-До `QA-0.1` чат находится в `apps/chat` репозитория `vibe-studio`. После переноса прежнюю копию не меняй, её удалит `QA-5.2`.
+Прежнюю копию чата в `apps/chat` репозитория `vibe-studio` не меняй, её удалит `QA-5.2`.
 
 ## Кто и как работает
 
