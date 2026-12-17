@@ -48,7 +48,7 @@ services:
   stage:
     <<: *chat
     environment:
-      RENDER_GIT_COMMIT: ${CHAT_SHA:?}
+      APP_ENVIRONMENT: stage
       DATABASE_URL: postgresql://chat_stage:${CHAT_STAGE_PASSWORD:?}@postgres:5432/vibe
     ports:
       - "127.0.0.1:8002:10000"
@@ -56,7 +56,7 @@ services:
   demo-a:
     <<: *chat
     environment:
-      RENDER_GIT_COMMIT: ${CHAT_SHA:?}
+      APP_ENVIRONMENT: demo-a
       DATABASE_URL: postgresql://chat_demo_a:${CHAT_DEMO_A_PASSWORD:?}@postgres:5432/vibe
     ports:
       - "127.0.0.1:8004:10000"

@@ -19,4 +19,4 @@ fi
 source_dir=$(mktemp -d)
 trap 'rm -rf "$source_dir"' EXIT
 git -C "$repo" archive "$CHAT_SHA" apps/chat | tar -x -C "$source_dir"
-docker build -f "$source_dir/apps/chat/infra/Dockerfile" -t "vibe-chat:$CHAT_SHA" "$source_dir/apps/chat"
+docker build -f "$source_dir/apps/chat/infra/Dockerfile" --build-arg "RENDER_GIT_COMMIT=$CHAT_SHA" -t "vibe-chat:$CHAT_SHA" "$source_dir/apps/chat"
