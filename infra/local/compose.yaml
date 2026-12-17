@@ -49,6 +49,8 @@ services:
     <<: *chat
     environment:
       APP_ENVIRONMENT: stage
+      ALLOWED_ORIGINS: https://stage.test
+      TRUST_PROXY_HEADERS: "true"
       DATABASE_URL: postgresql://chat_stage:${CHAT_STAGE_PASSWORD:?}@postgres:5432/vibe
     ports:
       - "127.0.0.1:8002:10000"
@@ -57,9 +59,27 @@ services:
     <<: *chat
     environment:
       APP_ENVIRONMENT: demo-a
+      ALLOWED_ORIGINS: https://demo-a.test
+      TRUST_PROXY_HEADERS: "true"
       DATABASE_URL: postgresql://chat_demo_a:${CHAT_DEMO_A_PASSWORD:?}@postgres:5432/vibe
     ports:
       - "127.0.0.1:8004:10000"
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    ports:
+      - "127.0.0.1:443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs/caddy:/certs:ro
+    networks:
+      default:
+        aliases: [stage.test, demo-a.test]
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
 
 volumes:
   postgres-data:

@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import signal
+import ssl
 import stat
 import subprocess
 import sys
@@ -20,6 +21,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ATTEMPTS = HERE / "attempts"
+ROOT_CA = HERE / "certs" / "rootCA.pem"
+STAND_NETWORK = "qa-stand_default"
 LABEL = "vibe.qa.attempt"
 RUNNER_USER = "1001:1001"
 PROXY_PORT = 3128
@@ -34,13 +37,13 @@ ORDER = ("stale", "blocked", "failed")
 
 @dataclass(frozen=True)
 class Environment:
-    version_url: str
-    network: str
-    target: str
+    host: str
+    caddy_port: int
 
 
 ENVIRONMENTS = {
-    "stage": Environment("http://127.0.0.1:8002/api/version", "qa-stand_default", "stage:10000"),
+    "stage": Environment("stage.test", 8443),
+    "demo-a": Environment("demo-a.test", 8444),
 }
 
 
@@ -53,7 +56,6 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
 stop = threading.Event()
 
 
@@ -84,10 +86,20 @@ def docker(*args: str, timeout: float = 60) -> str:
     return done.stdout + done.stderr if args[0] == "logs" else done.stdout.strip()
 
 
-def read_version(url: str, phase: str) -> dict:
+def make_opener(root_ca: Path) -> urllib.request.OpenerDirector:
+    try:
+        context = ssl.create_default_context(cafile=root_ca)
+    except OSError as error:
+        raise Blocked(f"не загружен {root_ca}, его создаёт команда ./create-certs.sh: {clean(error)}") from error
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), NoRedirect
+    )
+
+
+def read_version(opener: urllib.request.OpenerDirector, url: str, phase: str) -> dict:
     record = {"time": now(), "phase": phase}
     try:
-        with OPENER.open(url, timeout=VERSION_TIMEOUT) as response:
+        with opener.open(url, timeout=VERSION_TIMEOUT) as response:
             data = json.loads(response.read(64 * 1024))
         commit, instance = data["commit"], data["instance"]
         if not isinstance(commit, str | None) or not isinstance(instance, str) or not instance:
@@ -230,7 +242,7 @@ def limits(attempt_id: str, memory: str, cpus: str, pids: int) -> list[str]:
     ]
 
 
-def proxy_args(attempt_id: str, image_id: str, target: str) -> list[str]:
+def proxy_args(attempt_id: str, image_id: str, environment: Environment) -> list[str]:
     return [
         "create",
         "--name", f"qa-{attempt_id}-proxy",
@@ -239,7 +251,8 @@ def proxy_args(attempt_id: str, image_id: str, target: str) -> list[str]:
         "--network", f"qa-{attempt_id}",
         "--network-alias", "proxy",
         "--sysctl", "net.ipv4.ip_forward=0",
-        "--env", f"TARGET={target}",
+        "--env", f"TARGET={environment.host}:443",
+        "--env", f"UPSTREAM={environment.host}:{environment.caddy_port}",
         "--env", f"PORT={PROXY_PORT}",
         "--mount", f"type=bind,source={HERE / 'proxy.mjs'},target=/proxy.mjs,readonly",
         "--entrypoint", "node",
@@ -248,7 +261,7 @@ def proxy_args(attempt_id: str, image_id: str, target: str) -> list[str]:
     ]
 
 
-def test_args(attempt_id: str, image_id: str, target: str, results: Path) -> list[str]:
+def test_args(attempt_id: str, image_id: str, environment: Environment, results: Path) -> list[str]:
     return [
         "create",
         "--name", f"qa-{attempt_id}-test",
@@ -258,8 +271,10 @@ def test_args(attempt_id: str, image_id: str, target: str, results: Path) -> lis
         "--network", f"qa-{attempt_id}",
         "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m",
         "--env", "HOME=/tmp",
-        "--env", f"BASE_URL=http://{target}",
+        "--env", f"BASE_URL=https://{environment.host}",
         "--env", f"PROXY_SERVER=http://proxy:{PROXY_PORT}",
+        "--env", "NODE_EXTRA_CA_CERTS=/rootCA.pem",
+        "--mount", f"type=bind,source={ROOT_CA},target=/rootCA.pem,readonly",
         "--mount", f"type=bind,source={results},target=/e2e/results",
         image_id,
     ]
@@ -278,8 +293,8 @@ def start_proxy(attempt_id: str, image_id: str, environment: Environment) -> Non
         "--label", f"{LABEL}={attempt_id}",
         f"qa-{attempt_id}",
     )
-    docker(*proxy_args(attempt_id, image_id, environment.target))
-    docker("network", "connect", environment.network, name)
+    docker(*proxy_args(attempt_id, image_id, environment))
+    docker("network", "connect", STAND_NETWORK, name)
     docker("start", name)
     deadline = time.monotonic() + 15
     while "ready" not in docker("logs", name).splitlines():
@@ -351,9 +366,10 @@ def cleanup(attempt_id: str) -> list[str]:
 def perform(attempt: dict, directory: Path, problems: list[str]) -> None:
     environment = ENVIRONMENTS[attempt["environment"]]
     attempt_id, versions = attempt["id"], attempt["versions"]
+    opener = make_opener(ROOT_CA)
 
     def watch(phase: str) -> dict:
-        versions.append(read_version(environment.version_url, phase))
+        versions.append(read_version(opener, f"https://{environment.host}/api/version", phase))
         return versions[-1]
 
     watch("before")
@@ -367,7 +383,7 @@ def perform(attempt: dict, directory: Path, problems: list[str]) -> None:
     try:
         start_proxy(attempt_id, image_id, environment)
         check_stop()
-        docker(*test_args(attempt_id, image_id, environment.target, results))
+        docker(*test_args(attempt_id, image_id, environment, results))
         check_stop()
         attempt["exit_code"] = run_test(name, directory / "output.log", watch)
     except Blocked as error:

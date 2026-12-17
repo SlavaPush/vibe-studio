@@ -2,6 +2,7 @@ import http.client
 import json
 import os
 import socket
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -150,16 +151,9 @@ class Upstream(BaseHTTPRequestHandler):
             self.send_header("content-length", "0")
             self.end_headers()
             return
-        body = json.dumps(bodies.get(self.path, {"path": self.path, "host": self.headers["host"]})).encode()
+        body = json.dumps(bodies.get(self.path)).encode()
         self.send_response(200)
         self.send_header("content-length", str(len(body) + (self.path == "/cut")))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers["content-length"]))
-        self.send_response(201)
-        self.send_header("content-length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
@@ -182,8 +176,36 @@ class ServerTest(unittest.TestCase):
 
 
 class VersionTest(ServerTest):
-    def read(self, path):
-        return run_attempt.read_version(f"http://{self.target}{path}", "before")
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.certificate, other = (cls.create_certificate(Path(directory.name) / name) for name in ("server", "other"))
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cls.certificate, cls.certificate.with_suffix(".key"))
+        cls.server.socket = context.wrap_socket(cls.server.socket, server_side=True)
+        cls.opener, cls.other_opener = run_attempt.make_opener(cls.certificate), run_attempt.make_opener(other)
+
+    @staticmethod
+    def create_certificate(path):
+        subprocess.run(
+            [
+                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=test",
+                "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", path.with_suffix(".key"), "-out", path,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        return path
+
+    def read(self, path, opener=None):
+        return run_attempt.read_version(opener or self.opener, f"https://{self.target}{path}", "before")
+
+    def test_certificate_is_checked(self):
+        self.assertIn("CERTIFICATE_VERIFY_FAILED", self.read("/version", self.other_opener)["error"])
+        with self.assertRaisesRegex(run_attempt.Blocked, "create-certs.sh"):
+            run_attempt.make_opener(self.certificate.with_name("missing"))
 
     def test_read(self):
         self.assertEqual(self.read("/version") | {"time": ""}, version() | {"phase": "before", "time": ""})
@@ -193,7 +215,7 @@ class VersionTest(ServerTest):
         for path in ("/old", "/redirect", "/cut"):
             with self.subTest(path):
                 self.assertIn("error", self.read(path))
-        self.assertIn("error", run_attempt.read_version("http://127.0.0.1:1/version", "before"))
+        self.assertIn("error", run_attempt.read_version(self.opener, "https://127.0.0.1:1/version", "before"))
 
 
 class ProxyTest(ServerTest):
@@ -202,7 +224,12 @@ class ProxyTest(ServerTest):
             self.port = free.getsockname()[1]
         process = subprocess.Popen(
             ["node", str(run_attempt.HERE / "proxy.mjs")],
-            env={"PATH": os.environ["PATH"], "TARGET": self.target, "PORT": str(self.port)},
+            env={
+                "PATH": os.environ["PATH"],
+                "TARGET": "stage.test:443",
+                "UPSTREAM": self.target,
+                "PORT": str(self.port),
+            },
             stdout=subprocess.PIPE,
             text=True,
         )
@@ -211,49 +238,30 @@ class ProxyTest(ServerTest):
         self.addCleanup(process.kill)
         self.assertEqual(process.stdout.readline(), "ready\n")
 
-    def request(self, method, url, body=None):
+    def connect(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         self.addCleanup(connection.close)
-        connection.request(method, url, body)
-        response = connection.getresponse()
-        return response.status, response.read()
+        return connection
 
-    def test_target_allowed(self):
-        status, body = self.request("GET", f"http://{self.target}/page?a=1")
-        self.assertEqual((status, json.loads(body)), (200, {"path": "/page?a=1", "host": self.target}))
-        self.assertEqual(self.request("POST", f"http://{self.target}/", b"data"), (201, b"data"))
-
-    def test_other_addresses_denied(self):
-        host, port = self.target.split(":")
-        for url in (
-            "http://example.com/",
-            f"http://{host}:1/",
-            f"http://{host}/",
-            f"http://localhost:{port}/",
-            f"http://{self.target}@example.com/",
-            f"https://{self.target}/",
-            "/",
-        ):
+    def test_without_tunnel_denied(self):
+        for url in ("http://stage.test/", "http://stage.test:443/", "https://stage.test/", f"http://{self.target}/", "/"):
             with self.subTest(url):
-                self.assertEqual(self.request("GET", url)[0], 403)
-
-    def test_redirect_is_returned_to_client(self):
-        self.assertEqual(self.request("GET", f"http://{self.target}/redirect")[0], 302)
+                connection = self.connect()
+                connection.request("GET", url)
+                self.assertEqual(connection.getresponse().status, 403)
 
     def test_connect(self):
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        self.addCleanup(connection.close)
-        host, port = self.target.split(":")
-        connection.set_tunnel(host, int(port))
+        connection = self.connect()
+        connection.set_tunnel("stage.test", 443)
         connection.request("GET", "/version")
         self.assertEqual(json.loads(connection.getresponse().read()), version())
 
     def test_connect_denied(self):
-        for host, port in (("example.com", 443), ("127.0.0.1", 1), ("localhost", int(self.target.split(":")[1]))):
-            with self.subTest(host):
-                connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-                self.addCleanup(connection.close)
-                connection.set_tunnel(host, port)
+        host, port = self.target.split(":")
+        for address in (("demo-a.test", 443), ("stage.test", 80), ("example.com", 443), (host, int(port))):
+            with self.subTest(address):
+                connection = self.connect()
+                connection.set_tunnel(*address)
                 with self.assertRaisesRegex(OSError, "403"):
                     connection.request("GET", "/")
 
