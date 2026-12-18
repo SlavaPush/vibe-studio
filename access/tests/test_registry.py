@@ -88,7 +88,7 @@ def grant_logins():
 def setUpModule():
     STAND["id"] = docker(
         "run", "-d", "--rm", "--pull", "never",
-        "--label", "vibe.access.test",
+        "--label", "vibe.access.test", "--label", "codex.qa-2-6",
         "-p", "127.0.0.1::5432",
         "--tmpfs", "/var/lib/postgresql/data",
         "-e", f"POSTGRES_PASSWORD={PASSWORDS['postgres']}",
@@ -305,6 +305,12 @@ def permission_calls():
         "environments.current()": (
             "SELECT * FROM environments.current()", None, {"office", "qa_api", "qa_runner", "registry_admin"},
         ),
+        "environments.stage_queue()": ("SELECT * FROM environments.stage_queue()", None, {"qa_api", "qa_runner"}),
+        "environments.take_stage(text,text)": (
+            "SELECT environments.take_stage('run_test', 'Участник')", None, {"qa_runner"},
+        ),
+        "environments.renew_stage(text)": ("SELECT environments.renew_stage('run_test')", None, {"qa_runner"}),
+        "environments.release_stage(text)": ("SELECT environments.release_stage('run_test')", None, {"qa_runner"}),
         "environments.register(text,text,text,text,text,text)": (
             "SELECT environments.register('demo-a', 'https://demo-a.test', %s, %s, 'register', NULL)",
             (sha(), sha()),
@@ -381,9 +387,10 @@ class Permissions(RegistryCase):
                 ("access", "settings"),
                 ("access", "migrations"),
                 ("environments", "versions"),
+                ("environments", "stage_requests"),
             },
         )
-        self.assertEqual(sequences, {"access.events_id_seq"})
+        self.assertEqual(sequences, {"access.events_id_seq", "environments.stage_requests_request_no_seq"})
         for role in APP_ROLES:
             with connect(role) as conn:
                 for table in sorted(tables):

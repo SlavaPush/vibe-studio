@@ -32,7 +32,7 @@ def validate(target, scenario_id, user_count, test_sha):
         raise Blocked("неверное число тестовых пользователей для сценария")
 
 
-def perform(conn, attempt: dict, directory: Path) -> None:
+def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None) -> None:
     environment = sandbox.ENVIRONMENTS[attempt["environment"]]
     target = attempt["target"]
     attempt_id, versions = attempt["id"], attempt["versions"]
@@ -48,7 +48,10 @@ def perform(conn, attempt: dict, directory: Path) -> None:
         record = read_version(opener, f"{url}/api/version", phase)
         versions.append(record)
         if phase != "during":
-            registry.measure(conn, target, record)
+            with conn.transaction():
+                if lease:
+                    lease.check(conn)
+                registry.measure(conn, target, record)
         return record
 
     watch("before")
@@ -62,12 +65,20 @@ def perform(conn, attempt: dict, directory: Path) -> None:
         results.mkdir()
         name = f"qa-{attempt_id}-test"
         image_id = attempt["image"]["id"]
+        if lease:
+            if lease.image and lease.image != image_id:
+                raise Blocked("образ исходного запуска недоступен")
+            if lease.file_sha256 and lease.file_sha256 != attempt["file_sha256"]:
+                raise Blocked("хеш файла не совпадает с сохранённым")
+            lease.check(conn)
         sandbox.check_stop()
         sandbox.start_proxy(attempt_id, image_id, environment)
         sandbox.check_stop()
         sandbox.docker(*sandbox.test_args(attempt_id, image_id, environment, scenario))
         sandbox.check_stop()
-        users = registry.create_users(conn, directory, attempt["environment"], attempt["user_count"])
+        users = registry.create_users(conn, directory, attempt["environment"], attempt["user_count"], lease)
+        if lease:
+            lease.check(conn)
         sandbox.check_stop()
         attempt["exit_code"] = sandbox.run_test(name, directory / "output.log", watch, users)
         sandbox.collect_results(attempt_id, results, users)
@@ -81,11 +92,14 @@ def perform(conn, attempt: dict, directory: Path) -> None:
             attempt["registry_changed"] = True
 
 
-def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_count: int) -> tuple[dict, Path]:
+def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_count: int,
+                lease: registry.Lease | None = None) -> tuple[dict, Path]:
     validate(target, scenario_id, user_count, test_sha)
     if not conn.autocommit or conn.info.user != "qa_runner":
         raise Blocked("нужно подключение qa_runner с autocommit")
-    attempt_id = "att_" + secrets.token_hex(12)
+    attempt_id = lease.attempt_id if lease else "att_" + secrets.token_hex(12)
+    if not re.fullmatch("att_[0-9a-f]{24}", attempt_id):
+        raise Blocked("неверный идентификатор попытки")
     directory = ATTEMPTS / attempt_id
     directory.mkdir(mode=0o700, parents=True)
     attempt = {
@@ -107,14 +121,15 @@ def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_cou
     }
     problems = []
     try:
-        perform(conn, attempt, directory)
+        sandbox.check_stop()
+        perform(conn, attempt, directory, lease)
     except Blocked as error:
         problems.append(str(error))
     except Exception as error:
         problems.append(f"ошибка исполнителя ({type(error).__name__})")
     finally:
         try:
-            errors = registry.revoke_users(conn, directory / "users.json")
+            errors = registry.revoke_users(conn, directory / "users.json") if user_count else []
         finally:
             cleanup_errors = sandbox.cleanup(attempt_id)
         errors.extend(cleanup_errors)
@@ -136,12 +151,18 @@ def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_cou
         attempt["result"] = "stale"
         attempt["reasons"].insert(0, {"result": "stale", "reason": "запись среды в реестре изменилась"})
     attempt["finished_at"] = now()
-    registry.save(directory / "attempt.json", attempt)
+    if lease:
+        with conn.transaction():
+            if lease.lock(conn):
+                registry.save(directory / "attempt.json", attempt)
+    else:
+        registry.save(directory / "attempt.json", attempt)
     return attempt, directory
 
 
 def recover(conn) -> list[str]:
     errors = sandbox.cleanup()
+    registry.revoke_pending(conn)
     for path in ATTEMPTS.glob("*/users.json"):
-        errors.extend(registry.revoke_users(conn, path))
+        errors.extend(registry.update_copy(conn, path))
     return errors

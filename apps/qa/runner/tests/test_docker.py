@@ -18,7 +18,7 @@ from apps.qa.runner import attempt, catalog, checks, registry, sandbox
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[3]
 CHAT_SHA = secrets.token_hex(20)
-LABEL = "codex.qa-2-5"
+LABEL = "codex.qa-2-6"
 docker = sandbox.docker
 
 
@@ -36,12 +36,13 @@ def port(container, number):
     return value
 
 
-class Containers(unittest.TestCase):
+class DockerCase(unittest.TestCase):
+    login_delay = 0
     @classmethod
     def setUpClass(cls):
         cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory(dir=TESTS)))
         suffix = secrets.token_hex(6)
-        cls.network = f"codex-qa-2-5-{suffix}"
+        cls.network = f"codex-qa-2-6-{suffix}"
         cls.label = f"{LABEL}.runner.{suffix}"
         cls.enterClassContext(patch.multiple(
             sandbox, docker=tagged, STAND_NETWORK=cls.network, LABEL=cls.label,
@@ -135,10 +136,12 @@ ENV TEST_SHA={cls.sha}
             "-p", "127.0.0.1::8443", "-p", "127.0.0.1::8444",
             "-v", f"{key}:/key.pem:ro", "-v", f"{sandbox.ROOT_CA}:/cert.pem:ro",
             "-v", f"{TESTS}/environments.mjs:/server.mjs:ro",
-            "-e", f"CHAT_SHA={CHAT_SHA}", "node:24-alpine", "node", "/server.mjs",
+            "-e", f"CHAT_SHA={CHAT_SHA}", "-e", f"LOGIN_DELAY={cls.login_delay}", "node:24-alpine", "node", "/server.mjs",
         )
         addresses = {f"https://{env.host}/api/version": f"https://127.0.0.1:{port(cls.server, env.caddy_port)}/api/version"
                      for env in sandbox.ENVIRONMENTS.values()}
+
+        cls.addresses = addresses
 
         def read(opener, url, phase):
             return checks.read_version(opener, addresses[url], phase)
@@ -166,6 +169,8 @@ ENV TEST_SHA={cls.sha}
             self.assertEqual(docker(*command, "-q", "--filter", f"label={self.label}"), "")
         self.assertEqual(db.run("postgres", "SELECT count(*) FROM access.accounts WHERE state = 'active'"), [(0,)])
 
+
+class Containers(DockerCase):
     def test_catalog_and_permissions(self):
         self.assertFalse(self.disabled)
         for query in ("SELECT login FROM access.accounts", "SELECT * FROM access.login_lookup('a')",
@@ -215,6 +220,10 @@ ENV TEST_SHA={cls.sha}
                     saved = json.loads((output.parent / "users.json").read_bytes())
                     self.assertEqual(len(saved["accounts"]), count)
                     self.assertIsNone(saved["revoked_at"])
+                    rows = db.run("qa_runner", """
+                        SELECT account_id::text FROM qa.attempt_users WHERE attempt_id = %s AND revoked_at IS NULL
+                    """, (output.parent.name,))
+                    self.assertEqual({r[0] for r in rows}, {a["account_id"] for a in saved["accounts"]})
                     for user, account in zip(users, saved["accounts"]):
                         login, state, quota = db.run("postgres", """
                             SELECT login, state, messages_allowed FROM access.accounts WHERE id = %s
@@ -300,6 +309,28 @@ ENV TEST_SHA={cls.sha}
             result, _ = self.run_one("login", 1)
             start.assert_not_called()
         self.assertEqual(result["result"], "blocked")
+        self.assertEqual(db.run("qa_runner", "SELECT count(*) FROM qa.attempt_users WHERE revoked_at IS NULL"), [(0,)])
+
+    def test_unlinked_account_expires(self):
+        db.run("postgres", "REVOKE INSERT ON qa.attempt_users FROM qa_runner")
+        try:
+            with patch.object(sandbox, "run_test") as start:
+                result, _ = self.run_one("login", 1)
+                self.assertEqual(result["result"], "blocked")
+                start.assert_not_called()
+        finally:
+            db.run("postgres", "GRANT INSERT ON qa.attempt_users TO qa_runner")
+        _, account = db.create_test_record("stage")
+        try:
+            self.assertEqual(db.run("postgres", """
+                SELECT expires_at - created_at = interval '30 minutes'
+                FROM access.accounts WHERE id = %s
+            """, (account,)), [(True,)])
+            self.assertEqual(db.run("qa_runner", "SELECT account_id FROM qa.attempt_users WHERE account_id = %s", (account,)), [])
+            db.run("postgres", "UPDATE access.accounts SET expires_at = now() WHERE id = %s", (account,))
+            self.assertEqual(db.run("qa_runner", "SELECT state FROM access.account_status(%s)", (account,)), [("expired",)])
+        finally:
+            db.revoke_test_record(account)
 
     def test_error_after_creation(self):
         with patch.object(sandbox, "run_test", side_effect=OSError):

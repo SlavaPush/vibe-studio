@@ -212,7 +212,7 @@ def test_expiry_and_registry_timeout(user, db):
 
 
 def test_permissions_and_migration(db):
-    assert db.execute("SELECT name FROM qa.migrations").fetchall() == [("0001_qa",)]
+    assert db.execute("SELECT name FROM qa.migrations ORDER BY name").fetchall() == [("0001_qa",), ("0002_queue",)]
     assert db.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_owner'").fetchone() == (False,)
     for schema in ("chat_stage", "chat_demo_a"):
         db.execute(f"CREATE TABLE IF NOT EXISTS {schema}.private (id int)")
@@ -220,7 +220,7 @@ def test_permissions_and_migration(db):
         with registry.connect(role) as conn:
             for table in (
                 "access.accounts", "access.events", "access.settings", "access.applications", "access.migrations",
-                "environments.versions", "chat_stage.private", "chat_demo_a.private",
+                "environments.versions", "environments.stage_requests", "chat_stage.private", "chat_demo_a.private",
             ):
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     conn.execute(f"SELECT * FROM {table}")
@@ -229,6 +229,11 @@ def test_permissions_and_migration(db):
                     conn.execute(command)
     for role, query in (
         ("qa_api", "DELETE FROM qa.saved_scenarios"), ("qa_api", "DELETE FROM qa.measurements"),
+        ("qa_api", "UPDATE qa.runner SET heartbeat = now()"), ("qa_api", "DELETE FROM qa.attempt_users"),
+        ("qa_api", "UPDATE qa.attempts SET lease_until = NULL"), ("qa_api", "SELECT * FROM qa.attempt_users"),
+        ("qa_api", "SELECT environments.take_stage('run_test', 'Участник')"),
+        ("qa_runner", "UPDATE qa.runs SET target = '{}'"), ("qa_runner", "DELETE FROM qa.profiles"),
+        ("qa_runner", "UPDATE qa.runs SET suspension_seq = 0"), ("qa_runner", "SELECT login FROM access.accounts"),
         ("qa_runner", "SELECT * FROM qa.sessions"), ("qa_runner", "SELECT * FROM qa.accepted_actions"),
     ):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
