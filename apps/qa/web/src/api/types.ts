@@ -222,6 +222,112 @@ export interface QaEvent {
   detail: string
 }
 
+export const ATTEMPT_STATUSES = ['running', 'finished', 'cancelled'] as const
+export type AttemptStatus = (typeof ATTEMPT_STATUSES)[number]
+
+export const ATTEMPT_RESULTS = ['stale', 'blocked', 'failed', 'passed'] as const
+export type AttemptResult = (typeof ATTEMPT_RESULTS)[number]
+
+export const ATTEMPT_CATEGORIES = ['assertion', 'environment', 'test', 'unknown'] as const
+export type AttemptCategory = (typeof ATTEMPT_CATEGORIES)[number]
+
+export const SCENARIO_RESULTS = ['passed', 'failed', 'blocked', 'stale', 'skipped', 'missing'] as const
+export type ScenarioResultValue = (typeof SCENARIO_RESULTS)[number]
+
+export const SCENARIO_CATEGORIES = ['product', 'test', 'environment', 'unknown'] as const
+export type ScenarioCategory = (typeof SCENARIO_CATEGORIES)[number]
+
+export const EVIDENCE_KINDS = ['attempt', 'report', 'screenshot', 'trace'] as const
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number]
+
+export const EVIDENCE_STATUSES = ['pending', 'available', 'withheld', 'expired'] as const
+export type EvidenceStatus = (typeof EVIDENCE_STATUSES)[number]
+
+export const EVIDENCE_REASONS = ['missing', 'corrupt', 'unsafe', 'too_large', 'expired'] as const
+export type EvidenceReason = (typeof EVIDENCE_REASONS)[number]
+
+export const CALL_OUTCOMES = ['ok', 'failed', 'unknown'] as const
+export type CallOutcome = (typeof CALL_OUTCOMES)[number]
+
+export interface Attempt {
+  id: string
+  run_id: string
+  scenario_id: string
+  number: 1 | 2
+  status: AttemptStatus
+  result: AttemptResult | null
+  started_at: string
+  finished_at: string | null
+  duration_ms: number | null
+  assertion_id: string | null
+  expected: string | null
+  actual: string | null
+  category: AttemptCategory | null
+  reasons: string[]
+  steps: string[]
+}
+
+export interface ScenarioResult {
+  scenario_id: string
+  result: ScenarioResultValue
+  category: ScenarioCategory | null
+  flaky: boolean
+  reasons: string[]
+}
+
+export interface Evidence {
+  id: string
+  run_id: string
+  attempt_id: string
+  kind: EvidenceKind
+  size_bytes: number | null
+  sha256: string | null
+  created_at: string
+  available_at: string | null
+  expires_at: string | null
+  status: EvidenceStatus
+  reason: EvidenceReason | null
+}
+
+export interface ModelCall {
+  model: string
+  input_tokens: number | null
+  output_tokens: number | null
+  cost_usd: number | null
+  outcome: CallOutcome
+}
+
+export interface ChatCall {
+  attempt_id: string
+  model: string | null
+  sent: 0 | 1 | null
+  response_ms: number | null
+  cost_usd: number | null
+}
+
+export interface Usage {
+  calls: ModelCall[]
+  cost_usd: number | null
+  chat: ChatCall[] | null
+}
+
+export interface Timing {
+  queue_ms: number | null
+  generation_ms: number | null
+  execution_ms: number | null
+  human_wait_ms: number | null
+}
+
+export interface Report {
+  run_id: string
+  attempts: Attempt[]
+  results: ScenarioResult[]
+  files: Evidence[]
+  explanation: string | null
+  usage: Usage
+  timing: Timing
+}
+
 export interface ApiError {
   code: string
   message: string

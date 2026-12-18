@@ -7,6 +7,7 @@ import type {
   Overview,
   Participant,
   RepeatRun,
+  Report,
   Run,
   SessionRequest,
   Task,
@@ -125,6 +126,24 @@ export const listRuns = (taskId?: string) =>
   getJson<Run[]>(taskId ? `/api/runs?task_id=${id(taskId)}` : '/api/runs')
 
 export const getRun = (runId: string) => getJson<Run>(`/api/runs/${id(runId)}`)
+
+export const getReport = (runId: string) => getJson<Report>(`/api/runs/${id(runId)}/report`)
+
+export const fileUrl = (runId: string, fileId: string) => `/api/runs/${id(runId)}/files/${id(fileId)}`
+
+function attachmentName(header: string | null): string | null {
+  const match = header ? /filename="?([^";]+)"?/i.exec(header) : null
+  return match ? match[1] : null
+}
+
+export async function downloadFile(runId: string, fileId: string): Promise<{ blob: Blob; name: string | null }> {
+  const response = await request(fileUrl(runId, fileId))
+  try {
+    return { blob: await response.blob(), name: attachmentName(response.headers.get('Content-Disposition')) }
+  } catch {
+    throw networkError()
+  }
+}
 
 export const createTask = (body: Keyed<CreateSavedTask>) => postJson<Task>('/api/tasks', body)
 

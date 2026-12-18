@@ -1,6 +1,7 @@
 import { vi } from 'vitest'
 import type { QaEvent } from '@/api/types'
 import raw from '@/mocks/contract-examples.json'
+import { emptyReport } from '../../scripts/mock-reports.ts'
 
 export const examples = raw as unknown as Record<string, any[]>
 
@@ -71,6 +72,8 @@ export function fakeApi() {
     calls.push(call)
     const handler = routes.get(`${call.method} ${call.path}`)
     if (handler) return handler(call)
+    const report = /^\/api\/runs\/([^/]+)\/report$/.exec(call.path)
+    if (call.method === 'GET' && report) return json(200, emptyReport(decodeURIComponent(report[1])))
     if (call.path.endsWith('/events')) {
       const stream = new FakeStream()
       streams.set(call.path, [...(streams.get(call.path) ?? []), stream])

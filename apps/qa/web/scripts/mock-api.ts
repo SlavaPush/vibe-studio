@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
+import { emptyReport, sampleReport } from './mock-reports.ts'
 
 type Json = Record<string, any>
 
@@ -40,7 +41,8 @@ function createState(examples: Json) {
       seqs.set(event.task_id, event.seq)
     }
   }
-  return { overview, tasks, runs, events, seqs, nextId: 100 }
+  const reports = new Map<string, Json>(empty ? [] : [['run_1', sampleReport(examples)], ['run_2', emptyReport('run_2')]])
+  return { overview, tasks, runs, reports, events, seqs, nextId: 100 }
 }
 
 export function mockApi(): Plugin {
@@ -71,13 +73,101 @@ export function mockApi(): Plugin {
     emit(run.task_id, 'run_changed', run.id, status, null, status)
   }
 
+  const reportOf = (runId: string) => {
+    let report = state.reports.get(runId)
+    if (!report) {
+      report = emptyReport(runId)
+      state.reports.set(runId, report)
+    }
+    return report
+  }
+
+  const observe = (run: Json, phase: string) => {
+    run.observations.push({ at: now(), phase, commit: run.target.commit_sha, instance: 'process-2', error: null })
+  }
+
+  const start = (run: Json) => {
+    const sample = examples.Run[1]
+    observe(run, 'before')
+    changeRun(run, 'running', { started_at: now(), image: sample.image, playwright: sample.playwright, chromium: sample.chromium })
+    const report = reportOf(run.id)
+    state.nextId += 1
+    const attempt = { ...structuredClone(examples['Attempt[]'][1][3]), id: `att_${state.nextId}`, run_id: run.id, started_at: now() }
+    report.attempts.push(attempt)
+    report.timing.queue_ms = Date.parse(run.started_at) - Date.parse(run.created_at)
+    emit(run.task_id, 'attempt_changed', attempt.id, 'running', null, `Начат ${attempt.scenario_id}.`)
+  }
+
+  const finish = (run: Json) => {
+    const report = reportOf(run.id)
+    const attempt = report.attempts.find((item: Json) => item.status === 'running')
+    if (attempt) {
+      Object.assign(attempt, { status: 'finished', result: 'passed', finished_at: now(), duration_ms: Date.now() - Date.parse(attempt.started_at) })
+      emit(run.task_id, 'attempt_changed', attempt.id, 'finished', null, `Завершён ${attempt.scenario_id}.`)
+      report.results = [{ scenario_id: attempt.scenario_id, result: 'passed', category: null, flaky: false, reasons: [] }]
+    }
+    observe(run, 'after')
+    changeRun(run, 'finished', { finished_at: now(), conclusion: 'pass', reasons: [] })
+    Object.assign(report.timing, { execution_ms: Date.parse(run.finished_at) - Date.parse(run.started_at), generation_ms: 0, human_wait_ms: 0 })
+    if (!attempt) return
+    state.nextId += 1
+    const created = now()
+    const file = {
+      ...structuredClone(examples.Evidence[0]),
+      id: `fil_${state.nextId}`,
+      run_id: run.id,
+      attempt_id: attempt.id,
+      created_at: created,
+      available_at: new Date(Date.now() + 10_000).toISOString().replace(/\.\d+Z$/, 'Z'),
+      expires_at: new Date(Date.now() + 14 * 86_400_000).toISOString().replace(/\.\d+Z$/, 'Z'),
+      status: 'pending',
+    }
+    report.files.push(file)
+    emit(run.task_id, 'file_changed', file.id, 'pending', null, 'Файл зарегистрирован.')
+    setTimeout(() => {
+      file.status = 'available'
+      emit(run.task_id, 'file_changed', file.id, 'available', null, 'Файл доступен.')
+    }, 10_000)
+  }
+
   const progress = (run: Json) => {
     const steps: [number, () => void][] = [
       [4000, () => run.target.environment === 'stage' && !run.cancel && changeRun(run, 'waiting_environment')],
-      [9000, () => !run.cancel && changeRun(run, 'running', { started_at: now() })],
-      [16000, () => !run.cancel && changeRun(run, 'finished', { finished_at: now(), conclusion: 'pass', reasons: [] })],
+      [9000, () => !run.cancel && start(run)],
+      [16000, () => !run.cancel && finish(run)],
     ]
     for (const [delay, step] of steps) setTimeout(step, delay)
+  }
+
+  const cancelAttempt = (run: Json) => {
+    const attempt = reportOf(run.id).attempts.find((item: Json) => item.status === 'running')
+    if (!attempt) return
+    Object.assign(attempt, { status: 'cancelled', finished_at: now(), duration_ms: Date.now() - Date.parse(attempt.started_at), reasons: ['user_cancelled'] })
+    emit(run.task_id, 'attempt_changed', attempt.id, 'cancelled', null, 'user_cancelled')
+  }
+
+  const download = (res: ServerResponse, runId: string, fileId: string) => {
+    const report = state.reports.get(runId)
+    const file = report?.files.find((item: Json) => item.id === fileId)
+    if (!file) return apiError(res, 404, 'not_found', 'Объект не найден.')
+    if (file.status === 'expired' || (file.expires_at && Date.parse(file.expires_at) <= Date.now())) {
+      return apiError(res, 410, 'file_expired', 'Срок хранения файла истёк.')
+    }
+    if (file.status === 'withheld') return apiError(res, 403, 'file_withheld', 'Выдача файла запрещена проверкой.')
+    if (file.status !== 'available' || (file.available_at && Date.parse(file.available_at) > Date.now())) {
+      return apiError(res, 409, 'file_pending', 'Файл ещё проверяется.', {})
+    }
+    const attempt = report!.attempts.find((item: Json) => item.id === file.attempt_id)
+    const ext = { attempt: 'json', report: 'json', screenshot: 'png', trace: 'zip' }[file.kind as string] ?? 'bin'
+    const type = { json: 'application/json', png: 'image/png', zip: 'application/zip' }[ext] ?? 'application/octet-stream'
+    const body = ext === 'json' ? JSON.stringify(file.kind === 'attempt' ? attempt : { mock: true }, null, 2) : `mock ${file.kind} ${file.id}`
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Content-Disposition': `attachment; filename="${file.kind}.${ext}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    })
+    res.end(body)
   }
 
   const participantOf = (req: IncomingMessage) => {
@@ -193,6 +283,13 @@ export function mockApi(): Plugin {
         return [201, created]
       })
     }
+    const runRead = /^\/api\/runs\/([^/]+)\/(report|files\/([^/]+))$/.exec(url.pathname)
+    if (req.method === 'GET' && runRead) {
+      const runId = decodeURIComponent(runRead[1])
+      if (!state.runs.some((item) => item.id === runId)) return apiError(res, 404, 'not_found', 'Объект не найден.')
+      if (runRead[2] === 'report') return send(res, 200, reportOf(runId))
+      return download(res, runId, decodeURIComponent(runRead[3]))
+    }
     const runAction = /^\/api\/runs\/([^/]+)\/(cancel|repeat)$/.exec(url.pathname)
     if (req.method === 'POST' && runAction) {
       const run = state.runs.find((item) => item.id === decodeURIComponent(runAction[1]))
@@ -210,7 +307,11 @@ export function mockApi(): Plugin {
           run.cancel = { actor: who, at: now(), reason: 'user_cancelled' }
           run.version += 1
           emit(run.task_id, 'cancel_requested', run.id, run.status, who, 'user_cancelled')
-          setTimeout(() => changeRun(run, 'cancelled', { finished_at: now(), reasons: ['user_cancelled'] }), 3000)
+          setTimeout(() => {
+            if (run.status === 'cancelled' || run.status === 'finished') return
+            cancelAttempt(run)
+            changeRun(run, 'cancelled', { finished_at: now(), reasons: ['user_cancelled'] })
+          }, 3000)
           return [200, structuredClone(run)]
         }
         const env = state.overview.environments.find((item: Json) => item.environment === body.environment)
