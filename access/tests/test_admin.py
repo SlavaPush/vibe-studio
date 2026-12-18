@@ -325,7 +325,10 @@ class ListAndLog(AdminCase):
         test_login, test_id = create_test_record("stage")
         finish("chat_stage", test_id, 1, True)
         self.assertEqual(rows_of(self.admin("log", test_login).stdout), [])
-        self.assertEqual([row[4:6] for row in rows_of(self.admin("log", test_login, "--tests").stdout)], [["login", test_login]])
+        self.assertEqual(
+            [row[4:6] for row in rows_of(self.admin("log", test_login, "--tests").stdout)],
+            [["login", test_login], ["create", test_login]],
+        )
         latest = rows_of(self.admin("log", "--tests", "--limit", "1").stdout)
         self.assertEqual([int(row[0]) for row in latest], [last_event_id()])
         self.assertNotIn(test_login, self.admin("log", "--limit", "1000").stdout)

@@ -5,6 +5,8 @@ import threading
 import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 
 import psycopg
@@ -126,17 +128,18 @@ def create_participant(login=None, display_name=None):
     return login, rows[0][0]
 
 
-def create_test_record(environment, expires="30 minutes", state="active"):
-    login = "test-" + secrets.token_hex(8)
+def create_test_record(environment, expired=False):
+    account_id, login, _ = run(
+        "qa_runner", "SELECT * FROM access.create_test_user(%s, 0, %s)", (environment, HASH)
+    )[0]
     USED_LOGINS.add(login)
-    rows = run(
-        "registry_owner",
-        "INSERT INTO access.accounts"
-        " (login, display_name, kind, state, password_hash, environment, expires_at, messages_allowed, created_by)"
-        " VALUES (%s, %s, 'test', %s, %s, %s, now() + %s::interval, 0, 'qa_runner') RETURNING id",
-        (login, login, state, HASH, environment, expires),
-    )
-    return login, rows[0][0]
+    if expired:
+        run("registry_owner", "UPDATE access.accounts SET expires_at = now() WHERE id = %s", (account_id,))
+    return login, account_id
+
+
+def revoke_test_record(account_id):
+    return run("qa_runner", "SELECT access.revoke_test_user(%s)", (account_id,))[0][0]
 
 
 def last_event_id():
@@ -287,6 +290,10 @@ def permission_calls():
             "SELECT * FROM access.account_status(%s)", (uuid.uuid4(),), READERS | {"qa_runner"},
         ),
         "access.paid_operations_allowed()": ("SELECT access.paid_operations_allowed()", None, set(APP_ROLES)),
+        "access.create_test_user(text,integer,text)": (
+            "SELECT * FROM access.create_test_user('stage', 1, %s)", (HASH,), {"qa_runner"},
+        ),
+        "access.revoke_test_user(uuid)": ("SELECT access.revoke_test_user(%s)", (uuid.uuid4(),), {"qa_runner"}),
         "access.admin_create(text,text,text)": (
             "SELECT access.admin_create(%s, NULL, %s)", (new_login(), HASH), ADMIN,
         ),
@@ -318,7 +325,7 @@ def call_in_rollback(role, query, params):
 class Permissions(RegistryCase):
     def test_role_and_function(self):
         for function, (query, params, allowed) in permission_calls().items():
-            for role in (*APP_ROLES, "postgres"):
+            for role in (*APP_ROLES, "registry_owner", "postgres"):
                 with self.subTest(function=function, role=role):
                     expected = EXPECTED_ERRORS.get((function, role)) if role in allowed else "42501"
                     if expected is None:
@@ -435,11 +442,76 @@ class Visibility(RegistryCase):
             self.assertEqual(rows, [(account_id,)])
 
     def test_expired_test_record(self):
-        login, account_id = create_test_record("stage", expires="-1 minute")
+        login, account_id = create_test_record("stage", expired=True)
         rows = run("qa_runner", "SELECT state FROM access.account_status(%s)", (account_id,))
         self.assertEqual(rows, [("expired",)])
         self.assertEqual(run("chat_stage", "SELECT access_version FROM access.login_lookup(%s)", (login,)), [(1,)])
         self.assertDenied("chat_stage", (account_id, 1, True), account_id, "expired")
+
+
+class TestUsers(RegistryCase):
+    def test_creation_and_revocation(self):
+        last = last_event_id()
+        account_id, login, expires = run(
+            "qa_runner", "SELECT * FROM access.create_test_user('stage', 1, %s)", (HASH,)
+        )[0]
+        USED_LOGINS.add(login)
+        self.assertRegex(login, r"^test-[0-9a-f]{16}$")
+        self.assertEqual(
+            run("registry_owner", "SELECT login, display_name, kind, password_hash, environment, messages_allowed,"
+                " created_by, expires_at, expires_at - created_at FROM access.accounts WHERE id = %s", (account_id,)),
+            [(login, login, "test", HASH, "stage", 1, "qa_runner", expires, timedelta(minutes=30))],
+        )
+        self.assertEqual(account(account_id), ("active", 1, 0))
+        self.assertTrue(revoke_test_record(account_id))
+        self.assertFalse(revoke_test_record(account_id))
+        self.assertEqual(account(account_id), ("revoked", 2, 1))
+        self.assertEqual(events_after(last), [
+            ("qa_runner", "stage", event, account_id, "ok", None) for event in ("create", "revoke")
+        ])
+
+    def test_participant_and_unknown(self):
+        _, participant = create_participant()
+        last = last_event_id()
+        self.assertFalse(revoke_test_record(participant))
+        self.assertFalse(revoke_test_record(uuid.uuid4()))
+        self.assertEqual(events_after(last), [])
+        self.assertEqual(run("qa_runner", "SELECT * FROM access.account_status(%s)", (participant,)),
+                         [(participant, "active", 1, 0, False, None, None, None)])
+        self.assertSqlstate("42501", "qa_runner", "INSERT INTO access.accounts DEFAULT VALUES")
+
+    def test_invalid_arguments(self):
+        last = last_event_id()
+        invalid = [(None, 0, HASH), ("prod", 0, HASH), ("stage", None, HASH), ("stage", -1, HASH),
+                   ("stage", 2, HASH), ("stage", 0, None)]
+        invalid.extend(("stage", 0, example["hash"]) for example in EXAMPLES["rejected_hashes"])
+        for args in invalid:
+            self.assertSqlstate("22023", "qa_runner", "SELECT * FROM access.create_test_user(%s, %s, %s)", args)
+        self.assertSqlstate("22023", "qa_runner", "SELECT access.revoke_test_user(NULL)")
+        self.assertEqual(events_after(last), [])
+
+    def test_parallel_creation_and_revocation(self):
+        barrier = threading.Barrier(8)
+
+        def create(_):
+            barrier.wait(timeout=5)
+            return create_test_record("demo-a")
+
+        def revoke(account_id):
+            barrier.wait(timeout=5)
+            return revoke_test_record(account_id)
+
+        last = last_event_id()
+        with ThreadPoolExecutor(8) as pool:
+            records = list(pool.map(create, range(8)))
+            self.assertEqual(len({login for login, _ in records}), 8)
+            account_id = records[0][1]
+            results = list(pool.map(revoke, [account_id] * 8))
+        self.assertEqual(sorted(results), [False] * 7 + [True])
+        self.assertEqual(account(account_id), ("revoked", 2, 1))
+        self.assertCountEqual(events_after(last), [
+            ("qa_runner", "demo-a", "create", record_id, "ok", None) for _, record_id in records
+        ] + [("qa_runner", "demo-a", "revoke", account_id, "ok", None)])
 
 
 class Constraints(RegistryCase):
@@ -639,7 +711,8 @@ class LoginFinish(RegistryCase):
         self.assertDenied("chat_demo_a", (account_id, 4, True), account_id, "revoked")
 
     def test_revoked_expired_test_record(self):
-        login, account_id = create_test_record("stage", expires="-1 minute", state="revoked")
+        login, account_id = create_test_record("stage", expired=True)
+        self.assertTrue(revoke_test_record(account_id))
         self.assertEqual(run("qa_runner", "SELECT state FROM access.account_status(%s)", (account_id,)), [("revoked",)])
         self.assertDenied("chat_stage", (account_id, 1, True), account_id, "revoked")
 
@@ -699,7 +772,7 @@ class Admin(RegistryCase):
         finish("chat_stage", test_id, 1, True)
         self.assertEqual(run("registry_admin", "SELECT * FROM access.admin_log(%s, false, 1000)", (test_login,)), [])
         rows = run("registry_admin", "SELECT event, login FROM access.admin_log(%s, true, 1000)", (test_login,))
-        self.assertEqual(rows, [("login", test_login)])
+        self.assertEqual(rows, [("login", test_login), ("create", test_login)])
         rows = run("registry_admin", "SELECT id FROM access.admin_log(NULL, true, 1)")
         self.assertEqual(rows, [(last_event_id(),)])
 
@@ -814,8 +887,9 @@ class Journal(RegistryCase):
         set_state(login, "resume")
         set_state(login, "revoke")
         finish("qa_api", account_id, 3, True)
-        test_login, test_id = create_test_record("stage", expires="-1 minute")
+        test_login, test_id = create_test_record("stage", expired=True)
         finish("chat_stage", test_id, 1, True)
+        self.assertTrue(revoke_test_record(test_id))
         run("registry_admin", "SELECT access.admin_set_paid(false)")
         run("registry_admin", "SELECT access.admin_set_paid(true)")
 
