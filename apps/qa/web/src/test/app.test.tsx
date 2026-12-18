@@ -1,0 +1,324 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it } from 'vitest'
+import type { Overview, Participant, QaEvent, Run, Task } from '@/api/types'
+import App, { SESSION_EXPIRED } from '@/App'
+import { LOST_MESSAGE } from '@/lib/use-action'
+import { apiError, example, examples, fakeApi, json, signedIn, unauthorized, type FakeApi } from '@/test/fake-api'
+
+const runExample = (id: string, status: Run['status']) =>
+  structuredClone((examples.Run as Run[]).find((run) => run.id === id && run.status === status)!)
+const errorExample = (status: number, code: string) => json(status, examples.ApiError.find((item) => item.code === code))
+const participant2: Participant = { id: 'prt_2', display_name: 'Участник 2', expires_at: '2026-12-25T09:59:00Z' }
+const TASK_EVENTS = '/api/tasks/tsk_1/events'
+
+function dashboard(api: FakeApi, data: { tasks?: Task[]; runs?: Run[]; overview?: Overview } = {}) {
+  api.on('GET /api/overview', data.overview ?? example<Overview>('Overview'))
+  api.on('GET /api/tasks', data.tasks ?? [])
+  api.on('GET /api/runs', data.runs ?? [])
+}
+
+function card(api: FakeApi, runs: Run[], task = example<Task>('Task', 4)) {
+  window.location.hash = `#/tasks/${task.id}`
+  api.on(`GET /api/tasks/${task.id}`, task)
+  api.on(`GET /api/runs?task_id=${task.id}`, runs)
+  api.on('GET /api/overview', example<Overview>('Overview'))
+}
+
+async function tabTo(user: ReturnType<typeof userEvent.setup>, element: HTMLElement) {
+  for (let step = 0; step < 50 && document.activeElement !== element; step += 1) await user.tab()
+  expect(element).toHaveFocus()
+}
+
+describe('вход', () => {
+  it('отправляет логин и пароль без изменений и открывает обзор', async () => {
+    const api = fakeApi()
+    dashboard(api)
+    let signed = false
+    api.on('GET /api/me', () => (signed ? json(200, example('Participant')) : unauthorized()))
+    api.on('POST /api/session', () => {
+      signed = true
+      return json(200, example('Participant'))
+    })
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(await screen.findByLabelText('Логин'), 'maria')
+    await user.type(screen.getByLabelText('Пароль'), ' pass word ')
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Обзор QA Studio' })).toBeInTheDocument()
+    expect(api.bodies('POST /api/session')).toEqual([{ login: 'maria', password: ' pass word ' }])
+  })
+
+  it('показывает отказ входа и паузу при 429', async () => {
+    const api = fakeApi()
+    api.on('GET /api/me', () => unauthorized())
+    api.on('POST /api/session', () => apiError(401, 'invalid_credentials', 'Неверный логин или пароль.'))
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(await screen.findByLabelText('Логин'), 'maria')
+    await user.type(screen.getByLabelText('Пароль'), 'wrong')
+    await user.click(screen.getByRole('button', { name: 'Войти' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Неверный логин или пароль.')
+    api.on('POST /api/session', () =>
+      apiError(429, 'rate_limited', 'Слишком много попыток входа. Повторите позже.', { 'Retry-After': '30' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Войти' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Повторить можно через 30 с.')
+    expect(screen.getByRole('button', { name: 'Войти' })).toBeDisabled()
+  })
+
+  it('при 401 в работе открывает вход и сбрасывает данные', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    dashboard(api)
+    api.on('GET /api/events', () => {
+      api.on('GET /api/me', () => unauthorized())
+      return unauthorized()
+    })
+    render(<App />)
+    expect(await screen.findByLabelText('Логин')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(SESSION_EXPIRED)
+  })
+})
+
+describe('обзор', () => {
+  it('пустая история', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    dashboard(api)
+    render(<App />)
+    expect(await screen.findByText('Задач пока нет. Запустите сохранённый сценарий, чтобы создать первую.')).toBeInTheDocument()
+    expect(screen.getByText('Запусков пока нет.')).toBeInTheDocument()
+  })
+
+  it('показывает среды, исполнителя, очередь, держателя stage и лимиты', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    dashboard(api)
+    render(<App />)
+    const environments = await screen.findByRole('table')
+    expect(within(environments).getAllByText('Готова')).toHaveLength(2)
+    expect(within(environments).getAllByText('bbbbbbb').length).toBeGreaterThan(0)
+    expect(screen.getByText('Свободен')).toBeInTheDocument()
+    expect(screen.getByText('Откат rel_83, Участник 1')).toBeInTheDocument()
+    expect(screen.getByText('Запуск run_9, Участник 2, ждёт доступа к stage')).toBeInTheDocument()
+    expect(screen.getByText('Задачи по тексту: у вас 3, всего 12.')).toBeInTheDocument()
+  })
+
+  it('неизвестные значения не показываются нулём, неготовая среда недоступна', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    const overview = example<Overview>('Overview')
+    overview.limits = null
+    overview.environments[0] = { ...overview.environments[0], commit: null, instance: null, checked_at: null, status: 'unavailable' }
+    dashboard(api, { overview })
+    render(<App />)
+    expect(await screen.findByText('Данные о лимитах недоступны. Остаток неизвестен.')).toBeInTheDocument()
+    expect(screen.getByText('Версия не подтверждена')).toBeInTheDocument()
+    expect(screen.queryByText(/у вас 0/)).not.toBeInTheDocument()
+    const option = screen.getByRole('option', { name: /^stage:/ }) as HTMLOptionElement
+    expect(option.disabled).toBe(true)
+    expect(screen.getByRole('option', { name: /^demo-a:/ })).toBeEnabled()
+  })
+
+  it('ставит сохранённый сценарий с клавиатуры и открывает карточку', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    dashboard(api)
+    const created = example<Task>('Task', 0)
+    api.on('POST /api/tasks', () => json(201, created))
+    api.on(`GET /api/tasks/${created.id}`, created)
+    api.on(`GET /api/runs?task_id=${created.id}`, [])
+    const user = userEvent.setup()
+    render(<App />)
+    const environment = await screen.findByLabelText('Среда')
+    await tabTo(user, environment)
+    await user.selectOptions(environment, 'stage')
+    await user.tab()
+    await user.selectOptions(screen.getByLabelText('Сценарий'), 'smoke')
+    await tabTo(user, screen.getByRole('button', { name: 'Запустить проверку' }))
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Задача tsk_8' })).toHaveFocus()
+    const [body] = api.bodies('POST /api/tasks') as Record<string, unknown>[]
+    const { idempotency_key: key, ...rest } = body
+    const { idempotency_key: _, ...expected } = examples.CreateTask.find((item) => item.kind === 'saved')
+    expect(rest).toEqual(expected)
+    expect(typeof key).toBe('string')
+  })
+
+  it('после потери ответа повторяет постановку с тем же ключом', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    dashboard(api)
+    let attempts = 0
+    api.on('POST /api/tasks', () => {
+      attempts += 1
+      if (attempts === 1) throw new TypeError('Failed to fetch')
+      return json(201, example<Task>('Task', 0))
+    })
+    const user = userEvent.setup()
+    render(<App />)
+    await user.selectOptions(await screen.findByLabelText('Среда'), 'stage')
+    await user.selectOptions(screen.getByLabelText('Сценарий'), 'smoke')
+    await user.click(screen.getByRole('button', { name: 'Запустить проверку' }))
+    expect(await screen.findByText(LOST_MESSAGE)).toBeInTheDocument()
+    expect(screen.getByLabelText('Среда')).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Повторить запрос' }))
+    await waitFor(() => expect(window.location.hash).toBe('#/tasks/tsk_8'))
+    const [first, second] = api.bodies('POST /api/tasks')
+    expect(second).toEqual(first)
+  })
+})
+
+describe('карточка задачи', () => {
+  it('показывает ожидание stage и причину', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    card(api, [runExample('run_2', 'waiting_environment'), runExample('run_1', 'finished')])
+    render(<App />)
+    expect(await screen.findByRole('heading', { name: 'Запуск run_2: Ждёт доступа к stage' })).toBeInTheDocument()
+    expect(screen.getByText('Ждёт доступа к stage. Сейчас stage занят: Откат rel_83, Участник 1.')).toBeInTheDocument()
+    expect(screen.getByText('Участник 2', { selector: 'dd' })).toBeInTheDocument()
+  })
+
+  it('отмена чужого запуска отключена с объяснением', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    card(api, [runExample('run_2', 'waiting_environment')])
+    render(<App />)
+    const button = await screen.findByRole('button', { name: 'Отменить запуск run_2' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAccessibleDescription('Отменить запуск может только инициатор, Участник 2.')
+  })
+
+  it('показывает 403 forbidden_not_initiator и инициатора', async () => {
+    const api = fakeApi()
+    signedIn(api, participant2)
+    card(api, [runExample('run_2', 'waiting_environment')])
+    api.on('POST /api/runs/run_2/cancel', () => errorExample(403, 'forbidden_not_initiator'))
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Отменить запуск run_2' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Отменить запуск может только его инициатор. Инициатор: Участник 2.',
+    )
+  })
+
+  it('инициатор отменяет запуск с клавиатуры, панель показывает отмену в процессе и итог', async () => {
+    const api = fakeApi()
+    signedIn(api, participant2)
+    const running = { ...runExample('run_2', 'running'), version: 3, cancel: null }
+    card(api, [running])
+    api.on('POST /api/runs/run_2/cancel', () => {
+      api.on('GET /api/runs?task_id=tsk_1', [runExample('run_2', 'running')])
+      return json(200, runExample('run_2', 'running'))
+    })
+    const user = userEvent.setup()
+    render(<App />)
+    const button = await screen.findByRole('button', { name: 'Отменить запуск run_2' })
+    await tabTo(user, button)
+    await user.keyboard('{Enter}')
+    expect(await screen.findByText(/Отмена в процессе: отменено участником, Участник 2/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Отменить запуск run_2' })).not.toBeInTheDocument()
+    const [body] = api.bodies('POST /api/runs/run_2/cancel') as Record<string, unknown>[]
+    expect(body).toEqual({ expected_version: 3, idempotency_key: expect.any(String) })
+
+    api.on('GET /api/runs?task_id=tsk_1', [runExample('run_2', 'cancelled')])
+    const stream = api.stream(TASK_EVENTS)
+    for (const event of examples['Event[]'][1].slice(0, 12) as QaEvent[]) stream.send(event)
+    expect(await screen.findByRole('heading', { name: 'Запуск run_2: Отменён' })).toBeInTheDocument()
+  })
+
+  it('после потери ответа повторяет отмену с тем же idempotency_key', async () => {
+    const api = fakeApi()
+    signedIn(api, participant2)
+    card(api, [{ ...runExample('run_2', 'running'), version: 3, cancel: null }])
+    let attempts = 0
+    api.on('POST /api/runs/run_2/cancel', () => {
+      attempts += 1
+      if (attempts === 1) throw new TypeError('Failed to fetch')
+      return json(200, runExample('run_2', 'running'))
+    })
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Отменить запуск run_2' }))
+    expect(await screen.findByText(LOST_MESSAGE)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Повторить запрос' }))
+    await waitFor(() => expect(attempts).toBe(2))
+    const [first, second] = api.bodies('POST /api/runs/run_2/cancel')
+    expect(second).toEqual(first)
+  })
+
+  it('409 version_mismatch предлагает обновить данные', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    card(api, [runExample('run_1', 'finished')])
+    api.on('POST /api/runs/run_1/repeat', () => errorExample(409, 'version_mismatch'))
+    const user = userEvent.setup()
+    render(<App />)
+    await user.selectOptions(await screen.findByLabelText('Среда для повтора run_1'), 'stage')
+    await user.click(screen.getByRole('button', { name: 'Повторить на выбранной среде' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Задача изменилась. Обновите карточку и примите решение заново.')
+    const before = api.count('GET /api/tasks/tsk_1')
+    await user.click(screen.getByRole('button', { name: 'Обновить данные' }))
+    await waitFor(() => expect(api.count('GET /api/tasks/tsk_1')).toBeGreaterThan(before))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('повтор на выбранной среде отправляет тело из примера контракта', async () => {
+    const api = fakeApi()
+    signedIn(api, participant2)
+    card(api, [runExample('run_1', 'finished')])
+    api.on('POST /api/runs/run_1/repeat', () => json(201, runExample('run_2', 'queued')))
+    const user = userEvent.setup()
+    render(<App />)
+    await user.selectOptions(await screen.findByLabelText('Среда для повтора run_1'), 'stage')
+    await user.click(screen.getByRole('button', { name: 'Повторить на выбранной среде' }))
+    expect(await screen.findByText('Создан запуск run_2.')).toBeInTheDocument()
+    const [body] = api.bodies('POST /api/runs/run_1/repeat') as Record<string, unknown>[]
+    const { idempotency_key: _, ...expected } = examples.RepeatRun[0]
+    expect({ ...body, idempotency_key: undefined }).toEqual({ ...expected, idempotency_key: undefined })
+  })
+
+  it('показывает потерю связи и продолжает поток без дубликатов', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    card(api, [runExample('run_1', 'finished')])
+    render(<App />)
+    await screen.findByRole('heading', { name: /Запуск run_1/ })
+    await waitFor(() => expect(api.stream(TASK_EVENTS)).toBeDefined())
+    const events = examples['Event[]'][1] as QaEvent[]
+    for (const event of events.slice(0, 12)) api.stream(TASK_EVENTS).send(event)
+    const log = await screen.findByRole('log', { name: 'События задачи' })
+    await waitFor(() => expect(within(log).getAllByRole('listitem')).toHaveLength(12))
+    const reads = api.count('GET /api/tasks/tsk_1')
+    let release!: () => void
+    const gate = new Promise<void>((done) => {
+      release = done
+    })
+    api.on('GET /api/me', async () => {
+      await gate
+      return json(200, example('Participant'))
+    })
+    api.stream(TASK_EVENTS).end()
+    expect(await screen.findByText('Связь с сервером потеряна. Проверяем сеанс и переподключаемся…')).toBeInTheDocument()
+    release()
+    await waitFor(() => expect(api.streams(TASK_EVENTS)).toHaveLength(2))
+    expect(api.count('GET /api/tasks/tsk_1')).toBeGreaterThan(reads)
+    expect(api.requests(`GET ${TASK_EVENTS}`)[1].headers['Last-Event-ID']).toBe('12')
+    api.stream(TASK_EVENTS).send(events[11])
+    api.stream(TASK_EVENTS).send({ ...events[11], event_id: 13, seq: 13, type: 'run_changed', object_id: 'run_1', status: 'finished', detail: 'Готово.' })
+    expect(await screen.findByText('События подключены.')).toBeInTheDocument()
+    await waitFor(() => expect(within(log).getAllByRole('listitem')).toHaveLength(13))
+  })
+
+  it('автор отменяет задачу до первого запуска, остальным кнопка недоступна', async () => {
+    const api = fakeApi()
+    signedIn(api, participant2)
+    card(api, [], example<Task>('Task', 2))
+    render(<App />)
+    const button = await screen.findByRole('button', { name: 'Отменить задачу' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAccessibleDescription('Отменить задачу может только автор, Участник 1.')
+  })
+})

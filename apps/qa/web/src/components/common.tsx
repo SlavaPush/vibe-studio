@@ -1,0 +1,73 @@
+import { useId } from 'react'
+import type { ApiRequestError } from '@/api/client'
+import type { EnvironmentName, EnvironmentState } from '@/api/types'
+import { Button, fieldClass } from '@/components/ui'
+import { environmentLabel } from '@/lib/describe'
+import type { StreamState } from '@/lib/stream'
+
+const STREAM_TEXT: Record<StreamState, string> = {
+  connecting: 'Подключение к событиям…',
+  open: 'События подключены.',
+  lost: 'Связь с сервером потеряна. Проверяем сеанс и переподключаемся…',
+  unavailable: 'Проверка доступа временно недоступна. Ждём восстановления…',
+}
+
+export function StreamStatus({ state }: { state: StreamState }) {
+  const problem = state === 'lost' || state === 'unavailable'
+  return (
+    <p role="status" className={`text-sm ${problem ? 'font-medium text-destructive' : 'text-muted-foreground'}`}>
+      {STREAM_TEXT[state]}
+    </p>
+  )
+}
+
+export function LoadProblem({ error, hasData, onRetry }: { error: ApiRequestError | null; hasData: boolean; onRetry: () => void }) {
+  if (!error) return null
+  const text = hasData ? `Не удалось обновить данные. ${error.message}` : error.message
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md border border-destructive/40 p-3 text-sm">
+      <span>{text}</span>
+      <Button variant="outline" onClick={onRetry}>
+        Загрузить снова
+      </Button>
+    </div>
+  )
+}
+
+interface EnvironmentSelectProps {
+  environments: EnvironmentState[]
+  value: EnvironmentName | ''
+  onChange: (value: EnvironmentName | '') => void
+  label: string
+  disabled?: boolean
+}
+
+export function EnvironmentSelect({ environments, value, onChange, label, disabled }: EnvironmentSelectProps) {
+  const id = useId()
+  const ready = environments.some((item) => item.status === 'ready' && item.target)
+  return (
+    <div className="grid gap-1">
+      <label htmlFor={id} className="text-sm font-medium">
+        {label}
+      </label>
+      <select
+        id={id}
+        className={fieldClass}
+        value={value}
+        disabled={disabled || !ready}
+        aria-describedby={`${id}-hint`}
+        onChange={(event) => onChange(event.target.value as EnvironmentName | '')}
+      >
+        <option value="">Выберите среду</option>
+        {environments.map((item) => (
+          <option key={item.environment} value={item.environment} disabled={item.status !== 'ready' || !item.target}>
+            {environmentLabel(item)}
+          </option>
+        ))}
+      </select>
+      <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+        {ready ? 'Доступна только среда в состоянии «Готова».' : 'Нет среды в состоянии «Готова». Постановка недоступна.'}
+      </p>
+    </div>
+  )
+}

@@ -1,0 +1,138 @@
+import type {
+  ApiError,
+  CancelRun,
+  CancelTask,
+  CreateSavedTask,
+  Keyed,
+  Overview,
+  Participant,
+  RepeatRun,
+  Run,
+  SessionRequest,
+  Task,
+} from '@/api/types'
+
+export const NETWORK_MESSAGE = 'API QA Studio недоступен. Проверьте соединение и повторите.'
+export const SERVER_MESSAGE = 'Внутренняя ошибка API QA Studio. Проверьте состояние объекта перед повтором.'
+
+export class ApiRequestError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly retryable: boolean
+  readonly retryAfter: number | null
+
+  constructor(status: number, code: string, message: string, retryable = false, retryAfter: number | null = null) {
+    super(message)
+    this.name = 'ApiRequestError'
+    this.status = status
+    this.code = code
+    this.retryable = retryable
+    this.retryAfter = retryAfter
+  }
+}
+
+const networkError = () => new ApiRequestError(0, 'network', NETWORK_MESSAGE, true)
+
+export function asApiError(error: unknown): ApiRequestError {
+  return error instanceof ApiRequestError ? error : networkError()
+}
+
+let unauthorizedHandler: (() => void) | null = null
+
+export function onUnauthorized(handler: (() => void) | null) {
+  unauthorizedHandler = handler
+}
+
+function parseRetryAfter(value: string | null): number | null {
+  if (value === null || !/^\d+$/.test(value.trim())) return null
+  return Number(value.trim())
+}
+
+export async function toError(response: Response): Promise<ApiRequestError> {
+  let body: Partial<ApiError> = {}
+  try {
+    body = (await response.json()) as Partial<ApiError>
+  } catch {
+    body = {}
+  }
+  const code = typeof body.code === 'string' ? body.code : 'internal_error'
+  const message = typeof body.message === 'string' && body.message ? body.message : SERVER_MESSAGE
+  return new ApiRequestError(
+    response.status,
+    code,
+    message,
+    body.retryable === true,
+    parseRetryAfter(response.headers.get('Retry-After')),
+  )
+}
+
+export async function request(path: string, init: RequestInit = {}, guarded = true): Promise<Response> {
+  let response: Response
+  try {
+    response = await fetch(path, { ...init, credentials: 'same-origin' })
+  } catch (error) {
+    if (init.signal?.aborted) throw error
+    throw networkError()
+  }
+  if (response.ok) return response
+  const error = await toError(response)
+  if (guarded && error.status === 401) unauthorizedHandler?.()
+  throw error
+}
+
+async function readJson<T>(response: Response): Promise<T> {
+  try {
+    return (await response.json()) as T
+  } catch {
+    throw networkError()
+  }
+}
+
+async function getJson<T>(path: string): Promise<T> {
+  return readJson<T>(await request(path, { headers: { Accept: 'application/json' } }))
+}
+
+async function postJson<T>(path: string, body: unknown, guarded = true): Promise<T> {
+  const response = await request(
+    path,
+    {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    guarded,
+  )
+  return readJson<T>(response)
+}
+
+const id = encodeURIComponent
+
+export const me = () => getJson<Participant>('/api/me')
+
+export const login = (body: SessionRequest) => postJson<Participant>('/api/session', body, false)
+
+export async function logout(): Promise<void> {
+  await request('/api/session', { method: 'DELETE' }, false)
+}
+
+export const getOverview = () => getJson<Overview>('/api/overview')
+
+export const listTasks = () => getJson<Task[]>('/api/tasks')
+
+export const getTask = (taskId: string) => getJson<Task>(`/api/tasks/${id(taskId)}`)
+
+export const listRuns = (taskId?: string) =>
+  getJson<Run[]>(taskId ? `/api/runs?task_id=${id(taskId)}` : '/api/runs')
+
+export const getRun = (runId: string) => getJson<Run>(`/api/runs/${id(runId)}`)
+
+export const createTask = (body: Keyed<CreateSavedTask>) => postJson<Task>('/api/tasks', body)
+
+export const cancelTask = (taskId: string, body: Keyed<CancelTask>) =>
+  postJson<Task>(`/api/tasks/${id(taskId)}/decisions`, body)
+
+export const repeatRun = (runId: string, body: Keyed<RepeatRun>) =>
+  postJson<Run>(`/api/runs/${id(runId)}/repeat`, body)
+
+export const cancelRun = (runId: string, body: Keyed<CancelRun>) =>
+  postJson<Run>(`/api/runs/${id(runId)}/cancel`, body)
