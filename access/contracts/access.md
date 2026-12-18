@@ -4,7 +4,7 @@
 
 ## Назначение и состояние
 
-Контракт описывает будущее состояние. Вход по одноразовым кодам действует до `QA-1.4` в чате и до `QA-5.3` в офисе. До этих подэтапов действующие контракты чата, файл `apps/chat/contracts/api.md` в репозитории `vibe-chat-app`, и [офиса](../../apps/office/contracts/api.md) не меняются. Проверки этих контрактов разбирают только блоки с метками `<!-- example: … -->` и `<!-- enum: … -->`. В этом документе таких меток нет. Каждый блок `json` этого документа разбирает тест [`test_contract_examples.py`](../tests/test_contract_examples.py).
+Контракт описывает будущее состояние. В чате вход по логину и паролю реализован в `QA-1.4`, его действующий контракт: файл `apps/chat/contracts/api.md` в репозитории `vibe-chat-app`. В офисе вход по одноразовым кодам действует до `QA-5.3`, до этого подэтапа [контракт офиса](../../apps/office/contracts/api.md) не меняется. Проверки этих контрактов разбирают только блоки с метками `<!-- example: … -->` и `<!-- enum: … -->`. В этом документе таких меток нет. Каждый блок `json` этого документа разбирает тест [`test_contract_examples.py`](../tests/test_contract_examples.py).
 
 Подэтап, который переносит операцию в действующий контракт, в том же изменении удаляет её из раздела [«Будущие запросы и ответы приложений»](#будущие-запросы-и-ответы-приложений) и ставит ссылку.
 
@@ -674,74 +674,7 @@ QA Studio использует те же коды, HTTP, `retryable` и сооб
 
 ### Чат
 
-`POST /api/session` заменяет `POST /api/demo-session`. Схема запроса `SessionRequest` заменяет `DemoSessionRequest`, ответ `Session` не меняется.
-
-```http
-POST /api/session HTTP/1.1
-Host: stage.test
-Origin: https://stage.test
-Content-Type: application/json
-```
-
-```json
-{
-  "login": "maria",
-  "password": "example-password-A1"
-}
-```
-
-Ответ `201`:
-
-```http
-HTTP/1.1 201 Created
-Content-Type: application/json
-Set-Cookie: __Host-vc_session=<токен>; HttpOnly; Max-Age=604800; Path=/; SameSite=lax; Secure
-```
-
-```json
-{
-  "user_id": "7b0c2f3e-5d1a-4c8e-9f21-3a6d8e4b1c90",
-  "expires_at": "2026-12-27T10:00:00Z",
-  "csrf_token": "b4f1c9e27d3a48e6a0c5f8d1e2b3a4c5"
-}
-```
-
-Ошибки: `401 invalid_credentials`, `403 csrf_failed` (чужой `Origin`), `422 validation_error`, `429 rate_limited` с `Retry-After`, `503 access_unavailable`. Заголовок `X-CSRF-Token` для входа не нужен.
-
-```json
-{
-  "code": "invalid_credentials",
-  "message": "Неверный логин или пароль.",
-  "retryable": false,
-  "operation_id": "op_4c1e9a7b2d3f40e8a6b5c9d0e1f2a3b4"
-}
-```
-
-```json
-{
-  "code": "rate_limited",
-  "message": "Слишком много попыток входа. Повторите позже.",
-  "retryable": true,
-  "operation_id": "op_5d2f0b8c3e4a41f9b7c6d0e1f2a3b4c5"
-}
-```
-
-`GET /api/me` возвращает `200` и объект `Session`, как сейчас. Ошибки: `401 unauthorized`, `503 access_unavailable`.
-
-```json
-{
-  "code": "unauthorized",
-  "message": "Сеанс не найден или истёк. Войдите по логину и паролю.",
-  "retryable": false,
-  "operation_id": "op_6e3a1c9d4f5b42a0c8d7e1f2a3b4c5d6"
-}
-```
-
-`POST /api/logout` возвращает `200` и пустой объект, как сейчас. Нужны действующий сеанс и `X-CSRF-Token`. Ошибки: `401 unauthorized`, `403 csrf_failed`, `503 access_unavailable`.
-
-```json
-{}
-```
+Операции реализованы в `QA-1.4` и перенесены в действующий контракт чата: файл `apps/chat/contracts/api.md` в репозитории `vibe-chat-app`, раздел «Сеанс». Там описаны `POST /api/session` со схемой запроса `SessionRequest` и ответом `Session`, `GET /api/me` и `POST /api/logout` с ответом `LogoutResponse`, пустым объектом. Прежний маршрут `POST /api/demo-session` удалён.
 
 ### Офис
 
