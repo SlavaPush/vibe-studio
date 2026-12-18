@@ -33,7 +33,7 @@ for (const [name, port] of [['stage', 8443], ['demo-a', 8444]]) {
     } else if (req.url === '/api/session' && req.method === 'POST' && req.headers.origin === 'https://' + host) {
       req.resume()
       res.setHeader('set-cookie', '__Host-vc_session=' + randomUUID() + '; Path=/; HttpOnly; Secure')
-      res.writeHead(201).end('{}')
+      setTimeout(() => res.writeHead(201).end('{}'), Number(process.env.LOGIN_DELAY))
     } else if (req.url === '/api/me' && req.headers.cookie) {
       res.end(JSON.stringify({ user_id: req.headers.cookie.split('=')[1] }))
     } else {

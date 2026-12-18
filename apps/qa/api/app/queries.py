@@ -94,23 +94,34 @@ async def environment(conn, name):
 async def overview(conn):
     async with access_timeout():
         row = await one(conn, f"""
-            WITH versions AS ({ENVIRONMENTS}), queue AS (
-                SELECT 'run' AS kind, id AS object_id, initiator_name AS initiator,
+            WITH versions AS ({ENVIRONMENTS}), stage AS (
+                SELECT * FROM environments.stage_queue()
+            ), queue AS (
+                SELECT created_at, 'run' AS kind, id AS object_id, initiator_name AS initiator,
                        CASE WHEN status = 'queued' THEN 'browser' ELSE 'stage' END AS waiting_for
                 FROM qa.runs r WHERE status IN ('queued', 'waiting_environment')
                   AND NOT EXISTS (SELECT FROM qa.cancellations WHERE run_id = r.id)
-                ORDER BY created_at, id
+                UNION ALL
+                SELECT requested_at, kind, object_id, initiator, 'stage'
+                FROM stage WHERE kind <> 'run' AND state = 'waiting'
             ), saved AS (
                 SELECT scenario_id, title, test_sha, file_sha256, checks FROM qa.saved_scenarios ORDER BY scenario_id
             )
             SELECT (SELECT coalesce(max(event_id), 0) FROM qa.events) AS last_event_id,
                    ARRAY(SELECT to_jsonb(v) FROM versions v ORDER BY environment DESC) AS environments,
-                   ARRAY(SELECT to_jsonb(q) FROM queue q) AS queue,
+                   CASE WHEN heartbeat IS NULL OR heartbeat < statement_timestamp() - interval '10 seconds'
+                          THEN 'offline'
+                        WHEN EXISTS (SELECT FROM qa.runs WHERE status = 'running') THEN 'busy'
+                        ELSE 'idle' END AS runner,
+                   ARRAY(SELECT to_jsonb(q) - 'created_at' FROM queue q ORDER BY created_at, object_id) AS queue,
+                   (SELECT jsonb_build_object('kind', kind, 'object_id', object_id, 'initiator', initiator,
+                                              'waiting_for', NULL) FROM stage WHERE state = 'held') AS stage_holder,
                    ARRAY(SELECT to_jsonb(s) FROM saved s) AS saved
+            FROM qa.runner
         """)
     return Overview(
         last_event_id=row["last_event_id"], environments=[environment_status(env) for env in row["environments"]],
-        runner="offline", queue=row["queue"], stage_holder=None, saved=row["saved"],
+        runner=row["runner"], queue=row["queue"], stage_holder=row["stage_holder"], saved=row["saved"],
         examples=[], comparison=None, coverage=None, limits=None,
     )
 
