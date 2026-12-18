@@ -1,0 +1,254 @@
+export const ENVIRONMENTS = ['stage', 'demo-a'] as const
+export type EnvironmentName = (typeof ENVIRONMENTS)[number]
+
+export const ENVIRONMENT_STATUSES = ['ready', 'unregistered', 'mismatch', 'unavailable'] as const
+export type EnvironmentStatus = (typeof ENVIRONMENT_STATUSES)[number]
+
+export const RUNNER_STATES = ['idle', 'busy', 'offline'] as const
+export type RunnerState = (typeof RUNNER_STATES)[number]
+
+export const QUEUE_KINDS = ['research', 'run', 'release', 'rollback'] as const
+export type QueueKind = (typeof QUEUE_KINDS)[number]
+
+export const TASK_STATUSES = [
+  'planning',
+  'needs_input',
+  'awaiting_approval',
+  'generating',
+  'ready',
+  'failed',
+  'cancelled',
+] as const
+export type TaskStatus = (typeof TASK_STATUSES)[number]
+
+export const TASK_STEPS = ['plan', 'research', 'generate', 'verify', 'start'] as const
+export type TaskStep = (typeof TASK_STEPS)[number]
+
+export const RUN_STATUSES = ['queued', 'waiting_environment', 'running', 'finished', 'cancelled'] as const
+export type RunStatus = (typeof RUN_STATUSES)[number]
+
+export const CONCLUSIONS = ['stale', 'blocked', 'fail', 'pass'] as const
+export type Conclusion = (typeof CONCLUSIONS)[number]
+
+export const EVENT_TYPES = [
+  'task_created',
+  'task_changed',
+  'plan_changed',
+  'test_changed',
+  'run_created',
+  'run_changed',
+  'cancel_requested',
+  'attempt_changed',
+  'file_changed',
+  'report_updated',
+  'preview_changed',
+  'publication_changed',
+] as const
+export type EventType = (typeof EVENT_TYPES)[number]
+
+export const TASK_ACTIONS = ['answer', 'revise', 'approve', 'retry', 'cancel'] as const
+export type TaskAction = (typeof TASK_ACTIONS)[number]
+
+export interface Actor {
+  id: string
+  display_name: string
+}
+
+export interface Participant extends Actor {
+  expires_at: string
+}
+
+export interface SessionRequest {
+  login: string
+  password: string
+}
+
+export interface Target {
+  environment: EnvironmentName
+  version_no: number
+  commit_sha: string
+  base_sha: string | null
+  release_ref: string | null
+}
+
+export interface Cancellation {
+  actor: Actor | null
+  at: string
+  reason: string
+}
+
+export interface HistoryEntry {
+  action: 'answer' | 'revise'
+  text: string
+  actor: Actor
+  at: string
+}
+
+export interface Task {
+  id: string
+  author: Actor
+  created_at: string
+  updated_at: string
+  version: number
+  kind: 'text' | 'saved'
+  text: string | null
+  scenario_id: string | null
+  target: Target
+  mode: 'live' | 'mock' | 'none'
+  status: TaskStatus
+  step: TaskStep | null
+  question: string | null
+  reason: string | null
+  plan_version: number | null
+  test_id: string | null
+  first_run_id: string | null
+  cancel: Cancellation | null
+  history: HistoryEntry[]
+}
+
+export interface Observation {
+  at: string
+  phase: 'before' | 'during' | 'after'
+  commit: string | null
+  instance: string | null
+  error: string | null
+}
+
+export interface Run {
+  id: string
+  task_id: string
+  test_id: string
+  plan_version: number
+  source_run_id: string | null
+  initiator: Actor
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  version: number
+  status: RunStatus
+  cancel: Cancellation | null
+  target: Target
+  test_sha: string
+  file_sha256: string
+  image: string | null
+  playwright: string | null
+  chromium: string | null
+  observations: Observation[]
+  conclusion: Conclusion | null
+  reasons: string[]
+}
+
+export interface EnvironmentState {
+  environment: EnvironmentName
+  target: Target | null
+  commit: string | null
+  instance: string | null
+  checked_at: string | null
+  status: EnvironmentStatus
+}
+
+export interface StageRequest {
+  kind: QueueKind
+  object_id: string
+  initiator: string
+  waiting_for: 'browser' | 'stage' | null
+}
+
+export interface Check {
+  scenario_id: string
+  selection: 'required' | 'excluded'
+  reason: string
+  has_test: boolean
+}
+
+export interface SavedScenario {
+  scenario_id: string
+  title: string
+  test_sha: string
+  file_sha256: string
+  checks: Check[]
+}
+
+export interface TaskExample {
+  text: string
+  environment: EnvironmentName
+}
+
+export interface Comparison {
+  left_run_id: string
+  right_run_id: string
+}
+
+export interface Coverage {
+  catalog_sha: string
+  verified: number
+  total: number
+}
+
+export interface Remaining {
+  participant_remaining: number
+  total_remaining: number
+}
+
+export interface Limits {
+  paid_allowed: boolean
+  resets_at: string
+  tasks: Remaining
+  chat_reply: Remaining
+}
+
+export interface Overview {
+  environments: EnvironmentState[]
+  runner: RunnerState
+  queue: StageRequest[]
+  stage_holder: StageRequest | null
+  saved: SavedScenario[]
+  examples: TaskExample[]
+  comparison: Comparison | null
+  coverage: Coverage | null
+  limits: Limits | null
+}
+
+export interface QaEvent {
+  event_id: number
+  seq: number
+  task_id: string
+  at: string
+  type: EventType
+  object_id: string
+  status: string | null
+  actor: Actor | null
+  detail: string
+}
+
+export interface ApiError {
+  code: string
+  message: string
+  retryable: boolean
+  operation_id: string
+}
+
+export interface CreateSavedTask {
+  kind: 'saved'
+  environment: EnvironmentName
+  version_no: number
+  scenario_id: string
+  test_sha: string
+}
+
+export interface RepeatRun {
+  expected_version: number
+  environment: EnvironmentName
+  version_no: number
+}
+
+export interface CancelRun {
+  expected_version: number
+}
+
+export interface CancelTask {
+  action: 'cancel'
+  expected_version: number
+}
+
+export type Keyed<T> = T & { idempotency_key: string }
