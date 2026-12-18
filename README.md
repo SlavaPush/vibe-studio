@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | `apps/chat/` | `vibe-chat` — публичный AI-чат: отдельные диалоги участников, проверка каждого сообщения, маршрутизация по сложности, генерация изображений, постоянная история. FastAPI (`api/`), React + Vite (`web/`), контракт API (`contracts/`), Docker-образ и локальная PostgreSQL (`infra/`) | [apps/chat/README.md](apps/chat/README.md) |
 | `apps/office/` | Мультиагентный офис: приём задач участников, роли на LangGraph, проверки и выпуск изменений чата. FastAPI + LangGraph (`api/`), панель React + Vite (`web/`), контракты (`contracts/`), политики путей, команд и моделей (`policies/`), образ sandbox (`docker/sandbox/`). Офис ставит задачи в этот же монорепозиторий: клон в `apps/office/workspace/vibe-studio`, worktree задачи со sparse checkout только `apps/chat/`, изменения только в `apps/chat/web/` | [apps/office/README.md](apps/office/README.md) |
+| `access/` | Реестр учётных записей и сред в общей PostgreSQL: контракт, общие примеры проверки пароля и их тест. Миграции и админка появятся в `QA-1.2` и `QA-1.3` | [access/contracts/access.md](access/contracts/access.md) |
 | `.github/workflows/ci.yml` | Общий CI для всех приложений | — |
 | `.github/workflows/office-paths.yml` | Проверка путей веток задач офиса `office/*` | — |
 | `.github/CODEOWNERS` | Владелец защищённых путей | — |
