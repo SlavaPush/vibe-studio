@@ -139,7 +139,7 @@ export function mockApi(): Plugin {
     if (!who) return apiError(res, 401, 'unauthorized', 'Сеанс не найден или истёк. Войдите по логину и паролю.')
 
     if (route === 'GET /api/me') return send(res, 200, { ...who, expires_at: '2026-12-25T09:59:00Z' })
-    if (route === 'GET /api/overview') return send(res, 200, state.overview)
+    if (route === 'GET /api/overview') return send(res, 200, { ...state.overview, last_event_id: state.events.at(-1)?.event_id ?? 0 })
     if (route === 'GET /api/tasks') return send(res, 200, [...state.tasks].reverse())
     if (route === 'GET /api/runs') {
       const taskId = url.searchParams.get('task_id')

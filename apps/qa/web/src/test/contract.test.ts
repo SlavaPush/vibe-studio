@@ -47,7 +47,7 @@ const ENVIRONMENT: Keys<EnvironmentState> = {
 }
 const REQUEST: Keys<StageRequest> = { kind: true, object_id: true, initiator: true, waiting_for: true }
 const OVERVIEW: Keys<Overview> = {
-  environments: true, runner: true, queue: true, stage_holder: true, saved: true, examples: true,
+  last_event_id: true, environments: true, runner: true, queue: true, stage_holder: true, saved: true, examples: true,
   comparison: true, coverage: true, limits: true,
 }
 const EVENT: Keys<QaEvent> = {

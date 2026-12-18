@@ -198,6 +198,7 @@ export interface Limits {
 }
 
 export interface Overview {
+  last_event_id: number
   environments: EnvironmentState[]
   runner: RunnerState
   queue: StageRequest[]

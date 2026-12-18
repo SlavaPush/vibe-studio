@@ -21,6 +21,7 @@ interface StreamOptions {
   onState: (state: StreamState) => void
   onReset?: () => void
   resync: () => Promise<unknown>
+  start?: () => Promise<number>
 }
 
 class Gap extends Error {}
@@ -46,9 +47,11 @@ function parseBlock(block: string): QaEvent | null {
 
 export function accept(memory: StreamMemory, event: QaEvent, keep = false): boolean {
   if (event.event_id <= memory.lastId) return false
-  const previous = memory.seqs.get(event.task_id) ?? 0
-  if (event.seq <= previous) return false
-  if (event.seq !== previous + 1) throw new Gap()
+  const previous = memory.seqs.get(event.task_id)
+  if (previous !== undefined) {
+    if (event.seq <= previous) return false
+    if (event.seq !== previous + 1) throw new Gap()
+  }
   memory.seqs.set(event.task_id, event.seq)
   memory.lastId = event.event_id
   if (keep) memory.events.push(event)
@@ -77,7 +80,7 @@ async function consume(body: ReadableStream<Uint8Array>, handle: (event: QaEvent
   }
 }
 
-export function openStream({ path, memory, keep, onEvent, onState, onReset, resync }: StreamOptions): () => void {
+export function openStream({ path, memory, keep, onEvent, onState, onReset, resync, start }: StreamOptions): () => void {
   let closed = false
   let controller: AbortController | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -119,8 +122,10 @@ export function openStream({ path, memory, keep, onEvent, onState, onReset, resy
       broken = true
       controller = new AbortController()
       const headers: Record<string, string> = { Accept: 'text/event-stream' }
-      if (memory.lastId > 0) headers['Last-Event-ID'] = String(memory.lastId)
       try {
+        if (start && memory.lastId === 0) memory.lastId = await start()
+        if (closed) return
+        if (memory.lastId > 0) headers['Last-Event-ID'] = String(memory.lastId)
         const response = await request(path, { headers, signal: controller.signal })
         if (closed) return
         if (!response.body) continue
@@ -138,7 +143,7 @@ export function openStream({ path, memory, keep, onEvent, onState, onReset, resy
         }
         const failure = asApiError(error)
         if (failure.status === 401) return
-        if (failure.code === 'cursor_invalid') {
+        if (failure.code === 'cursor_invalid' || failure.code === 'validation_error') {
           Object.assign(memory, newMemory())
           onReset?.()
         }

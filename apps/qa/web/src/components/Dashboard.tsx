@@ -283,8 +283,10 @@ function RunHistory({ runs, overview }: { runs: Run[]; overview: Overview }) {
   )
 }
 
+const lastEventId = async () => (await getOverview()).last_event_id
+
 export function Dashboard({ memory, onOpenTask }: { memory: StreamMemory; onOpenTask: (task: Task) => void }) {
-  const live = useLive(loadDashboard, { path: '/api/events', memory })
+  const live = useLive(loadDashboard, { path: '/api/events', memory, start: lastEventId })
   const { data } = live
 
   return (

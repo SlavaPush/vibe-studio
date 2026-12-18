@@ -10,9 +10,10 @@ interface LiveOptions {
   path: string
   memory: StreamMemory
   keep?: boolean
+  start?: () => Promise<number>
 }
 
-export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false }: LiveOptions) {
+export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false, start }: LiveOptions) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<ApiRequestError | null>(null)
   const [stream, setStream] = useState<StreamState>('connecting')
@@ -51,6 +52,7 @@ export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false 
       path,
       memory,
       keep,
+      start,
       resync: reload,
       onState: setStream,
       onReset: () => setEvents([]),
@@ -65,7 +67,7 @@ export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false 
       clearTimeout(timer)
       clearInterval(poll)
     }
-  }, [path, memory, keep, reload, refresh])
+  }, [path, memory, keep, start, reload, refresh])
 
   return { data, error, stream, events, refresh }
 }

@@ -89,12 +89,35 @@ describe('поток событий по контракту', () => {
     run.stop()
   })
 
-  it('при cursor_invalid сбрасывает курсор и загружает историю заново', async () => {
+  it('начинает общий поток с номера из обзора и принимает событие с любым seq', async () => {
+    const api = fakeApi()
+    const received: QaEvent[] = []
+    const memory = newMemory()
+    const stop = openStream({
+      path: '/api/events',
+      memory,
+      start: async () => 102,
+      resync: async () => undefined,
+      onEvent: (event) => received.push(event),
+      onState: () => undefined,
+    })
+    await vi.waitFor(() => expect(api.stream('/api/events')).toBeDefined())
+    expect(api.requests('GET /api/events')[0].headers['Last-Event-ID']).toBe('102')
+    const [, cancelRequested] = cancelEvents()
+    api.stream('/api/events').write(`id: 103\nevent: qa_event\ndata: ${JSON.stringify(cancelRequested)}\n\n`)
+    await vi.waitFor(() => expect(received).toEqual([cancelRequested]))
+    stop()
+  })
+
+  it.each([
+    [409, 'cursor_invalid'],
+    [422, 'validation_error'],
+  ])('при %i %s сбрасывает курсор и загружает историю заново', async (status, code) => {
     const api = fakeApi()
     signedIn(api)
     api.on(`GET ${PATH}`, () => {
       api.off(`GET ${PATH}`)
-      return apiError(409, 'cursor_invalid', 'Номер события больше последнего зафиксированного.')
+      return apiError(status, code, 'Номер события не принят.')
     })
     const run = start(resumed())
     await vi.waitFor(() => expect(run.onReset).toHaveBeenCalled())
