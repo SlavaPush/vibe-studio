@@ -20,7 +20,7 @@
    cp .env.example .env
    ```
 
-2. Вписать в `.env` три разных пароля. Пароль входит в строку подключения, поэтому допустимы только латинские буквы и цифры. Пароль можно создать командой:
+2. Вписать в `.env` четыре разных пароля: `POSTGRES_PASSWORD`, `CHAT_STAGE_PASSWORD`, `CHAT_DEMO_A_PASSWORD` и `REGISTRY_ADMIN_PASSWORD`. Последний задаёт пароль роли `registry_admin`, под ней подключается админка. Пароль входит в строку подключения, поэтому допустимы только латинские буквы и цифры. Пароль можно создать командой:
 
    ```fish
    openssl rand -hex 24
@@ -32,7 +32,7 @@
    ./build-chat.sh
    ```
 
-4. Подготовить базу. Команда запускает PostgreSQL, создаёт роли и схемы. Её можно выполнять повторно, данные сохраняются.
+4. Подготовить базу. Команда запускает PostgreSQL, создаёт роли и схемы чатов и [реестра доступа](#реестр-доступа), выполняет миграции реестра. Её можно выполнять повторно, данные сохраняются.
 
    ```fish
    docker compose run --rm prepare-db
@@ -111,6 +111,47 @@ curl -s -o /dev/null -w '%{http_code}\n' https://stage.test/api/demo-session -H 
 docker compose exec postgres psql -U chat_stage -d vibe -c 'SELECT count(*) FROM chat_demo_a.runs'
 docker compose exec postgres psql -U chat_demo_a -d vibe -c 'SELECT count(*) FROM chat_stage.runs'
 ```
+
+## Реестр доступа
+
+Команда `prepare-db` создаёт реестр учётных записей и реестр сред по [контракту доступа](../../access/contracts/access.md). Миграции лежат в `access/migrations` и подключаются в контейнер подготовки только для чтения.
+
+| Схема | Что хранит |
+|---|---|
+| `access` | Учётные записи, роли приложений, журнал, признак платных операций, учёт миграций |
+| `environments` | Версии сред `stage` и `demo-a` |
+
+| Роль | Вход на стенде | Назначение |
+|---|---|---|
+| `registry_owner` | нет | Владеет обеими схемами, их таблицами и функциями. Миграции выполняются под ней |
+| `registry_admin` | есть, пароль `REGISTRY_ADMIN_PASSWORD` | Админка |
+| `chat_stage`, `chat_demo_a` | есть | Чаты |
+| `office` | нет | Офис, вход появится в `QA-5.3` |
+| `qa_api` | нет | API QA Studio, вход появится в `QA-2.2` |
+| `qa_runner` | нет | Исполнитель QA, вход появится в `QA-2.4` |
+
+Таблицы обеих схем закрыты для всех ролей, кроме `registry_owner`. Остальные роли вызывают только функции из [таблицы прав](../../access/contracts/access.md#роль-и-функции).
+
+Стенд, подготовленный до появления реестра, обновляется так:
+
+1. Добавить в `.env` строку `REGISTRY_ADMIN_PASSWORD=` с новым паролем. Без этой переменной любая команда `docker compose` в этом каталоге завершается ошибкой с её именем.
+2. Выполнить подготовку. Том и данные чатов сохраняются, чаты перезапускать не нужно.
+
+   ```fish
+   docker compose run --rm prepare-db
+   ```
+
+Повторный запуск не меняет роли, схемы, права и данные. Исключение одно: PostgreSQL при каждой команде `ALTER ROLE … PASSWORD` создаёт новую соль SCRAM. Поэтому сохранённый хеш пароля ролей `chat_stage`, `chat_demo_a` и `registry_admin` меняется, а сам пароль остаётся прежним.
+
+Проверка прав под ролью `chat_stage`. Первая команда выводит `t`: функция разрешена. Вторая завершается ошибкой `permission denied for table accounts`, третья ошибкой `permission denied for schema environments`.
+
+```fish
+docker compose exec postgres psql -U chat_stage -d vibe -c 'SELECT access.paid_operations_allowed()'
+docker compose exec postgres psql -U chat_stage -d vibe -c 'SELECT count(*) FROM access.accounts'
+docker compose exec postgres psql -U chat_stage -d vibe -c 'SELECT * FROM environments.current()'
+```
+
+Тесты реестра запускают собственный контейнер PostgreSQL 17 и не обращаются к базе стенда. Команда приведена в [контракте доступа](../../access/contracts/access.md#общие-примеры-проверки-пароля).
 
 ## Как устроен HTTPS
 
@@ -215,6 +256,6 @@ uv run --no-project --python 3.12 -m unittest
 - Если собрать образ командой `docker build` без `--build-arg RENDER_GIT_COMMIT=…`, чат сообщает `version` `dev` и `commit` `null`. Такая сборка не подтверждена.
 - PostgreSQL для разработки чата из `vibe-chat-app/apps/chat/infra` использует тот же порт `5432`. Перед её запуском нужно остановить стенд.
 - Тесты чата очищают таблицы, поэтому базу стенда в `TEST_DATABASE_URL` указывать нельзя.
-- Новый пароль роли чата вступает в силу после команд `prepare-db` и `up`. `POSTGRES_PASSWORD` применяется только при создании тома.
+- Новый пароль роли чата вступает в силу после команд `prepare-db` и `up`. Новый пароль `registry_admin` вступает в силу после команды `prepare-db`. `POSTGRES_PASSWORD` применяется только при создании тома.
 - Размер файлов в `results` не ограничен, каталоги `attempts` автоматически не удаляются. Ограничение диска добавит `QA-2.5`, срок хранения `QA-2.7`.
 - Запуск тестов проверен только в Docker Desktop. На Linux каталог `results` должен быть доступен для записи пользователю `1001`.

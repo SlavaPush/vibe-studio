@@ -1,0 +1,16 @@
+CREATE TABLE IF NOT EXISTS access.migrations (
+  name text PRIMARY KEY,
+  applied_at timestamptz NOT NULL DEFAULT now()
+);
+
+SELECT NOT EXISTS (SELECT FROM access.migrations WHERE name = '0001_access') AS pending \gset
+\if :pending
+\ir 0001_access.sql
+INSERT INTO access.migrations (name) VALUES ('0001_access');
+\endif
+
+SELECT NOT EXISTS (SELECT FROM access.migrations WHERE name = '0002_environments') AS pending \gset
+\if :pending
+\ir 0002_environments.sql
+INSERT INTO access.migrations (name) VALUES ('0002_environments');
+\endif
