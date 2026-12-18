@@ -1,0 +1,247 @@
+import contextlib
+import json
+import re
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from .catalog import Scenario, manifest
+from .checks import Blocked, HERE, RESULTS_MB, clean, unpack_results
+
+ROOT_CA = HERE / "certs" / "rootCA.pem"
+STAND_NETWORK = "qa-stand_default"
+IMAGE_REPOSITORY = "vibe-chat-e2e"
+LABEL = "vibe.qa.runner"
+RUNNER_USER = "1001:1001"
+PROXY_PORT = 3128
+TIME_LIMIT = 300
+VERSION_INTERVAL = 0.5
+OUTPUT_LIMIT = 5 * 1024 * 1024
+stop = threading.Event()
+
+
+@dataclass(frozen=True)
+class Environment:
+    host: str
+    caddy_port: int
+
+
+ENVIRONMENTS = {
+    "stage": Environment("stage.test", 8443),
+    "demo-a": Environment("demo-a.test", 8444),
+}
+
+
+def docker(*args: str, timeout: float = 60) -> str:
+    try:
+        done = subprocess.run(
+            ["docker", *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            start_new_session=True,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Blocked(f"команда docker {args[0]} не выполнена: {clean(error)}") from error
+    if done.returncode != 0:
+        raise Blocked(f"команда docker {args[0]} завершилась с ошибкой: {clean(done.stderr)}")
+    return done.stdout + done.stderr if args[0] == "logs" else done.stdout.strip()
+
+
+def find_image(test_sha: str) -> tuple[dict, dict]:
+    image_id, files = manifest(test_sha)
+    name = f"{IMAGE_REPOSITORY}:{test_sha}"
+    found = json.loads(docker("image", "inspect", name))[0]
+    variables = dict(item.split("=", 1) for item in found["Config"]["Env"])
+    if found["Id"] != image_id or variables.get("TEST_SHA") != test_sha or found["Config"].get("Volumes"):
+        raise Blocked("идентификатор, SHA тестов или тома образа не соответствуют разрешённым")
+    return {"name": name, "id": image_id, "playwright_image": variables.get("PLAYWRIGHT_IMAGE")}, files
+
+
+def limits(attempt_id: str, memory: str, cpus: str, pids: int) -> list[str]:
+    return [
+        "--pull", "never",
+        "--label", f"{LABEL}={attempt_id}",
+        "--init",
+        "--user", RUNNER_USER,
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "--read-only",
+        "--memory", memory,
+        "--memory-swap", memory,
+        "--cpus", cpus,
+        "--pids-limit", str(pids),
+    ]
+
+
+def proxy_args(attempt_id: str, image_id: str, environment: Environment) -> list[str]:
+    return [
+        "create",
+        "--name", f"qa-{attempt_id}-proxy",
+        *limits(attempt_id, "256m", "1", 64),
+        "--log-driver", "local", "--log-opt", "max-size=1m", "--log-opt", "max-file=2",
+        "--mount", f"type=volume,source=qa-{attempt_id},target=/results,volume-nocopy,readonly",
+        "--network", f"qa-{attempt_id}",
+        "--network-alias", "proxy",
+        "--sysctl", "net.ipv4.ip_forward=0",
+        "--env", f"TARGET={environment.host}:443",
+        "--env", f"UPSTREAM={environment.host}:{environment.caddy_port}",
+        "--env", f"PORT={PROXY_PORT}",
+        "--mount", f"type=bind,source={HERE / 'proxy.mjs'},target=/proxy.mjs,readonly",
+        "--entrypoint", "node",
+        image_id,
+        "/proxy.mjs",
+    ]
+
+
+def test_args(attempt_id: str, image_id: str, environment: Environment, scenario: Scenario) -> list[str]:
+    return [
+        "create", "-i",
+        "--name", f"qa-{attempt_id}-test",
+        *limits(attempt_id, "2g", "2", 512),
+        "--security-opt", f"seccomp={HERE / 'seccomp.json'}",
+        "--log-driver", "none",
+        "--network", f"qa-{attempt_id}",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m",
+        "--env", "HOME=/tmp", "--env", "TMPDIR=/tmp",
+        "--env", f"BASE_URL=https://{environment.host}",
+        "--env", f"PROXY_SERVER=http://proxy:{PROXY_PORT}",
+        "--env", "NODE_EXTRA_CA_CERTS=/rootCA.pem",
+        "--mount", f"type=bind,source={ROOT_CA},target=/rootCA.pem,readonly",
+        "--mount", f"type=volume,source=qa-{attempt_id},target=/e2e/results,volume-nocopy",
+        image_id,
+        *(["-c", "playwright.users.config.ts"] if scenario.users != (0,) else []),
+        re.escape(scenario.path) + "$",
+    ]
+
+
+def check_stop() -> None:
+    if stop.is_set():
+        raise Blocked("запуск прерван")
+
+
+def start_proxy(attempt_id: str, image_id: str, environment: Environment) -> None:
+    name = f"qa-{attempt_id}-proxy"
+    docker(
+        "network", "create", "--internal",
+        "--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated",
+        "--label", f"{LABEL}={attempt_id}",
+        f"qa-{attempt_id}",
+    )
+    docker(
+        "volume", "create", "--label", f"{LABEL}={attempt_id}",
+        "--opt", "type=tmpfs", "--opt", "device=tmpfs",
+        "--opt", f"o=size={RESULTS_MB}m,nr_inodes=1024,uid=1001,gid=1001,mode=0700,noexec,nosuid,nodev",
+        f"qa-{attempt_id}",
+    )
+    docker(*proxy_args(attempt_id, image_id, environment))
+    docker("network", "connect", STAND_NETWORK, name)
+    docker("start", name)
+    deadline = time.monotonic() + 15
+    while "ready" not in docker("logs", name).splitlines():
+        check_stop()
+        if time.monotonic() > deadline:
+            raise Blocked("прокси не запустился")
+        stop.wait(0.1)
+
+
+def copy_output(source, path: Path) -> None:
+    left = OUTPUT_LIMIT
+    with path.open("wb") as file:
+        while chunk := source.read1(65536):
+            file.write(chunk[:left])
+            left -= len(chunk[:left])
+
+
+def run_test(name: str, output: Path, watch, users: list[dict]) -> int:
+    process = subprocess.Popen(
+        ["docker", "start", "-ai", name],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL if users else subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    expired = threading.Event()
+
+    def timeout():
+        if process.poll() is None:
+            expired.set()
+            with contextlib.suppress(Blocked):
+                docker("kill", name, timeout=10)
+
+    timer = threading.Timer(TIME_LIMIT, timeout)
+    timer.start()
+    reader = None
+    try:
+        if process.stdout:
+            reader = threading.Thread(target=copy_output, args=(process.stdout, output), daemon=True)
+            reader.start()
+        with process.stdin:
+            if users:
+                process.stdin.write(json.dumps(users).encode())
+        while process.poll() is None and not expired.is_set():
+            stop.wait(VERSION_INTERVAL)
+            check_stop()
+            if process.poll() is None and not expired.is_set():
+                watch("during")
+    finally:
+        timer.cancel()
+        timer.join()
+        if process.poll() is None:
+            with contextlib.suppress(Blocked, subprocess.TimeoutExpired):
+                docker("kill", name, timeout=10)
+                process.wait(10)
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        if reader:
+            reader.join(10)
+            process.stdout.close()
+    if expired.is_set():
+        raise Blocked(f"истекло время выполнения, предел {TIME_LIMIT} секунд")
+    state = json.loads(docker("inspect", "--format", "{{json .State}}", name))
+    if state["Error"] or state["Status"] != "exited":
+        raise Blocked(f"контейнер с тестом не запустился или прерван: {clean(state['Error'] or state['Status'])}")
+    if state["OOMKilled"]:
+        raise Blocked("контейнеру с тестом не хватило памяти")
+    return state["ExitCode"]
+
+
+def collect_results(attempt_id: str, results: Path, users: list[dict]) -> None:
+    with subprocess.Popen(
+        ["docker", "cp", f"qa-{attempt_id}-proxy:/results/.", "-"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+    ) as process:
+        timer = threading.Timer(30, process.kill)
+        timer.start()
+        try:
+            unpack_results(process.stdout, results, users)
+            while process.stdout.read(65536):
+                pass
+            if process.wait() != 0:
+                raise Blocked("не удалось прочитать результаты контейнера")
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
+
+
+def cleanup(attempt_id: str | None = None) -> list[str]:
+    selector = ("--filter", f"label={LABEL}={attempt_id}" if attempt_id else f"label={LABEL}")
+    errors = []
+    for listing, removal in (
+        (("ps", "--all", "--quiet", *selector), ("rm", "--force", "--volumes")),
+        (("volume", "ls", "--quiet", *selector), ("volume", "rm")),
+        (("network", "ls", "--quiet", *selector), ("network", "rm")),
+    ):
+        try:
+            found = docker(*listing).split()
+            if found:
+                docker(*removal, *found)
+        except Blocked as error:
+            errors.append(str(error))
+    return errors

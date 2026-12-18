@@ -1,0 +1,320 @@
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import tarfile
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import psycopg
+
+from access.tests import test_registry as db
+from apps.qa.runner import attempt, catalog, checks, registry, sandbox
+
+TESTS = Path(__file__).resolve().parent
+ROOT = TESTS.parents[3]
+CHAT_SHA = secrets.token_hex(20)
+LABEL = "codex.qa-2-5"
+docker = sandbox.docker
+
+
+def tagged(*args, **kwargs):
+    if args[0] == "create":
+        args = (*args[:1], "--label", LABEL, *args[1:])
+    if args[:2] in (("network", "create"), ("volume", "create")):
+        args = (*args[:2], "--label", LABEL, *args[2:])
+    return docker(*args, **kwargs)
+
+
+def port(container, number):
+    value = int(docker("port", container, f"{number}/tcp").split(":")[-1])
+    assert value != 5432
+    return value
+
+
+class Containers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory(dir=TESTS)))
+        suffix = secrets.token_hex(6)
+        cls.network = f"codex-qa-2-5-{suffix}"
+        cls.label = f"{LABEL}.runner.{suffix}"
+        cls.enterClassContext(patch.multiple(
+            sandbox, docker=tagged, STAND_NETWORK=cls.network, LABEL=cls.label,
+            ROOT_CA=cls.root / "cert.pem", IMAGE_REPOSITORY=cls.network,
+        ))
+        cls.enterClassContext(patch.object(catalog, "HERE", cls.root))
+        cls.enterClassContext(patch.object(attempt, "ATTEMPTS", cls.root / "attempts"))
+        cls.build_image()
+        tagged("network", "create", cls.network)
+        cls.addClassCleanup(docker, "network", "rm", cls.network)
+        cls.init_database()
+        cls.start_servers()
+        cls.addClassCleanup(attempt.recover, cls.conn)
+
+    @classmethod
+    def build_image(cls):
+        repo = Path(os.environ.get("VIBE_CHAT_E2E_DIR", ROOT.parent / "vibe-chat-e2e"))
+        cls.sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        base = "vibe-chat-e2e:b51462dc932afd69cdea45f36126672e963abea4"
+        docker("image", "inspect", "--format", "{{.Id}}", base)
+        archive = cls.root / "source.tar"
+        subprocess.run(["git", "archive", "-o", archive, cls.sha], cwd=repo, check=True)
+        source = cls.root / "src"
+        with tarfile.open(archive) as tar:
+            tar.extractall(source, filter="data")
+        recipe = f"""FROM {base}
+COPY entrypoint.sh playwright.config.ts playwright.users.config.ts ./
+COPY tests ./tests
+ENV TEST_SHA={cls.sha}
+"""
+        name = f"{cls.network}:{cls.sha}"
+        subprocess.run([
+            "docker", "build", "--iidfile", cls.root / "image.id", "--network=none", "--pull=false", "--quiet", "-t", name, "-f", "-", source,
+        ], input=recipe, text=True, check=True, stdout=subprocess.DEVNULL)
+        cls.addClassCleanup(docker, "image", "rm", name)
+        iid = (cls.root / "image.id").read_text().strip()
+        cls.image = docker("image", "inspect", "--format", "{{.Id}}", iid)
+        (cls.root / "images").mkdir()
+        lines = [cls.image]
+        for scenario in catalog.SCENARIOS.values():
+            lines.append(hashlib.sha256((source / scenario.path).read_bytes()).hexdigest() + "  " + scenario.path)
+        (cls.root / "images" / cls.sha).write_text("\n".join(lines))
+
+    @classmethod
+    def start(cls, *args):
+        container = docker("run", "-d", "--rm", "--pull", "never", "--label", LABEL, "--network", cls.network, *args)
+        cls.addClassCleanup(db.remove_container, container)
+        return container
+
+    @classmethod
+    def init_database(cls):
+        pg = cls.start(
+            "--network-alias", "postgres", "-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql/data",
+            "-e", "POSTGRES_DB=vibe", "-e", f"POSTGRES_PASSWORD={db.PASSWORDS['postgres']}",
+            "-v", f"{ROOT}/infra/local/prepare-db.sql:/prepare-db.sql:ro",
+            "-v", f"{ROOT}/infra/local/prepare-qa.sql:/prepare-qa.sql:ro",
+            "-v", f"{ROOT}/access/migrations:/migrations:ro",
+            "-v", f"{ROOT}/apps/qa/api/migrations:/qa:ro", "postgres:17-alpine",
+        )
+        cls.pg = pg
+        cls.enterClassContext(patch.dict(db.STAND, id=pg, port=port(pg, 5432)))
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                db.connect("postgres").close()
+                break
+            except psycopg.OperationalError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.2)
+        db.prepare()
+        cls.disabled = db.run("postgres", "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_runner'")[0][0]
+        options = [part for role in ("chat_stage", "chat_demo_a", "registry_admin", "qa_runner")
+                   for part in ("-e", f"{role.upper()}_PASSWORD={db.PASSWORDS[role]}")]
+        db.docker("exec", *options, pg, "psql", "-X", "-q", "-U", "postgres", "-d", "vibe",
+                  "-f", "/prepare-db.sql", "-f", "/prepare-qa.sql")
+        cls.conn = cls.enterClassContext(db.connect("qa_runner"))
+        db.register("registry_admin", "stage", "https://stage.test", CHAT_SHA)
+        db.register("registry_admin", "demo-a", "https://demo-a.test", CHAT_SHA, db.sha())
+
+    @classmethod
+    def start_servers(cls):
+        key = cls.root / "key.pem"
+        subprocess.run([
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=stage.test",
+            "-addext", "subjectAltName=DNS:stage.test,DNS:demo-a.test,IP:127.0.0.1",
+            "-keyout", key, "-out", sandbox.ROOT_CA,
+        ], check=True, capture_output=True)
+        cls.server = cls.start(
+            "--network-alias", "stage.test", "--network-alias", "demo-a.test",
+            "-p", "127.0.0.1::8443", "-p", "127.0.0.1::8444",
+            "-v", f"{key}:/key.pem:ro", "-v", f"{sandbox.ROOT_CA}:/cert.pem:ro",
+            "-v", f"{TESTS}/environments.mjs:/server.mjs:ro",
+            "-e", f"CHAT_SHA={CHAT_SHA}", "node:24-alpine", "node", "/server.mjs",
+        )
+        addresses = {f"https://{env.host}/api/version": f"https://127.0.0.1:{port(cls.server, env.caddy_port)}/api/version"
+                     for env in sandbox.ENVIRONMENTS.values()}
+
+        def read(opener, url, phase):
+            return checks.read_version(opener, addresses[url], phase)
+
+        cls.enterClassContext(patch.object(attempt, "read_version", read))
+        for url in addresses:
+            deadline = time.monotonic() + 5
+            while (record := read(checks.make_opener(sandbox.ROOT_CA), url, "before")).get("commit") != CHAT_SHA:
+                if time.monotonic() > deadline:
+                    raise RuntimeError(record)
+                time.sleep(0.1)
+
+    def run_one(self, scenario="smoke", count=0, environment="stage"):
+        target, _ = registry.current(self.conn, environment)
+        result, path = attempt.run_attempt(
+            self.conn, target=target, scenario_id=scenario, user_count=count, test_sha=self.sha,
+        )
+        self.assertEqual(json.loads((path / "attempt.json").read_bytes()), result)
+        self.assertEqual(result["cleanup_errors"], [])
+        self.assert_clean()
+        return result, path
+
+    def assert_clean(self):
+        for command in (("ps", "-a"), ("volume", "ls"), ("network", "ls")):
+            self.assertEqual(docker(*command, "-q", "--filter", f"label={self.label}"), "")
+        self.assertEqual(db.run("postgres", "SELECT count(*) FROM access.accounts WHERE state = 'active'"), [(0,)])
+
+    def test_catalog_and_permissions(self):
+        self.assertFalse(self.disabled)
+        for query in ("SELECT login FROM access.accounts", "SELECT * FROM access.login_lookup('a')",
+                      "DELETE FROM qa.sessions", "DELETE FROM qa.accepted_actions", "DELETE FROM qa.profiles"):
+            with self.subTest(query), self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                self.conn.execute(query)
+        for _ in range(2):
+            catalog.publish_catalog(self.conn, self.sha, sandbox.find_image(self.sha)[1])
+        saved = self.conn.execute("SELECT scenario_id, checks FROM qa.saved_scenarios ORDER BY scenario_id").fetchall()
+        self.assertEqual([(key, [c["scenario_id"] for c in checks]) for key, checks in saved],
+                         [("login", ["smoke", "login"]), ("smoke", ["smoke"])])
+
+    def test_version_mismatch_and_unavailable(self):
+        for observation, expected in (({"commit": db.sha(), "instance": "changed"}, "stale"),
+                                      ({"error": "нет ответа"}, "blocked")):
+            def read(opener, url, phase):
+                return {"time": checks.now(), "phase": phase, **observation}
+
+            with self.subTest(expected), patch.object(attempt, "read_version", read), \
+                    patch.object(attempt, "RECOVERY_LIMIT", 0), patch.object(sandbox, "start_proxy") as start:
+                result, _ = self.run_one()
+                start.assert_not_called()
+                self.assertEqual(result["result"], expected)
+                self.assertEqual([v["phase"] for v in result["versions"]], ["before", "after"])
+                actual = self.conn.execute("""
+                    SELECT commit_sha, instance, checked_at = %s::timestamptz
+                    FROM qa.measurements WHERE environment = 'stage'
+                """, (result["versions"][-1]["time"],)).fetchone()
+                self.assertEqual(actual, (observation.get("commit"), observation.get("instance"), True))
+
+    def test_smoke(self):
+        result, path = self.run_one()
+        self.assertEqual(result["result"], "passed", result["reasons"])
+        self.assertTrue(result["chromium"])
+        self.assertTrue((path / "results" / "report.json").exists())
+        self.assertEqual(self.conn.execute("""
+            SELECT version_no, commit_sha, instance FROM qa.measurements WHERE environment = 'stage'
+        """).fetchone(), (1, CHAT_SHA, "stage"))
+
+    def test_users(self):
+        for count in (1, 2):
+            with self.subTest(count):
+                seen = []
+                start = sandbox.run_test
+
+                def inspect(name, output, watch, users):
+                    saved = json.loads((output.parent / "users.json").read_bytes())
+                    self.assertEqual(len(saved["accounts"]), count)
+                    self.assertIsNone(saved["revoked_at"])
+                    for user, account in zip(users, saved["accounts"]):
+                        login, state, quota = db.run("postgres", """
+                            SELECT login, state, messages_allowed FROM access.accounts WHERE id = %s
+                        """, (account["account_id"],))[0]
+                        self.assertTrue(user["login"] == login)
+                        self.assertEqual((state, quota), ("active", 0))
+                    seen.extend(value.encode() for user in users for value in user.values())
+                    self.assertFalse(any(value in docker("inspect", name).encode() for value in seen))
+
+                    def observe(phase):
+                        watch(phase)
+                        if not sockets:
+                            try:
+                                sockets.append(docker("exec", name, "sh", "-c",
+                                                     "test -S /tmp/qa-login-*/sessions && stat -f -c %T /tmp"))
+                            except checks.Blocked:
+                                pass
+
+                    return start(name, output, observe, users)
+
+                sockets = []
+                with patch.object(sandbox, "run_test", inspect):
+                    result, path = self.run_one("login", count, "demo-a")
+                self.assertEqual(result["result"], "passed", result["reasons"])
+                self.assertEqual(sockets, ["tmpfs"])
+                self.assertTrue(seen)
+                self.assertTrue(json.loads((path / "users.json").read_bytes())["revoked_at"])
+                files = [p.read_bytes() for p in path.rglob("*") if p.is_file()]
+                self.assertFalse(any(value in data for data in files for value in seen))
+
+    def test_network(self):
+        def address(container):
+            return docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", container)
+
+        for key, env in sandbox.ENVIRONMENTS.items():
+            with self.subTest(environment=key):
+                ident = secrets.token_hex(8)
+                try:
+                    sandbox.start_proxy(ident, self.image, env)
+                    args = sandbox.test_args(ident, self.image, env, catalog.SCENARIOS["smoke"])
+                    code = (TESTS / "network.mjs").read_text()
+                    other = 8444 if key == "stage" else 8443
+                    name = tagged(*args[:args.index(self.image)], "--entrypoint", "node", self.image,
+                                  "--input-type=module", "-e", code, "probe",
+                                  f"{address(self.server)}:{other}", f"{address(self.pg)}:5432")
+                    self.assertEqual(docker("start", "-a", name), "ok")
+                    self.assertEqual(docker("inspect", "-f", "{{.State.ExitCode}}", name), "0")
+                finally:
+                    self.assertEqual(sandbox.cleanup(ident), [])
+                self.assert_clean()
+
+    def test_timeout(self):
+        with patch.object(sandbox, "TIME_LIMIT", 1):
+            result, path = self.run_one("login", 1)
+        self.assertEqual(result["result"], "blocked")
+        self.assertIn("истекло время", result["reasons"][0]["reason"])
+        self.assertTrue(json.loads((path / "users.json").read_bytes())["revoked_at"])
+
+    def test_partial_setup(self):
+        for operation in (("network", "create"), ("volume", "create"), ("create", "--name"),
+                          ("network", "connect"), ("start",), ("logs",), ("create", "-i")):
+            with self.subTest(operation):
+                def fail(*args, **kwargs):
+                    value = tagged(*args, **kwargs)
+                    if args[:len(operation)] == operation:
+                        raise checks.Blocked("ошибка после команды Docker")
+                    return value
+
+                with patch.object(sandbox, "docker", fail):
+                    result, _ = self.run_one()
+                self.assertEqual(result["result"], "blocked")
+                self.assertIn("после команды Docker", result["reasons"][0]["reason"])
+
+    def test_unsaved_accounts(self):
+        save = registry.save
+
+        def fail(path, data):
+            if path.name == "users.json":
+                raise OSError
+            save(path, data)
+
+        with patch.object(registry, "save", fail), patch.object(sandbox, "run_test") as start:
+            result, _ = self.run_one("login", 1)
+            start.assert_not_called()
+        self.assertEqual(result["result"], "blocked")
+
+    def test_error_after_creation(self):
+        with patch.object(sandbox, "run_test", side_effect=OSError):
+            result, path = self.run_one("login", 2)
+        self.assertEqual(result["result"], "blocked")
+        self.assertTrue(json.loads((path / "users.json").read_bytes())["revoked_at"])
+
+    def test_recover(self):
+        ident = secrets.token_hex(12)
+        path = attempt.ATTEMPTS / ident
+        path.mkdir(parents=True)
+        registry.create_users(self.conn, path, "demo-a", 2)
+        sandbox.start_proxy(ident, self.image, sandbox.ENVIRONMENTS["stage"])
+        for _ in range(2):
+            self.assertEqual(attempt.recover(self.conn), [])
+        self.assert_clean()
+        for container in (self.pg, self.server):
+            self.assertEqual(docker("inspect", "-f", "{{.State.Running}}", container), "true")

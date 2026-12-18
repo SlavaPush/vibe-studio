@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict'
+import { createConnection } from 'node:net'
+import { existsSync, readFileSync, statfsSync } from 'node:fs'
+import { request } from '@playwright/test'
+
+assert.equal(process.getuid(), 1001)
+assert.match(readFileSync('/proc/self/status', 'utf8'), /CapEff:\s+0+\n/)
+assert.equal(existsSync('/var/run/docker.sock'), false)
+assert.equal(existsSync('/.env'), false)
+assert.equal(Object.keys(process.env).some(key => /PASSWORD|TOKEN|SECRET|API_KEY|DATABASE_URL/.test(key)), false)
+const results = statfsSync('/e2e/results')
+assert.equal(results.bsize * results.blocks, 64 * 1024 * 1024)
+assert.equal(results.type, 0x01021994)
+assert.equal(statfsSync('/tmp').type, 0x01021994)
+const origin = process.env.BASE_URL
+const other = origin === 'https://stage.test' ? 'demo-a.test' : 'stage.test'
+const destinations = [
+  other, 'example.com', 'host.docker.internal', 'postgres:5432', 'office.test', 'qa.test',
+  '169.254.169.254', ...process.argv.slice(2),
+]
+const client = await request.newContext({ proxy: { server: process.env.PROXY_SERVER }, timeout: 3000 })
+const version = await (await client.get(origin + '/api/version')).json()
+assert.equal(version.instance + '.test', new URL(origin).hostname)
+await Promise.all(destinations.map(async target => {
+  const [host, port] = target.split(':')
+  const direct = await new Promise(resolve => {
+    const socket = createConnection(Number(port || 443), host)
+    socket.once('error', () => resolve(false))
+    socket.setTimeout(1500, () => { socket.destroy(); resolve(false) })
+    socket.once('connect', () => { socket.destroy(); resolve(true) })
+  })
+  assert.equal(direct, false, target)
+  for (const url of ['https://' + target, origin + '/redirect/' + target]) {
+    const response = await client.get(url)
+    assert.equal(response.status(), 403, url + ' ' + response.status())
+  }
+}))
+await client.dispose()
+console.log('ok')

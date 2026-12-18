@@ -1,0 +1,147 @@
+import re
+import secrets
+import time
+from pathlib import Path
+
+from . import registry, sandbox
+from .catalog import SCENARIOS, SHA
+from .checks import Blocked, HERE, judge, make_opener, now, read_report, read_version, version_reasons
+
+ATTEMPTS = HERE / "attempts"
+RECOVERY_LIMIT = 30
+
+
+def validate(target, scenario_id, user_count, test_sha):
+    if not isinstance(target, dict) or set(target) != {"environment", "version_no", "commit_sha", "base_sha", "release_ref"}:
+        raise Blocked("неверные поля записи среды")
+    if not (
+        target["environment"] in ("stage", "demo-a")
+        and type(target["version_no"]) is int and target["version_no"] >= 1
+        and isinstance(target["commit_sha"], str) and re.fullmatch(SHA, target["commit_sha"])
+    ):
+        raise Blocked("неверная запись среды")
+    for key, pattern in (("base_sha", SHA), ("release_ref", r"rel_[A-Za-z0-9]{1,60}")):
+        value = target[key]
+        if value is not None and (not isinstance(value, str) or not re.fullmatch(pattern, value)):
+            raise Blocked("неверная запись среды")
+    if not isinstance(test_sha, str) or not re.fullmatch(SHA, test_sha):
+        raise Blocked("нужен полный SHA тестов")
+    if not isinstance(scenario_id, str) or scenario_id not in SCENARIOS:
+        raise Blocked("неизвестный сценарий")
+    if type(user_count) is not int or user_count not in SCENARIOS[scenario_id].users:
+        raise Blocked("неверное число тестовых пользователей для сценария")
+
+
+def perform(conn, attempt: dict, directory: Path) -> None:
+    environment = sandbox.ENVIRONMENTS[attempt["environment"]]
+    target = attempt["target"]
+    attempt_id, versions = attempt["id"], attempt["versions"]
+    current, url = registry.current(conn, attempt["environment"])
+    if current != target:
+        attempt["registry_changed"] = True
+        return
+    if url != f"https://{environment.host}":
+        raise Blocked("адрес реестра не соответствует локальной среде")
+    opener = make_opener(sandbox.ROOT_CA)
+
+    def watch(phase: str) -> dict:
+        record = read_version(opener, f"{url}/api/version", phase)
+        versions.append(record)
+        if phase != "during":
+            registry.measure(conn, target, record)
+        return record
+
+    watch("before")
+    try:
+        if version_reasons(attempt["chat_sha"], versions):
+            return
+        attempt["image"], files = sandbox.find_image(attempt["test_sha"])
+        scenario = SCENARIOS[attempt["scenario_id"]]
+        attempt["file_sha256"] = files[scenario.path]
+        results = directory / "results"
+        results.mkdir()
+        name = f"qa-{attempt_id}-test"
+        image_id = attempt["image"]["id"]
+        sandbox.check_stop()
+        sandbox.start_proxy(attempt_id, image_id, environment)
+        sandbox.check_stop()
+        sandbox.docker(*sandbox.test_args(attempt_id, image_id, environment, scenario))
+        sandbox.check_stop()
+        users = registry.create_users(conn, directory, attempt["environment"], attempt["user_count"])
+        sandbox.check_stop()
+        attempt["exit_code"] = sandbox.run_test(name, directory / "output.log", watch, users)
+        sandbox.collect_results(attempt_id, results, users)
+        if not users:
+            (directory / "proxy.log").write_text(sandbox.docker("logs", f"qa-{attempt_id}-proxy"))
+    finally:
+        deadline = time.monotonic() + RECOVERY_LIMIT
+        while "error" in watch("after") and time.monotonic() < deadline and not sandbox.stop.is_set():
+            sandbox.stop.wait(1)
+        if registry.current(conn, attempt["environment"]) != (target, url):
+            attempt["registry_changed"] = True
+
+
+def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_count: int) -> tuple[dict, Path]:
+    validate(target, scenario_id, user_count, test_sha)
+    if not conn.autocommit or conn.info.user != "qa_runner":
+        raise Blocked("нужно подключение qa_runner с autocommit")
+    attempt_id = "att_" + secrets.token_hex(12)
+    directory = ATTEMPTS / attempt_id
+    directory.mkdir(mode=0o700, parents=True)
+    attempt = {
+        "id": attempt_id,
+        "target": target,
+        "environment": target["environment"],
+        "chat_sha": target["commit_sha"],
+        "test_sha": test_sha,
+        "scenario_id": scenario_id,
+        "user_count": user_count,
+        "image": None,
+        "playwright": None,
+        "chromium": None,
+        "started_at": now(),
+        "exit_code": None,
+        "failures": [],
+        "versions": [],
+        "reported_versions": [],
+    }
+    problems = []
+    try:
+        perform(conn, attempt, directory)
+    except Blocked as error:
+        problems.append(str(error))
+    except Exception as error:
+        problems.append(f"ошибка исполнителя ({type(error).__name__})")
+    finally:
+        try:
+            errors = registry.revoke_users(conn, directory / "users.json")
+        finally:
+            cleanup_errors = sandbox.cleanup(attempt_id)
+        errors.extend(cleanup_errors)
+        attempt["cleanup_errors"] = errors
+        problems.extend(errors)
+    report = None
+    if attempt["exit_code"] is not None:
+        try:
+            report = read_report(directory / "results" / "report.json", require_version=scenario_id == "smoke")
+        except (Blocked, OSError) as error:
+            problems.append(str(error))
+    if report:
+        attempt |= {key: report[key] for key in ("playwright", "chromium", "failures")}
+        attempt["reported_versions"] = report["versions"]
+    attempt["result"], attempt["reasons"] = judge(
+        attempt["chat_sha"], attempt["versions"], problems, report, attempt["exit_code"]
+    )
+    if attempt.get("registry_changed"):
+        attempt["result"] = "stale"
+        attempt["reasons"].insert(0, {"result": "stale", "reason": "запись среды в реестре изменилась"})
+    attempt["finished_at"] = now()
+    registry.save(directory / "attempt.json", attempt)
+    return attempt, directory
+
+
+def recover(conn) -> list[str]:
+    errors = sandbox.cleanup()
+    for path in ATTEMPTS.glob("*/users.json"):
+        errors.extend(registry.revoke_users(conn, path))
+    return errors

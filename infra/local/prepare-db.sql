@@ -3,6 +3,8 @@
 \getenv demo_a_password CHAT_DEMO_A_PASSWORD
 \getenv registry_admin_password REGISTRY_ADMIN_PASSWORD
 \getenv qa_api_password QA_API_PASSWORD
+\set qa_runner_password ''
+\getenv qa_runner_password QA_RUNNER_PASSWORD
 
 BEGIN;
 
@@ -29,7 +31,12 @@ ALTER ROLE qa_api LOGIN PASSWORD :'qa_api_password';
 \else
 ALTER ROLE qa_api NOLOGIN;
 \endif
+SELECT :'qa_runner_password' <> '' AS runner_login \gset
+\if :runner_login
+ALTER ROLE qa_runner LOGIN PASSWORD :'qa_runner_password';
+\else
 ALTER ROLE qa_runner NOLOGIN;
+\endif
 
 CREATE SCHEMA IF NOT EXISTS access AUTHORIZATION registry_owner;
 CREATE SCHEMA IF NOT EXISTS environments AUTHORIZATION registry_owner;
