@@ -126,14 +126,76 @@ async def overview(conn):
     )
 
 
+def scenario_results(checks, attempts, finished):
+    completed = {item["scenario_id"]: item for item in attempts if item["status"] == "finished"}
+    results = []
+    for check in checks:
+        if check["selection"] != "required":
+            continue
+        scenario = check["scenario_id"]
+        attempt = completed.get(scenario)
+        if not attempt and not finished:
+            continue
+        result, category, reasons = "missing", None, ["missing"]
+        if attempt:
+            result, category, reasons = attempt["result"], attempt["category"], attempt["reasons"]
+            if result == "failed":
+                result, reasons = "blocked", [*reasons, "retry_missing"]
+                if category == "assertion":
+                    category = "unknown"
+            elif result == "blocked" and attempt["omission"]:
+                result = attempt["omission"]
+        results.append({"scenario_id": scenario, "result": result, "category": category, "flaky": False, "reasons": reasons})
+    return results
+
+
 async def report(conn, run_id):
     row = await one(conn, """
-        SELECT t.scenario_id FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id WHERE r.id = %s
+        SELECT t.scenario_id, p.checks, r.status,
+               round(extract(epoch FROM r.started_at - r.created_at) * 1000)::bigint AS queue_ms,
+               round(extract(epoch FROM r.finished_at - r.started_at) * 1000)::bigint AS execution_ms
+        FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
+        JOIN qa.plans p ON p.task_id = r.task_id AND p.version = r.plan_version WHERE r.id = %s
     """, (run_id,))
     if not row:
         raise Error("not_found")
+    attempts = await many(conn, """
+        SELECT id, run_id, scenario_id, number, status, result, started_at, finished_at, duration_ms,
+               assertion_id, expected, actual, category, reasons, steps, omission
+        FROM qa.attempts WHERE run_id = %s ORDER BY started_at, id
+    """, (run_id,))
+    results = scenario_results(row["checks"], attempts, row["status"] == "finished")
+    for attempt in attempts:
+        del attempt["omission"]
+    files = await many(conn, """
+        SELECT id, run_id, attempt_id, kind, size_bytes, sha256, created_at, available_at, expires_at, status, reason,
+               expires_at <= statement_timestamp() AS expired
+        FROM qa.evidence_access WHERE run_id = %s ORDER BY created_at, id
+    """, (run_id,))
+    for file in files:
+        if file.pop("expired") and file["status"] != "expired":
+            await conn.execute("SELECT qa.hide_evidence(%s, 'expired')", (file["id"],))
+            file.update(status="expired", reason="expired")
     return Report(
-        run_id=run_id, attempts=[], results=[], files=[], explanation=None,
+        run_id=run_id, attempts=attempts, results=results, files=files, explanation=None,
         usage={"calls": [], "cost_usd": 0, "chat": [] if row["scenario_id"] == "chat-reply" else None},
-        timing={"queue_ms": None, "generation_ms": 0, "execution_ms": None, "human_wait_ms": 0},
+        timing={"queue_ms": row["queue_ms"], "generation_ms": 0, "execution_ms": row["execution_ms"], "human_wait_ms": 0},
     )
+
+
+async def evidence(conn, run_id, file_id):
+    row = await one(conn, """
+        SELECT *, available_at <= statement_timestamp() AS ready, expires_at <= statement_timestamp() AS expired
+        FROM qa.evidence_access WHERE run_id = %s AND id = %s
+    """, (run_id, file_id))
+    if not row:
+        raise Error("not_found")
+    if row["expired"] or row["status"] == "expired":
+        if row["status"] != "expired":
+            await conn.execute("SELECT qa.hide_evidence(%s, 'expired')", (file_id,))
+        raise Error("file_expired")
+    if row["status"] == "withheld":
+        raise Error("file_withheld")
+    if row["status"] != "available" or not row["ready"]:
+        raise Error("file_pending")
+    return row

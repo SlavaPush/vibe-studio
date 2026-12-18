@@ -3,9 +3,9 @@ import secrets
 import time
 from pathlib import Path
 
-from . import registry, sandbox
+from . import files, registry, results, sandbox
 from .catalog import SCENARIOS, SHA
-from .checks import Blocked, HERE, judge, make_opener, now, read_report, read_version, version_reasons
+from .checks import Blocked, HERE, ReportError, judge, make_opener, now, read_report, read_version, version_reasons
 
 ATTEMPTS = HERE / "attempts"
 RECOVERY_LIMIT = 30
@@ -32,7 +32,7 @@ def validate(target, scenario_id, user_count, test_sha):
         raise Blocked("неверное число тестовых пользователей для сценария")
 
 
-def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None) -> None:
+def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, users: list[dict]) -> None:
     environment = sandbox.ENVIRONMENTS[attempt["environment"]]
     target = attempt["target"]
     attempt_id, versions = attempt["id"], attempt["versions"]
@@ -46,6 +46,8 @@ def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None) 
 
     def watch(phase: str) -> dict:
         record = read_version(opener, f"{url}/api/version", phase)
+        if users and any(files.contains_credentials(record.get(key, "").encode(), users) for key in ("instance", "error")):
+            record = {"time": record["time"], "phase": phase, "error": "version_unavailable"}
         versions.append(record)
         if phase != "during":
             with conn.transaction():
@@ -58,11 +60,11 @@ def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None) 
     try:
         if version_reasons(attempt["chat_sha"], versions):
             return
-        attempt["image"], files = sandbox.find_image(attempt["test_sha"])
+        attempt["image"], hashes = sandbox.find_image(attempt["test_sha"])
         scenario = SCENARIOS[attempt["scenario_id"]]
-        attempt["file_sha256"] = files[scenario.path]
-        results = directory / "results"
-        results.mkdir()
+        attempt["file_sha256"] = hashes[scenario.path]
+        output = directory / "results"
+        output.mkdir()
         name = f"qa-{attempt_id}-test"
         image_id = attempt["image"]["id"]
         if lease:
@@ -76,12 +78,12 @@ def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None) 
         sandbox.check_stop()
         sandbox.docker(*sandbox.test_args(attempt_id, image_id, environment, scenario))
         sandbox.check_stop()
-        users = registry.create_users(conn, directory, attempt["environment"], attempt["user_count"], lease)
+        users.extend(registry.create_users(conn, directory, attempt["environment"], attempt["user_count"], lease))
         if lease:
             lease.check(conn)
         sandbox.check_stop()
         attempt["exit_code"] = sandbox.run_test(name, directory / "output.log", watch, users)
-        sandbox.collect_results(attempt_id, results, users)
+        sandbox.collect_results(attempt_id, output, users)
         if not users:
             (directory / "proxy.log").write_text(sandbox.docker("logs", f"qa-{attempt_id}-proxy"))
     finally:
@@ -120,11 +122,14 @@ def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_cou
         "reported_versions": [],
     }
     problems = []
+    users = []
     try:
         sandbox.check_stop()
-        perform(conn, attempt, directory, lease)
+        perform(conn, attempt, directory, lease, users)
     except Blocked as error:
         problems.append(str(error))
+        if isinstance(error, ReportError):
+            attempt["report_error"] = error.reason
     except Exception as error:
         problems.append(f"ошибка исполнителя ({type(error).__name__})")
     finally:
@@ -136,14 +141,19 @@ def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_cou
         attempt["cleanup_errors"] = errors
         problems.extend(errors)
     report = None
-    if attempt["exit_code"] is not None:
+    if attempt["exit_code"] is not None and "report_error" not in attempt:
         try:
             report = read_report(directory / "results" / "report.json", require_version=scenario_id == "smoke")
-        except (Blocked, OSError) as error:
+        except ReportError as error:
             problems.append(str(error))
+            attempt["report_error"] = error.reason
     if report:
-        attempt |= {key: report[key] for key in ("playwright", "chromium", "failures")}
+        attempt |= {key: report[key] for key in (
+            "playwright", "chromium", "failures", "steps", "details", "skipped", "attachments",
+        )}
         attempt["reported_versions"] = report["versions"]
+        attempt["report_sha256"] = report["sha256"]
+        attempt["report_problems"] = report["problems"]
     attempt["result"], attempt["reasons"] = judge(
         attempt["chat_sha"], attempt["versions"], problems, report, attempt["exit_code"]
     )
@@ -155,6 +165,7 @@ def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_cou
         with conn.transaction():
             if lease.lock(conn):
                 registry.save(directory / "attempt.json", attempt)
+        attempt = results.collect(directory.parent, attempt, users)
     else:
         registry.save(directory / "attempt.json", attempt)
     return attempt, directory

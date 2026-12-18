@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from psycopg.types.json import Jsonb
 
-from . import registry
+from . import attempt, files, registry, results
 from .catalog import SCENARIOS
 
 
@@ -32,15 +32,28 @@ def release(conn, run):
         conn.execute("SELECT environments.release_stage(%s)", (run["id"],))
 
 
-def end_attempt(conn, run, result, reasons):
+def end_attempt(conn, run, result, reasons, data=None):
     status = "finished" if result else "cancelled"
+    details = (data or {}).get("details", {})
+    category = details.get("category")
+    if result in ("stale", "blocked"):
+        category = "test" if details.get("omission") == "skipped" else "environment"
+    elif result == "failed" and not category:
+        category = "unknown"
     row = conn.execute("""
         UPDATE qa.attempts SET status = %s, result = %s, reasons = %s,
+               category = %s, assertion_id = %s, expected = %s, actual = %s, steps = %s, omission = %s,
                finished_at = clock_timestamp(), lease_until = NULL
         WHERE run_id = %s AND status = 'running' RETURNING id
-    """, (status, result, reasons, run["id"])).fetchone()
+    """, (status, result, reasons, category, details.get("assertion_id"), details.get("expected"),
+          details.get("actual"), details.get("steps", []), details.get("omission"), run["id"])).fetchone()
     if row:
         event(conn, run, result or reasons[0], attempt=row["id"], status=status)
+        if data:
+            results.save(conn, data.get("files", []))
+        elif result or (attempt.ATTEMPTS / row["id"]).is_dir():
+            results.save(conn, [{"attempt_id": row["id"], "kind": "attempt", "artifact": None,
+                                 "size_bytes": None, "sha256": None, "source_sha256": None, "reason": "missing"}])
 
 
 def finish(conn, run, conclusion, reasons):
@@ -179,16 +192,19 @@ def renew(conn, work):
 
 def summary(data, observations, stopping):
     result = data["result"]
-    reasons = []
+    reasons = list(data.get("problems", []))
     if data.get("registry_changed"):
         reasons.append("Изменилась запись среды в реестре.")
-    if len({v["instance"] for v in observations if v["instance"]}) > 1:
+    changed = len({v["instance"] for v in observations if v["instance"]}) > 1
+    if changed:
         result = "stale"
         reasons.append("Изменился instance среды.")
-    if result == "stale" and not reasons:
+    if result == "stale" and not data.get("registry_changed") and not changed:
         reasons.append("Версия среды отличается от ожидаемой.")
     if any(v["error"] or not v["commit"] for v in observations):
         reasons.append("Не удалось подтвердить версию среды.")
+        if result != "stale":
+            result = "blocked"
     if data["cleanup_errors"]:
         reasons.append("Потребовалась повторная очистка ресурсов.")
     if any(item["result"] == "failed" for item in data["reasons"]):
@@ -214,18 +230,14 @@ def complete(conn, work, data, *, stopping=False):
             end_attempt(conn, run, None, [reason])
             finish(conn, run, None, [reason])
             return None
-        observations = run["observations"] + [
-            {"at": v["time"], "phase": v["phase"], "commit": v.get("commit"),
-             "instance": v.get("instance"), "error": "version_unavailable" if "error" in v else None}
-            for v in data["versions"]
-        ]
+        observations = run["observations"] + files.observations(data)
         result, reasons = summary(data, observations, stopping)
         image = (data["image"] or {}).get("id")
         conn.execute("""
             UPDATE qa.runs SET observations = %s, image = coalesce(image, %s),
                    playwright = coalesce(playwright, %s), chromium = coalesce(chromium, %s) WHERE id = %s
         """, (Jsonb(observations), image, data["playwright"], data["chromium"], run["id"]))
-        end_attempt(conn, run, result, reasons)
+        end_attempt(conn, run, result, reasons, data)
         if result == "passed" and work.remaining:
             run["image"] = run["image"] or image
             return start_attempt(conn, run, work.remaining)
