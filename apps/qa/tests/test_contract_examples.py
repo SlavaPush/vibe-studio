@@ -66,6 +66,39 @@ class ContractExamples(unittest.TestCase):
         attempts = self.examples["Attempt"] + [a for report in self.examples["Report"] for a in report["attempts"]]
         self.assertEqual({(a["status"], a["result"]) for a in attempts}, allowed)
 
+    def test_overview_before_measurement(self):
+        offline, = [item for item in self.examples["Overview"] if item["runner"] == "offline"]
+        self.assertEqual(offline["last_event_id"], 0)
+        by_name = {env["environment"]: env for env in offline["environments"]}
+        self.assertEqual(by_name["stage"]["status"], "unavailable")
+        self.assertIsNotNone(by_name["stage"]["target"])
+        self.assertEqual(by_name["demo-a"]["status"], "unregistered")
+        self.assertIsNone(by_name["demo-a"]["target"])
+        for env in by_name.values():
+            for field in ("commit", "instance", "checked_at"):
+                self.assertIsNone(env[field])
+        self.assertEqual(offline["saved"], [])
+        self.assertIsNone(offline["limits"])
+
+    def test_overview_queue_and_cursor(self):
+        for overview in self.examples["Overview"]:
+            self.assertIs(type(overview["last_event_id"]), int)
+            self.assertGreaterEqual(overview["last_event_id"], 0)
+            for item in overview["queue"]:
+                if item["kind"] == "run":
+                    self.assertGreater(overview["last_event_id"], 0)
+                    self.assertRegex(item["object_id"], r"^run_[A-Za-z0-9_-]{1,64}$")
+
+    def test_error_table(self):
+        errors = rows(CONTRACT, "| HTTP | `code` |")
+        retry = {code.strip(" `"): flag.strip(" `") == "true" for _, code, flag, _ in errors}
+        self.assertEqual(len(errors), len(retry))
+        for error in self.examples["ApiError"]:
+            self.assertEqual(retry[error["code"]], error["retryable"])
+        self.assertTrue(retry["access_unavailable"])
+        self.assertTrue(retry["internal_error"])
+        self.assertFalse(retry["forbidden_origin"])
+
     def test_conclusions(self):
         priority = [row[0].strip(" `") for row in rows(ARCHITECTURE, "| Итог | Условие |")]
         self.assertEqual([row[0].strip(" `") for row in rows(CONTRACT, "| `conclusion` | Условие |")], priority)

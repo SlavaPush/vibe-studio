@@ -1,0 +1,298 @@
+import json
+import secrets
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+from access.tests import test_registry as registry
+from app import actions
+from conftest import DEMO_SHA, FILE_SHA, STAGE_SHA, TEST_SHA, add_scenario
+
+CREATE = {
+    "kind": "saved", "scenario_id": "smoke", "environment": "stage",
+    "test_sha": TEST_SHA, "version_no": 2, "idempotency_key": "create-smoke",
+}
+CANCEL = {"expected_version": 1, "idempotency_key": "cancel-run"}
+REPEAT = {"expected_version": 3, "idempotency_key": "repeat-run", "environment": "demo-a", "version_no": 1}
+
+
+def concurrent(request):
+    barrier = Barrier(2)
+
+    def send(i):
+        barrier.wait(timeout=5)
+        return request(i)
+
+    with ThreadPoolExecutor(2) as workers:
+        return list(workers.map(send, range(2)))
+
+
+def test_concurrent_creation_and_replay(user, clients, db):
+    def create(index):
+        body = CREATE if not index else json.dumps(dict(reversed(CREATE.items())), indent=2).encode()
+        with user.connect("POST", "/api/tasks", body) as response:
+            return response.status, response.read()
+
+    first, second = concurrent(create)
+    assert first == second and first[0] == 201
+    task = json.loads(first[1])
+    assert user.request("GET", "/api/tasks") == [task]
+    assert len(user.request("GET", "/api/runs")) == 1
+    for table in ("accepted_actions", "action_log", "plans", "tests"):
+        assert db.execute(f"SELECT count(*) FROM qa.{table}").fetchone() == (1,)
+    assert db.execute("SELECT type FROM qa.events ORDER BY event_id").fetchall() == [
+        ("task_created",), ("plan_changed",), ("test_changed",), ("run_created",),
+    ]
+    path = "/api/runs/" + task["first_run_id"]
+    cancelled = user.request("POST", path + "/cancel", CANCEL)
+    assert cancelled["status"] == "cancelled" and cancelled["version"] == 3
+    assert cancelled["cancel"]["actor"] == task["author"] and cancelled["reasons"] == ["user_cancelled"]
+    assert cancelled["finished_at"] and cancelled["conclusion"] is None
+    assert create(0) == first
+    assert user.request("POST", path + "/cancel", CANCEL) == cancelled
+    assert db.execute("SELECT count(*) FROM qa.events").fetchone() == (6,)
+    user.request("POST", "/api/tasks", CREATE | {"version_no": 1}, status=409, error="idempotency_conflict")
+    user.request("POST", "/api/runs/run_other/cancel", CANCEL, status=409, error="idempotency_conflict")
+    other = clients().login()
+    new = other.request("POST", "/api/tasks", CREATE, status=201)
+    assert new["id"] != task["id"] and new["author"]["id"] == other.me["id"]
+    user.request("POST", path + "/cancel", CANCEL | {"idempotency_key": "second-key"},
+                 status=409, error="version_mismatch")
+    user.request("POST", path + "/cancel", {"expected_version": 3, "idempotency_key": "second-key"},
+                 status=409, error="decision_not_allowed")
+
+
+def test_shared_task_and_repeat(user, clients, db):
+    task = user.create()
+    other = clients().login()
+    task_path = "/api/tasks/" + task["id"]
+    run_path = "/api/runs/" + task["first_run_id"]
+    assert other.request("GET", task_path) == task
+    plan, = other.request("GET", task_path + "/plans")
+    test, = other.request("GET", task_path + "/tests")
+    assert plan["status"] == "approved" and plan["approved_by"] == task["author"]
+    assert test["status"] == "verified" and test["structure_ok"] and test["review_ok"] is None
+    assert plan["version"] == test["plan_version"] == task["plan_version"] == 1
+    assert plan["target"] == task["target"] and plan["test_sha"] == TEST_SHA
+    run = other.request("GET", run_path)
+    assert run["version"] == 1 and run["status"] == "queued" and run["source_run_id"] is None
+    assert run["file_sha256"] == test["file_sha256"] == FILE_SHA
+    report = other.request("GET", run_path + "/report")
+    assert report["attempts"] == report["results"] == report["files"] == []
+    assert report["usage"] == {"calls": [], "chat": None, "cost_usd": 0}
+    assert user.request("GET", "/api/overview")["queue"][0]["object_id"] == run["id"]
+    denied = other.request("POST", run_path + "/cancel", CANCEL | {"expected_version": 2},
+                           status=403, error="forbidden_not_initiator")
+    assert db.execute("SELECT profile_id, result, reason FROM qa.action_log WHERE operation_id = %s",
+                      (denied["operation_id"],)).fetchone() == (other.me["id"], "denied", denied["code"])
+    other.request("POST", task_path + "/decisions", CANCEL | {"action": "cancel"}, status=403, error="forbidden_not_owner")
+    user.request("POST", task_path + "/decisions", CANCEL | {"action": "cancel"}, status=409, error="decision_not_allowed")
+    other.request("POST", run_path + "/repeat", REPEAT | {"expected_version": 1}, status=409, error="decision_not_allowed")
+    assert db.execute("SELECT count(*) FROM qa.events").fetchone() == (4,)
+    user.request("POST", run_path + "/cancel", CANCEL)
+    assert other.request("GET", "/api/overview")["queue"] == []
+    db.execute("DELETE FROM qa.saved_scenarios")
+    repeated = other.request("POST", run_path + "/repeat", REPEAT, status=201)
+    assert repeated["initiator"]["id"] == other.me["id"] and repeated["target"]["commit_sha"] == DEMO_SHA
+    assert repeated["source_run_id"] == run["id"]
+    for field in ("task_id", "test_id", "test_sha", "file_sha256", "plan_version", "image", "playwright", "chromium"):
+        assert repeated[field] == run[field]
+    cancel_url = "/api/runs/" + repeated["id"] + "/cancel"
+    user.request("POST", cancel_url, CANCEL | {"idempotency_key": "not-initiator"}, status=403, error="forbidden_not_initiator")
+    assert other.request("POST", cancel_url, CANCEL)["version"] == 3
+    assert other.request("POST", run_path + "/repeat", REPEAT, status=201) == repeated
+    assert other.request("GET", task_path) == task
+    history = user.request("GET", "/api/runs")
+    assert [r["id"] for r in history] == [repeated["id"], run["id"]]
+    assert user.request("GET", f"/api/runs?task_id={task['id']}&commit_sha={DEMO_SHA}") == history[:1]
+    assert user.request("GET", f"/api/runs?task_id=tsk_other&commit_sha={STAGE_SHA}") == []
+    assert user.request("GET", "/api/runs?commit_sha=" + STAGE_SHA) == history[1:]
+    assert history[0]["status"] == history[1]["status"] == "cancelled"
+
+
+def test_concurrent_cancel_and_active_cancel(user, db):
+    run_id = user.create()["first_run_id"]
+    path = f"/api/runs/{run_id}/cancel"
+
+    def cancel(i):
+        with user.connect("POST", path, CANCEL | {"idempotency_key": f"cancel-key-{i}"}) as response:
+            return response.status, json.loads(response.read())
+
+    winner, loser = sorted(concurrent(cancel))
+    assert winner[0] == 200 and loser[0] == 409 and loser[1]["code"] == "version_mismatch"
+    assert db.execute("SELECT count(*) FROM qa.cancellations").fetchone() == (1,)
+    active = user.create()["first_run_id"]
+    db.execute("UPDATE qa.runs SET status = 'running', version = 2 WHERE id = %s", (active,))
+    path = f"/api/runs/{active}/cancel"
+    pending = user.request("POST", path, CANCEL | {"expected_version": 2})
+    assert pending["status"] == "running" and pending["version"] == 3 and pending["cancel"]
+    user.request("POST", path, {"idempotency_key": "cancel-again", "expected_version": 3},
+                 status=409, error="decision_not_allowed")
+    db.execute("UPDATE qa.runs SET status = 'cancelled', version = 4 WHERE id = %s", (active,))
+    assert user.request("POST", path, CANCEL | {"expected_version": 2}) == pending
+
+
+def test_retry_after_internal_error(user, db, monkeypatch):
+    async def fail(*args):
+        raise RuntimeError("Ошибка при записи действия.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(actions, "log_action", fail)
+        error = user.request("POST", "/api/tasks", CREATE, status=500, error="internal_error")
+        assert error["retryable"]
+    assert db.execute("SELECT count(*) FROM qa.accepted_actions").fetchone() == (0,)
+    task = user.request("POST", "/api/tasks", CREATE, status=201)
+    assert user.request("POST", "/api/tasks", CREATE, status=201) == task
+    assert user.request("GET", "/api/tasks") == [task]
+    assert db.execute("SELECT count(*) FROM qa.events").fetchone() == (4,)
+
+
+def test_event_failure_rolls_back_every_write(user, db):
+    with db.transaction():
+        db.execute("SELECT pg_advisory_xact_lock(hashtext('qa.events'))")
+        user.request("POST", "/api/tasks", CREATE, status=503, error="access_unavailable")
+    for table in ("tasks", "plans", "tests", "runs", "accepted_actions", "events"):
+        assert db.execute(f"SELECT count(*) FROM qa.{table}").fetchone() == (0,)
+    user.request("POST", "/api/tasks", CREATE, status=201)
+    assert db.execute("SELECT min(event_id), max(event_id) FROM qa.events").fetchone() == (1, 4)
+
+
+def test_initiator_snapshot_after_resume(user, clients, db):
+    task = user.create()
+    run = "/api/runs/" + task["first_run_id"]
+    user.request("POST", run + "/cancel", CANCEL)
+    db.execute("UPDATE access.accounts SET display_name = 'Новое имя' WHERE login = %s", (user.credentials["login"],))
+    user.login()
+    assert user.me["display_name"] == "Новое имя"
+    assert user.request("GET", "/api/tasks/" + task["id"]) == task
+    assert user.request("GET", run)["initiator"] == task["author"]
+    other = clients()
+    registry.set_state(other.credentials["login"], "suspend")
+    registry.set_state(other.credentials["login"], "resume")
+    repeated = other.login().request("POST", run + "/repeat", REPEAT, status=201)
+    assert db.execute("SELECT suspension_seq FROM qa.tasks").fetchone() == (0,)
+    assert db.execute("SELECT suspension_seq FROM qa.runs WHERE id = %s", (task["first_run_id"],)).fetchone() == (0,)
+    assert db.execute("SELECT suspension_seq FROM qa.runs WHERE id = %s", (repeated["id"],)).fetchone() == (1,)
+
+
+def test_task_cancellation_before_first_run(user, clients, db):
+    task = user.create()
+    db.execute("""
+        INSERT INTO qa.tasks (id, author_id, author_name, suspension_seq, kind, text, target, mode, status)
+        SELECT 'tsk_plan', author_id, author_name, suspension_seq, 'text', 'Проверка', target, 'mock', 'awaiting_approval'
+        FROM qa.tasks WHERE id = %s
+    """, (task["id"],))
+    db.execute("""
+        INSERT INTO qa.plans (task_id, version, status, target, test_sha, rules_sha, diff_known, criteria, checks, data)
+        SELECT 'tsk_plan', 1, 'proposed', target, test_sha, rules_sha, diff_known, criteria, checks, data
+        FROM qa.plans WHERE task_id = %s
+    """, (task["id"],))
+    db.execute("UPDATE qa.tasks SET plan_version = 1 WHERE id = 'tsk_plan'")
+    path = "/api/tasks/tsk_plan/decisions"
+    body = CANCEL | {"action": "cancel"}
+    clients().login().request("POST", path, body, status=403, error="forbidden_not_owner")
+    result = user.request("POST", path, body)
+    assert result["status"] == "cancelled" and result["version"] == 3 and result["first_run_id"] is None
+    assert result["cancel"]["actor"] == task["author"]
+    assert user.request("POST", path, body) == result
+    assert user.request("GET", "/api/tasks/tsk_plan/plans")[0]["status"] == "superseded"
+    assert db.execute("SELECT type FROM qa.events WHERE task_id='tsk_plan' ORDER BY seq").fetchall() == [
+        ("cancel_requested",), ("plan_changed",), ("task_changed",),
+    ]
+
+
+def test_environment_and_catalog(user, db):
+    def environments():
+        overview = user.request("GET", "/api/overview")
+        assert overview["runner"] == "offline"
+        return {env["environment"]: env["status"] for env in overview["environments"]}
+
+    assert environments() == {"stage": "ready", "demo-a": "ready"}
+    db.execute("DELETE FROM environments.versions WHERE environment = 'demo-a'")
+    db.execute("DELETE FROM qa.measurements WHERE environment = 'stage'")
+    assert environments() == {"stage": "unavailable", "demo-a": "unregistered"}
+    user.request("POST", "/api/tasks", CREATE, status=409, error="environment_unavailable")
+    db.execute("INSERT INTO qa.measurements VALUES ('stage', 2, %s, 'instance-3', now())", (DEMO_SHA,))
+    assert environments()["stage"] == "mismatch"
+    user.request("POST", "/api/tasks", CREATE, status=409, error="environment_unavailable")
+    db.execute("UPDATE qa.measurements SET commit_sha = %s WHERE environment = 'stage'", (STAGE_SHA,))
+    for changes in ({"version_no": 1}, {"test_sha": DEMO_SHA}, {"scenario_id": "missing"}):
+        user.request("POST", "/api/tasks", CREATE | changes, status=409, error="version_mismatch")
+    assert user.request("GET", "/api/tasks") == []
+    user.request("POST", "/api/tasks", CREATE, status=201)
+    registry.register("registry_admin", "stage", "https://stage.test", STAGE_SHA)
+    assert environments()["stage"] == "unavailable"
+
+
+def test_chat_reply_quota_and_stop(user, db):
+    add_scenario(db, "chat-reply")
+    body = CREATE | {"scenario_id": "chat-reply"}
+    db.execute("UPDATE access.settings SET paid_allowed = false")
+    user.request("POST", "/api/tasks", body, status=503, error="paid_operations_stopped")
+    user.create()
+    db.execute("UPDATE access.settings SET paid_allowed = true")
+    task = user.request("POST", "/api/tasks", body, status=201)
+    path = "/api/runs/" + task["first_run_id"]
+    user.request("POST", path + "/cancel", CANCEL)
+    for _ in range(3):
+        user.create(scenario_id="chat-reply")
+
+    def repeat(index):
+        with user.connect("POST", path + "/repeat", REPEAT | {"idempotency_key": f"repeat-{index}"}) as response:
+            if response.status == 429:
+                assert 0 < int(response.getheader("Retry-After")) <= 86400
+                assert json.loads(response.read())["code"] == "quota_exceeded"
+            return response.status
+
+    assert sorted(concurrent(repeat)) == [201, 429]
+    assert user.request("POST", "/api/tasks", body, status=201) == task
+
+
+def test_request_shape(user):
+    path = "/api/tasks"
+    for changes in (
+        {"version_no": True}, {"version_no": 2.0}, {"version_no": "2"}, {"kind": "other"},
+        {"environment": "local"}, {"scenario_id": "../path"}, {"idempotency_key": " " * 8},
+        {"idempotency_key": "short"}, {"test_sha": "A" * 40}, {"url": "https://stage.test"},
+        {"text": "лишнее"}, {"command": "run"}, {"path": "tests/file.ts"}, {"actor": {}},
+    ):
+        user.request("POST", path, CREATE | changes, status=422, error="validation_error")
+    duplicate = json.dumps(CREATE).replace("{", '{"kind":"saved",').encode()
+    for body in (duplicate, b"{", b"[]", b"null", b"\xff"):
+        user.request("POST", path, body, status=422, error="validation_error")
+    for value in ("\0", " ", "я" * 4001, None):
+        user.request("POST", path, {
+            "kind": "text", "environment": "stage", "version_no": 2,
+            "text": value, "idempotency_key": secrets.token_hex(8),
+        }, status=422, error="validation_error")
+    for url in ("/api/runs?task_id=bad", "/api/runs?commit_sha=bad", "/api/tasks?after=1",
+                "/api/tasks/1", "/api/events?after=1&after=2"):
+        user.request("GET", url, status=422, error="validation_error")
+    user.request("GET", "/api/tasks", {}, status=422, error="validation_error")
+    user.request("DELETE", "/api/session", {}, status=422, error="validation_error")
+    for changes in ({"expected_version": False}, {"action": "invalid"}, {"action": "cancel", "text": "лишнее"}):
+        user.request("POST", "/api/tasks/tsk_missing/decisions", CANCEL | {"action": "cancel"} | changes,
+                     status=422, error="validation_error")
+    assert user.request("GET", "/api/tasks") == []
+
+
+def test_future_operations(user):
+    task = user.create()
+    run = "/api/runs/" + task["first_run_id"]
+    path = "/api/tasks/" + task["id"]
+    user.request("POST", "/api/tasks", {
+        "kind": "text", "environment": "stage", "version_no": 2, "text": "Задача", "idempotency_key": "new-text",
+    }, status=409, error="decision_not_allowed")
+    for decision in (
+        {"action": "retry"}, {"action": "approve", "plan_version": 1},
+        {"action": "answer", "text": "Ответ"}, {"action": "revise", "plan_version": 1, "text": "Правка"},
+    ):
+        user.request("POST", path + "/decisions", CANCEL | decision, status=409, error="decision_not_allowed")
+    user.request("GET", "/api/tests/" + task["test_id"] + "/file", status=403, error="file_withheld")
+    user.request("GET", run + "/files/fil_1", status=404, error="not_found")
+    user.request("GET", run + "/publication-preview", status=409, error="decision_not_allowed")
+    assert user.request("GET", path + "/publications") == []
+    user.request("POST", run + "/publications", CANCEL | {
+        "base_sha": TEST_SHA, "file_sha256": FILE_SHA, "diff_sha256": FILE_SHA,
+    }, status=409, error="decision_not_allowed")
+    user.request("GET", "/api/publications/pub_1", status=404, error="not_found")
+    user.request("POST", "/api/publications/pub_1/retry", CANCEL, status=404, error="not_found")
