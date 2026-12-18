@@ -14,6 +14,7 @@ from pydantic import TypeAdapter
 from starlette.datastructures import Headers, MutableHeaders
 
 from access import passwords
+from apps.qa.runner import attempt, files
 from app import actions, auth, events, queries, schemas
 from app.db import many, one
 from app.errors import Error
@@ -46,7 +47,7 @@ class OriginGuard:
 async def check_request(request: Request):
     route = request.scope["route"].path
     if route != "/api/session":
-        request.state.user = await auth.session(request)
+        request.state.user = await auth.session(request, fresh=route.endswith("/files/{file_id}"))
     allowed = set()
     if request.method == "GET":
         if route == "/api/runs":
@@ -196,7 +197,22 @@ def create_app():
 
     @app.get("/api/runs/{id}/files/{file_id}")
     async def evidence(id: schemas.RunId, file_id: schemas.FileId):
-        raise Error("not_found")
+        async with app.state.pool.connection() as conn:
+            file = await queries.evidence(conn, id, file_id)
+            try:
+                data = await asyncio.to_thread(files.verified, attempt.ATTEMPTS, file)
+            except files.Refused as exc:
+                await conn.execute("SELECT qa.hide_evidence(%s, %s)", (file_id, str(exc)))
+                raise Error("file_withheld") from None
+            await queries.evidence(conn, id, file_id)
+        kind = file["kind"]
+        ext = {"attempt": "json", "report": "json", "screenshot": "png", "trace": "zip"}[kind]
+        return Response(data, media_type=files.TYPES[kind], headers={
+            "Content-Disposition": f'attachment; filename="{kind}.{ext}"',
+            "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        })
 
     @app.get("/api/runs/{id}/publication-preview")
     async def preview(id: schemas.RunId):

@@ -212,8 +212,14 @@ def test_expiry_and_registry_timeout(user, db):
 
 
 def test_permissions_and_migration(db):
-    assert db.execute("SELECT name FROM qa.migrations ORDER BY name").fetchall() == [("0001_qa",), ("0002_queue",)]
+    assert db.execute("SELECT name FROM qa.migrations ORDER BY name").fetchall() == [
+        ("0001_qa",), ("0002_queue",), ("0003_results",),
+    ]
     assert db.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_owner'").fetchone() == (False,)
+    assert db.execute("""
+        SELECT has_table_privilege('qa_api', 'qa.evidence_access', 'SELECT'),
+               has_table_privilege('qa_api', 'qa.evidence_access', 'UPDATE')
+    """).fetchone() == (True, False)
     for schema in ("chat_stage", "chat_demo_a"):
         db.execute(f"CREATE TABLE IF NOT EXISTS {schema}.private (id int)")
     for role in ("qa_api", "qa_runner"):
@@ -231,6 +237,10 @@ def test_permissions_and_migration(db):
         ("qa_api", "DELETE FROM qa.saved_scenarios"), ("qa_api", "DELETE FROM qa.measurements"),
         ("qa_api", "UPDATE qa.runner SET heartbeat = now()"), ("qa_api", "DELETE FROM qa.attempt_users"),
         ("qa_api", "UPDATE qa.attempts SET lease_until = NULL"), ("qa_api", "SELECT * FROM qa.attempt_users"),
+        ("qa_api", "SELECT lease_no FROM qa.attempts"), ("qa_api", "UPDATE qa.attempts SET actual = NULL"),
+        ("qa_api", "INSERT INTO qa.evidence DEFAULT VALUES"), ("qa_api", "DELETE FROM qa.evidence"),
+        ("qa_api", "UPDATE qa.evidence SET status = 'available'"),
+        ("qa_runner", "UPDATE qa.evidence SET sha256 = NULL"), ("qa_runner", "DELETE FROM qa.evidence"),
         ("qa_api", "SELECT environments.take_stage('run_test', 'Участник')"),
         ("qa_runner", "UPDATE qa.runs SET target = '{}'"), ("qa_runner", "DELETE FROM qa.profiles"),
         ("qa_runner", "UPDATE qa.runs SET suspension_seq = 0"), ("qa_runner", "SELECT login FROM access.accounts"),

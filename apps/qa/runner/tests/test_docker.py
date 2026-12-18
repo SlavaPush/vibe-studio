@@ -18,7 +18,7 @@ from apps.qa.runner import attempt, catalog, checks, registry, sandbox
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[3]
 CHAT_SHA = secrets.token_hex(20)
-LABEL = "codex.qa-2-6"
+LABEL = "codex.qa-2-7"
 docker = sandbox.docker
 
 
@@ -38,11 +38,12 @@ def port(container, number):
 
 class DockerCase(unittest.TestCase):
     login_delay = 0
+    broken_heading = False
     @classmethod
     def setUpClass(cls):
         cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory(dir=TESTS)))
         suffix = secrets.token_hex(6)
-        cls.network = f"codex-qa-2-6-{suffix}"
+        cls.network = f"codex-qa-2-7-{suffix}"
         cls.label = f"{LABEL}.runner.{suffix}"
         cls.enterClassContext(patch.multiple(
             sandbox, docker=tagged, STAND_NETWORK=cls.network, LABEL=cls.label,
@@ -136,7 +137,8 @@ ENV TEST_SHA={cls.sha}
             "-p", "127.0.0.1::8443", "-p", "127.0.0.1::8444",
             "-v", f"{key}:/key.pem:ro", "-v", f"{sandbox.ROOT_CA}:/cert.pem:ro",
             "-v", f"{TESTS}/environments.mjs:/server.mjs:ro",
-            "-e", f"CHAT_SHA={CHAT_SHA}", "-e", f"LOGIN_DELAY={cls.login_delay}", "node:24-alpine", "node", "/server.mjs",
+            "-e", f"CHAT_SHA={CHAT_SHA}", "-e", f"LOGIN_DELAY={cls.login_delay}",
+            "-e", f"BROKEN_HEADING={int(cls.broken_heading)}", "node:24-alpine", "node", "/server.mjs",
         )
         addresses = {f"https://{env.host}/api/version": f"https://127.0.0.1:{port(cls.server, env.caddy_port)}/api/version"
                      for env in sandbox.ENVIRONMENTS.values()}

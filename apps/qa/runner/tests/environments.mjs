@@ -17,11 +17,12 @@ for (const [name, port] of [['stage', 8443], ['demo-a', 8444]]) {
     if (req.url === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       setTimeout(() => res.end(`
-        <h1>Вход в vibe-chat</h1>
+        <h1>${process.env.BROKEN_HEADING === '1' ? 'Ошибка' : 'Вход в vibe-chat'}</h1>
         <input aria-label="Код доступа">
         <input aria-label="Логин">
         <input aria-label="Пароль" type="password">
         <button>Войти</button>
+        <script>window.addEventListener('load', () => { window.identifierPrefix = 'chat' })</script>
       `), 800)
       return
     }

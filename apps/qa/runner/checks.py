@@ -7,15 +7,28 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import files
+
 HERE = Path(__file__).resolve().parents[3] / "infra" / "local"
 VERSION_TIMEOUT = 5
 RESULTS_MB = 64
-REPORT_LIMIT = 20 * 1024 * 1024
+REPORT_LIMIT = files.LIMITS["report"]
 ORDER = ("stale", "blocked", "failed")
 
 
 class Blocked(Exception):
     pass
+
+
+class ReportError(Blocked):
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__({
+            "missing": "файла report.json нет",
+            "too_large": "файл report.json больше допустимого размера",
+            "unsafe": "проверка безопасности report.json не пройдена",
+            "corrupt": "файл report.json повреждён",
+        }[reason])
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -50,7 +63,7 @@ def read_version(opener: urllib.request.OpenerDirector, url: str, phase: str) ->
         commit, instance = data["commit"], data["instance"]
         if commit is not None and (not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit)):
             raise ValueError("неверный SHA среды")
-        if not isinstance(instance, str) or not instance.strip() or "\0" in instance or len(instance) > 256:
+        if not isinstance(instance, str) or not instance.strip() or not instance.isprintable() or len(instance) > 256:
             raise ValueError("неверные значения commit или instance")
     except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, RecursionError) as error:
         return record | {"error": clean(f"{type(error).__name__}: {error}")}
@@ -74,39 +87,106 @@ def version_reasons(expected: str, versions: list[dict]) -> list[tuple[str, str]
     return reasons
 
 
+def items(value):
+    if not isinstance(value, list) or len(value) > 1024 or not all(isinstance(item, dict) for item in value):
+        raise ValueError
+    return value
+
+
+def text(value):
+    if not isinstance(value, str) or "\0" in value:
+        raise ValueError
+    value.encode()
+    return value
+
+
 def walk_tests(suites: list[dict], path: tuple[str, ...] = ()):
-    for suite in suites:
-        titles = (*path, suite["title"])
-        for spec in suite.get("specs", []):
-            for test in spec["tests"]:
-                yield " › ".join((*titles, spec["title"])), f"{spec['file']}:{spec['line']}", test
+    for suite in items(suites):
+        titles = (*path, text(suite["title"]))
+        for spec in items(suite.get("specs", [])):
+            if not spec["tests"] or not text(spec["file"]) or type(spec["line"]) is not int:
+                raise ValueError
+            for test in items(spec["tests"]):
+                yield " › ".join((*titles, text(spec["title"]))), f"{spec['file']}:{spec['line']}", test
         yield from walk_tests(suite.get("suites", []), titles)
 
 
+def step_titles(steps):
+    for step in items(steps):
+        yield clean(text(step["title"]))
+        yield from step_titles(step.get("steps", []))
+
+
+def failure_details(result, notes):
+    error = result.get("error") or next(iter(items(result.get("errors", []))), {})
+    message = clean(text(error.get("message", "")), 2000)
+    details = {}
+    for field, label in (("expected", "Expected"), ("actual", "Received|Actual")):
+        match = re.search(rf"^(?:{label})(?: string| pattern| substring)?:[ \t]*(.+)$", message, re.M)
+        value = error.get(field, notes.get(field, match[1] if match else None))
+        if value is not None:
+            details[field] = clean(value)
+    if result["status"] == "timedOut" or "Locator:" in message or "TimeoutError:" in message:
+        details["category"] = "test"
+        if "element(s) not found" in message:
+            details["actual"] = "Элемент не найден."
+    elif "expect(" in message or "assertion_id" in notes or "assertion_id" in error:
+        details["category"] = "assertion"
+        assertion = error.get("assertion_id") or notes.get("assertion_id")
+        if assertion:
+            details["assertion_id"] = clean(assertion)
+    else:
+        details["category"] = "unknown"
+    return details
+
+
 def parse_report(report: dict, require_version: bool = True) -> dict:
+    if not text(report["config"]["version"]).strip():
+        raise ValueError
     parsed = {
         "playwright": clean(report["config"]["version"], 50),
         "chromium": None,
         "passed": 0,
         "failures": [],
         "versions": [],
-        "problems": [f"ошибка запуска Playwright: {clean(error.get('message'))}" for error in report["errors"]],
+        "problems": ["ошибка запуска Playwright"] if items(report["errors"]) else [],
+        "steps": [],
+        "attachments": [],
+        "skipped": False,
+        "details": {},
     }
     for title, location, test in walk_tests(report["suites"]):
         name = clean(title, 300)
         notes = {}
-        for note in test["annotations"]:
-            notes.setdefault(note["type"], note.get("description"))
+        for note in items(test["annotations"]):
+            notes.setdefault(text(note["type"]), note.get("description"))
         if "chromium" in notes:
-            parsed["chromium"] = clean(notes["chromium"], 50)
+            parsed["chromium"] = clean(text(notes["chromium"]), 50)
         commit, instance = notes.get("commit"), notes.get("instance")
-        if isinstance(commit, str | None) and isinstance(instance, str):
+        if (commit is None or isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit)) and (
+            isinstance(instance, str) and instance.strip() and instance.isprintable() and len(instance) <= 256
+        ):
             parsed["versions"].append({"commit": commit, "instance": instance})
-        statuses = [result["status"] for result in test["results"]]
+        statuses = [result["status"] for result in items(test["results"])]
+        for result in test["results"]:
+            if result["status"] not in ("passed", "failed", "timedOut", "skipped", "interrupted"):
+                raise ValueError
+            if result["status"] != "skipped":
+                parsed["steps"].extend(list(step_titles(result.get("steps", []))) or [name])
+            for item in items(result.get("attachments", [])):
+                kind = text(item["name"])
+                if kind in ("trace", "screenshot") and result["status"] in ("failed", "timedOut"):
+                    parsed["attachments"].append({
+                        "name": kind, "contentType": text(item["contentType"]), "path": text(item.get("path", "")),
+                    })
+            if len(parsed["steps"]) > 1024 or len(parsed["attachments"]) > 1024:
+                raise ValueError
         if statuses == ["passed"]:
             parsed["passed"] += 1
         elif len(statuses) == 1 and statuses[0] in ("failed", "timedOut"):
             error = test["results"][0].get("error") or {}
+            if not parsed["failures"]:
+                parsed["details"] = failure_details(test["results"][0], notes)
             parsed["failures"].append(
                 {
                     "test": name,
@@ -116,7 +196,8 @@ def parse_report(report: dict, require_version: bool = True) -> dict:
                 }
             )
         else:
-            parsed["problems"].append(f"тест не выполнен до конца: {name}, состояния: {clean(statuses)}")
+            parsed["skipped"] |= "skipped" in statuses
+            parsed["problems"].append(f"тест не выполнен до конца, состояния: {clean(statuses)}")
     if not parsed["passed"] and not parsed["failures"]:
         parsed["problems"].append("в отчёте нет выполненных тестов")
     if require_version and not parsed["versions"]:
@@ -125,14 +206,16 @@ def parse_report(report: dict, require_version: bool = True) -> dict:
 
 
 def read_report(path: Path, require_version: bool = True) -> dict:
-    if not path.exists():
-        raise Blocked("файла report.json нет")
-    if path.stat().st_size > REPORT_LIMIT:
-        raise Blocked("файл report.json больше допустимого размера")
     try:
-        return parse_report(json.loads(path.read_bytes()), require_version)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
-        raise Blocked(f"файл report.json повреждён: {clean(repr(error))}") from error
+        data = files.read(path.parent.parent, Path(path.parent.name, path.name), REPORT_LIMIT)
+        report = parse_report(files.decode(data), require_version)
+        if not report["steps"] and not report["skipped"] and not report["failures"]:
+            raise ValueError
+        return report | {"sha256": files.digest(data)}
+    except files.Refused as exc:
+        raise ReportError(str(exc)) from exc
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+        raise ReportError("corrupt") from exc
 
 
 def judge(
@@ -167,8 +250,8 @@ def unpack_results(source, results: Path, users: list[dict]) -> None:
             if users and path != Path("report.json"):
                 continue
             data = archive.extractfile(entry).read()
-            if any(value.encode() in data for user in users for value in user.values()):
-                raise Blocked("отчёт содержит данные входа")
+            if users and files.contains_credentials(files.unescape(data), users):
+                raise ReportError("unsafe")
             target = results / path
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as file:
