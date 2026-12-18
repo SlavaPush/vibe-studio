@@ -78,6 +78,9 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./certs/caddy:/certs:ro
+      - ../../apps/qa/web/dist:/srv/qa:ro
+    environment:
+      QA_API_PORT: ${QA_API_PORT:-8003}
     networks:
       default:
         aliases: [stage.test, demo-a.test]

@@ -34,7 +34,9 @@ npm ci
 npm run dev
 ```
 
-Команда `npm run dev` открывает панель на `http://localhost:5175` и передаёт `/api` в API на `http://127.0.0.1:8003`.
+Команда `npm run dev` запускает панель на порту `5175` и передаёт `/api` в API на `http://127.0.0.1:8003`. Открывайте адрес `http://127.0.0.1:5175`: API сверяет `Host` и `Origin` с `QA_ORIGIN` и отклоняет `localhost`.
+
+Для приёмки панель собирается командой `npm run build`. Каталог `dist` выдаёт Caddy локального стенда по адресу `https://qa.test`, команды запуска описаны в [инструкции стенда](../../../infra/local/README.md#запуск-через-qatest).
 
 ```bash
 npm run dev:mock

@@ -17,3 +17,14 @@ https://demo-a.test, https://demo-a.test:8444 {
 	tls /certs/demo-a.test.pem /certs/demo-a.test-key.pem
 	reverse_proxy demo-a:10000
 }
+
+https://qa.test {
+	tls /certs/qa.test.pem /certs/qa.test-key.pem
+	handle /api/* {
+		reverse_proxy host.docker.internal:{$QA_API_PORT:8003}
+	}
+	handle {
+		root * /srv/qa
+		file_server
+	}
+}
