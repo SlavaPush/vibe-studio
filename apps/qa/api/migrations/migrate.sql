@@ -20,3 +20,9 @@ SELECT NOT EXISTS (SELECT FROM qa.migrations WHERE name = '0003_results') AS pen
 \ir 0003_results.sql
 INSERT INTO qa.migrations (name) VALUES ('0003_results');
 \endif
+
+SELECT NOT EXISTS (SELECT FROM qa.migrations WHERE name = '0004_model_calls') AS pending \gset
+\if :pending
+\ir 0004_model_calls.sql
+INSERT INTO qa.migrations (name) VALUES ('0004_model_calls');
+\endif

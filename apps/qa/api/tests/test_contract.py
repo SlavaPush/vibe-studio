@@ -59,7 +59,15 @@ def test_empty_overview_example(user, db):
     db.execute("TRUNCATE qa.measurements, qa.saved_scenarios")
     db.execute("DELETE FROM environments.versions WHERE environment = 'demo-a'")
     example, = [json.loads(raw) for name, raw in EXAMPLES if name == "Overview" and '"offline"' in raw]
-    assert user.request("GET", "/api/overview") == example
+    overview = user.request("GET", "/api/overview")
+    assert overview["limits"]["paid_allowed"] is True
+    assert overview["limits"]["tasks"] == {"participant_remaining": 5, "total_remaining": 20}
+    assert overview | {"limits": None} == example
+    db.execute("DELETE FROM access.settings")
+    try:
+        assert user.request("GET", "/api/overview") == example
+    finally:
+        db.execute("INSERT INTO access.settings DEFAULT VALUES")
 
 
 def test_saved_example(user):

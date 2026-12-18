@@ -91,7 +91,18 @@ async def environment(conn, name):
     return environment_status(row)
 
 
-async def overview(conn):
+CHAT_QUOTA = """
+    SELECT greatest(0, 20 - count(*)) AS total_remaining,
+           greatest(0, 5 - count(*) FILTER (WHERE initiator_id = %s)) AS participant_remaining,
+           statement_timestamp() AS reserved_at,
+           extract(epoch FROM date_trunc('day', statement_timestamp(), 'UTC')
+                   + interval '24 hours' - statement_timestamp()) AS remaining
+    FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
+    WHERE t.scenario_id = 'chat-reply' AND r.created_at >= date_trunc('day', statement_timestamp(), 'UTC')
+"""
+
+
+async def overview(conn, participant_id):
     async with access_timeout():
         row = await one(conn, f"""
             WITH versions AS ({ENVIRONMENTS}), stage AS (
@@ -116,13 +127,18 @@ async def overview(conn):
                    ARRAY(SELECT to_jsonb(q) - 'created_at' FROM queue q ORDER BY created_at, object_id) AS queue,
                    (SELECT jsonb_build_object('kind', kind, 'object_id', object_id, 'initiator', initiator,
                                               'waiting_for', NULL) FROM stage WHERE state = 'held') AS stage_holder,
-                   ARRAY(SELECT to_jsonb(s) FROM saved s) AS saved
-            FROM qa.runner
-        """)
+                   ARRAY(SELECT to_jsonb(s) FROM saved s) AS saved,
+                   access.paid_operations_allowed() AS paid_allowed, q.resets_at,
+                   to_jsonb(q) - 'resets_at' AS tasks, to_jsonb(c) - 'reserved_at' - 'remaining' AS chat_reply
+            FROM qa.runner, qa.task_quota(%s, statement_timestamp()) q, ({CHAT_QUOTA}) c
+        """, (participant_id, participant_id))
     return Overview(
         last_event_id=row["last_event_id"], environments=[environment_status(env) for env in row["environments"]],
         runner=row["runner"], queue=row["queue"], stage_holder=row["stage_holder"], saved=row["saved"],
-        examples=[], comparison=None, coverage=None, limits=None,
+        examples=[], comparison=None, coverage=None,
+        limits=None if row["paid_allowed"] is None else {
+            key: row[key] for key in ("paid_allowed", "resets_at", "tasks", "chat_reply")
+        },
     )
 
 
@@ -151,7 +167,7 @@ def scenario_results(checks, attempts, finished):
 
 async def report(conn, run_id):
     row = await one(conn, """
-        SELECT t.scenario_id, p.checks, r.status,
+        SELECT t.scenario_id, p.checks, r.status, r.task_id, r.source_run_id,
                round(extract(epoch FROM r.started_at - r.created_at) * 1000)::bigint AS queue_ms,
                round(extract(epoch FROM r.finished_at - r.started_at) * 1000)::bigint AS execution_ms
         FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
@@ -176,9 +192,16 @@ async def report(conn, run_id):
         if file.pop("expired") and file["status"] != "expired":
             await conn.execute("SELECT qa.hide_evidence(%s, 'expired')", (file["id"],))
             file.update(status="expired", reason="expired")
+    calls = [] if row["source_run_id"] else await many(conn, """
+        SELECT model, input_tokens, output_tokens, cost_usd,
+               CASE WHEN state = 'sent' THEN 'unknown' ELSE state END AS outcome
+        FROM qa.model_calls WHERE task_id = %s AND state NOT IN ('reserved', 'cancelled') ORDER BY id
+    """, (row["task_id"],))
+    costs = [call["cost_usd"] for call in calls]
     return Report(
         run_id=run_id, attempts=attempts, results=results, files=files, explanation=None,
-        usage={"calls": [], "cost_usd": 0, "chat": [] if row["scenario_id"] == "chat-reply" else None},
+        usage={"calls": calls, "cost_usd": None if None in costs else sum(costs),
+               "chat": [] if row["scenario_id"] == "chat-reply" else None},
         timing={"queue_ms": row["queue_ms"], "generation_ms": 0, "execution_ms": row["execution_ms"], "human_wait_ms": 0},
     )
 

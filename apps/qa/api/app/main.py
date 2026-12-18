@@ -147,9 +147,9 @@ def create_app():
         return request.state.user.participant
 
     @app.get("/api/overview")
-    async def overview() -> schemas.Overview:
+    async def overview(request: Request) -> schemas.Overview:
         async with app.state.pool.connection() as conn:
-            return await queries.overview(conn)
+            return await queries.overview(conn, request.state.user.actor.id)
 
     @app.get("/api/tasks")
     async def tasks() -> list[schemas.Task]:
