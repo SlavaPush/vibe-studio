@@ -42,10 +42,13 @@ services:
       CHAT_STAGE_PASSWORD: ${CHAT_STAGE_PASSWORD:?}
       CHAT_DEMO_A_PASSWORD: ${CHAT_DEMO_A_PASSWORD:?}
       REGISTRY_ADMIN_PASSWORD: ${REGISTRY_ADMIN_PASSWORD:?}
+      QA_API_PASSWORD: ${QA_API_PASSWORD:?}
     volumes:
       - ./prepare-db.sql:/prepare-db.sql:ro
+      - ./prepare-qa.sql:/prepare-qa.sql:ro
       - ../../access/migrations:/migrations:ro
-    command: ["psql", "-X", "-f", "/prepare-db.sql"]
+      - ../../apps/qa/api/migrations:/qa:ro
+    command: ["psql", "-X", "-f", "/prepare-db.sql", "-f", "/prepare-qa.sql"]
 
   stage:
     <<: *chat

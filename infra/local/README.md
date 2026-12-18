@@ -20,7 +20,7 @@
    cp .env.example .env
    ```
 
-2. Вписать в `.env` четыре разных пароля: `POSTGRES_PASSWORD`, `CHAT_STAGE_PASSWORD`, `CHAT_DEMO_A_PASSWORD` и `REGISTRY_ADMIN_PASSWORD`. Последний задаёт пароль роли `registry_admin`, под ней подключается админка. Пароль входит в строку подключения, поэтому допустимы только латинские буквы и цифры. Пароль можно создать командой:
+2. Вписать в `.env` пять разных паролей: `POSTGRES_PASSWORD`, `CHAT_STAGE_PASSWORD`, `CHAT_DEMO_A_PASSWORD`, `REGISTRY_ADMIN_PASSWORD` и `QA_API_PASSWORD`. `REGISTRY_ADMIN_PASSWORD` задаёт пароль роли `registry_admin`, под ней подключается админка. `QA_API_PASSWORD` задаёт пароль роли `qa_api`, под ней подключается [API QA Studio](#api-и-панель-qa-studio). Пароль входит в строку подключения, поэтому допустимы только латинские буквы и цифры. Пароль можно создать командой:
 
    ```fish
    openssl rand -hex 24
@@ -127,7 +127,7 @@ docker compose exec postgres psql -U chat_demo_a -d vibe -c 'SELECT count(*) FRO
 | `registry_admin` | есть, пароль `REGISTRY_ADMIN_PASSWORD` | [Админка](../../access/admin/README.md) |
 | `chat_stage`, `chat_demo_a` | есть | Чаты |
 | `office` | нет | Офис, вход появится в `QA-5.3` |
-| `qa_api` | нет | API QA Studio, вход появится в `QA-2.2` |
+| `qa_api` | есть, пароль `QA_API_PASSWORD` | [API QA Studio](#api-и-панель-qa-studio) |
 | `qa_runner` | нет | Исполнитель QA, вход появится в `QA-2.4` |
 
 Таблицы обеих схем закрыты для всех ролей, кроме `registry_owner`. Остальные роли вызывают только функции из [таблицы прав](../../access/contracts/access.md#роль-и-функции).
@@ -141,7 +141,7 @@ docker compose exec postgres psql -U chat_demo_a -d vibe -c 'SELECT count(*) FRO
    docker compose run --rm prepare-db
    ```
 
-Повторный запуск не меняет роли, схемы, права и данные. Исключение одно: PostgreSQL при каждой команде `ALTER ROLE … PASSWORD` создаёт новую соль SCRAM. Поэтому сохранённый хеш пароля ролей `chat_stage`, `chat_demo_a` и `registry_admin` меняется, а сам пароль остаётся прежним.
+Повторный запуск не меняет роли, схемы, права и данные. Исключение одно: PostgreSQL при каждой команде `ALTER ROLE … PASSWORD` создаёт новую соль SCRAM. Поэтому сохранённый хеш пароля ролей `chat_stage`, `chat_demo_a`, `registry_admin` и `qa_api` меняется, а сам пароль остаётся прежним.
 
 Проверка прав под ролью `chat_stage`. Первая команда выводит `t`: функция разрешена. Вторая завершается ошибкой `permission denied for table accounts`, третья ошибкой `permission denied for schema environments`.
 
@@ -152,6 +152,32 @@ docker compose exec postgres psql -U chat_stage -d vibe -c 'SELECT * FROM enviro
 ```
 
 Тесты реестра запускают собственный контейнер PostgreSQL 17 и не обращаются к базе стенда. Команда приведена в [контракте доступа](../../access/contracts/access.md#общие-примеры-проверки-пароля).
+
+## API и панель QA Studio
+
+Команда `prepare-db` после реестра выполняет `prepare-qa.sql`. Сценарий создаёт роль `qa_owner` без права входа и схему `qa`, затем выполняет миграции из `apps/qa/api/migrations` под ролью `qa_owner`. Повторный запуск данные не меняет.
+
+На стенде, подготовленном до появления схемы `qa`, нужно добавить в `.env` строку `QA_API_PASSWORD=` с новым паролем и выполнить `docker compose run --rm prepare-db`. Чаты перезапускать не нужно.
+
+API и панель работают процессами на Mac. Маршрут `qa.test` появится в `QA-2.9`, до него панель открывается по адресу `http://127.0.0.1:5175`.
+
+1. Запустить API из каталога `apps/qa/api`. Команда читает пароль из `infra/local/.env` и не выводит его.
+
+   ```fish
+   env PYTHONPATH=../../.. QA_ORIGIN=http://127.0.0.1:5175 DATABASE_URL="postgresql://qa_api:"(sed -n 's/^QA_API_PASSWORD=//p' ../../../infra/local/.env)"@127.0.0.1:5432/vibe" uv run --frozen --no-dev uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8003 --no-proxy-headers
+   ```
+
+2. Запустить панель из каталога `apps/qa/web`. Vite передаёт запросы `/api` на `127.0.0.1:8003`.
+
+   ```fish
+   npm run dev
+   ```
+
+3. Открыть `http://127.0.0.1:5175` и войти логином и паролем участника, которого создала [админка](../../access/admin/README.md).
+
+Адрес `http://localhost:5175` не подходит: API сверяет `Host` и `Origin` с `QA_ORIGIN`. Cookie в этом режиме называется `qa_session`, без префикса `__Host-`.
+
+Прокси Vite передаёт браузеру заголовки потока событий вместе с первой порцией данных. Поэтому надпись «Подключение к событиям…» сменяется на «События подключены.» с задержкой до 15 секунд, после первого `ping`. Напрямую API отдаёт заголовки сразу.
 
 ## Как устроен HTTPS
 

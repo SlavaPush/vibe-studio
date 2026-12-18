@@ -2,6 +2,7 @@
 \getenv stage_password CHAT_STAGE_PASSWORD
 \getenv demo_a_password CHAT_DEMO_A_PASSWORD
 \getenv registry_admin_password REGISTRY_ADMIN_PASSWORD
+\getenv qa_api_password QA_API_PASSWORD
 
 BEGIN;
 
@@ -23,7 +24,11 @@ CREATE SCHEMA IF NOT EXISTS chat_demo_a AUTHORIZATION chat_demo_a;
 ALTER ROLE registry_owner NOLOGIN;
 ALTER ROLE registry_admin LOGIN PASSWORD :'registry_admin_password';
 ALTER ROLE office NOLOGIN;
+\if :{?qa_api_password}
+ALTER ROLE qa_api LOGIN PASSWORD :'qa_api_password';
+\else
 ALTER ROLE qa_api NOLOGIN;
+\endif
 ALTER ROLE qa_runner NOLOGIN;
 
 CREATE SCHEMA IF NOT EXISTS access AUTHORIZATION registry_owner;

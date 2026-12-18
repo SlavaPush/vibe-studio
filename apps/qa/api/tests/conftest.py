@@ -33,6 +33,7 @@ def postgres():
         "-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql/data",
         "-e", "POSTGRES_DB=vibe", "-e", f"POSTGRES_PASSWORD={registry.PASSWORDS['postgres']}",
         "-v", f"{ROOT}/infra/local/prepare-db.sql:/prepare-db.sql:ro",
+        "-v", f"{ROOT}/infra/local/prepare-qa.sql:/prepare-qa.sql:ro",
         "-v", f"{ROOT}/access/migrations:/migrations:ro",
         "-v", f"{ROOT}/apps/qa/api/migrations:/qa:ro", "postgres:17-alpine",
     )
@@ -55,13 +56,8 @@ def postgres():
                 conn.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(
                     sql.Identifier(role), sql.Literal(registry.PASSWORDS[role]),
                 ))
-            conn.execute("CREATE ROLE qa_owner NOLOGIN")
-            conn.execute("CREATE SCHEMA qa AUTHORIZATION qa_owner")
         for _ in range(2):
-            registry.docker(
-                "exec", container, "psql", "-X", "-U", "postgres", "-d", "vibe", "-v", "ON_ERROR_STOP=1",
-                "-1", "-c", "SET LOCAL ROLE qa_owner", "-f", "/qa/migrate.sql",
-            )
+            registry.docker("exec", container, "psql", "-X", "-q", "-U", "postgres", "-d", "vibe", "-f", "/prepare-qa.sql")
         yield make_conninfo(
             host="127.0.0.1", port=port, dbname="vibe", user="qa_api", password=registry.PASSWORDS["qa_api"],
         )
