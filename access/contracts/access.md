@@ -30,11 +30,13 @@
 | `access/tests/test_contract_examples.py` | Проверка примеров, блоков `json` этого документа и копии в `vibe-chat-app` |
 | `access/tests/test_passwords.py` | Проверка модуля паролей на примерах `password-examples.json` |
 | `access/tests/test_registry.py` | Тесты ролей, функций, ограничений и команды подготовки на отдельном экземпляре PostgreSQL 17 |
+| `access/tests/test_admin.py` | Тесты команд админки на отдельном экземпляре PostgreSQL 17 и локальном HTTPS-сервере |
 | `access/passwords.py` | Модуль паролей: генерация, хеш, проверка, нормализация логина |
 | `access/migrations/migrate.sql` | Сценарий `psql`: таблица учёта `access.migrations` и применение каждой непримененной миграции |
 | `access/migrations/0001_access.sql` | Схема `access`: таблицы, функции приложений и админки, права |
 | `access/migrations/0002_environments.sql` | Схема `environments`: таблица `versions`, функции `current` и `register`, права |
-| `access/admin/` | Админка, её создаёт `QA-1.3` |
+| `access/admin/admin.py` | Админка: терминальная программа владельца. [Инструкция](../admin/README.md) |
+| `access/admin/admin.py.lock` | Зафиксированные версии зависимостей админки |
 
 Роли, схемы и права создаёт команда подготовки базы [`infra/local/prepare-db.sql`](../../infra/local/prepare-db.sql). `QA-1.2` дополняет её. Команда запускается вручную, а не при старте приложений. Она выполняет `access/migrations/migrate.sql` под ролью `registry_owner`. Новая миграция добавляет файл и блок в `migrate.sql`. Повторный запуск не меняет состояние базы. Исключение одно: команда `ALTER ROLE … PASSWORD` для ролей с `LOGIN` выполняется при каждом запуске, и PostgreSQL создаёт новую соль SCRAM в сохранённом хеше пароля. Пароль при этом остаётся прежним.
 
@@ -916,11 +918,13 @@ RETURNS integer
 
 ### Команда `env`
 
-1. Проверяет формат SHA: 40 символов `0-9a-f`.
-2. Для `demo-a` требует `--base`.
-3. Запрашивает `GET <url>/api/version` с проверкой TLS.
+1. Проверяет формат SHA: 40 символов `0-9a-f`. Проверяет формат адреса по шаблону столбца `url`.
+2. Для `demo-a` требует `--base`. `--base` не равен SHA.
+3. Запрашивает `GET <url>/api/version` с проверкой TLS. Перенаправления не выполняются, ответ `3xx` считается неподтверждённой версией. Флаг `--ca-file` добавляет корневой сертификат к системным. Проверку сертификата отключить нельзя.
 4. Сравнивает поле `commit` ответа с переданным SHA.
-5. При расхождении, `commit: null` или недоступном адресе запись не создаётся. Иначе вызывает `environments.register`.
+5. При расхождении, `commit: null`, недоступном адресе, ошибке TLS и ответе не `200` запись не создаётся. Иначе вызывает `environments.register`.
+
+Команда `env` без аргументов вызывает `environments.current()` и показывает текущие версии. Ею владелец проверяет результат регистрации. Порядок работы и коды выхода описаны в [инструкции админки](../admin/README.md#команда-env).
 
 Ожидаемый SHA запуска и правила результата `stale` берутся из [архитектуры](../../docs/qa-studio/ARCHITECTURE.md#проверяемая-версия).
 
@@ -1276,7 +1280,7 @@ cp vibe-studio/access/contracts/password-examples.json vibe-chat-app/apps/chat/c
 uv run --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' -m unittest discover -s access/tests -v
 ```
 
-Тесту `test_registry.py` нужен работающий Docker и загруженный образ `postgres:17-alpine`. Тест запускает собственный контейнер с меткой `vibe.access.test` на свободном порту `127.0.0.1`, не загружает образ и удаляет контейнер после прогона. Без Docker тест завершается ошибкой, а не пропускается.
+Тесту `test_registry.py` нужен работающий Docker и загруженный образ `postgres:17-alpine`. Тест запускает собственный контейнер с меткой `vibe.access.test` на свободном порту `127.0.0.1`, не загружает образ и удаляет контейнер после прогона. Без Docker тест завершается ошибкой, а не пропускается. Тест `test_admin.py` запускает такой же контейнер и дополнительно требует `openssl`, `lsof` и `uv`.
 
 ## Что не проверено
 
@@ -1289,3 +1293,4 @@ uv run --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' -m unittest di
 | Создание схем и владельцев под ролью `postgres` Supabase, `search_path` ролей | `QA-8.1` |
 | Значение `session_user` в отдельном подключении session pooler под каждой ролью | `QA-8.1` |
 | Отказ в чтении таблиц реестра через pooler | `QA-8.1` |
+| Подключение админки к внешней базе по TLS с `sslrootcert=system` или сертификатом Supabase | `QA-8.1` |

@@ -124,7 +124,7 @@ docker compose exec postgres psql -U chat_demo_a -d vibe -c 'SELECT count(*) FRO
 | Роль | Вход на стенде | Назначение |
 |---|---|---|
 | `registry_owner` | нет | Владеет обеими схемами, их таблицами и функциями. Миграции выполняются под ней |
-| `registry_admin` | есть, пароль `REGISTRY_ADMIN_PASSWORD` | Админка |
+| `registry_admin` | есть, пароль `REGISTRY_ADMIN_PASSWORD` | [Админка](../../access/admin/README.md) |
 | `chat_stage`, `chat_demo_a` | есть | Чаты |
 | `office` | нет | Офис, вход появится в `QA-5.3` |
 | `qa_api` | нет | API QA Studio, вход появится в `QA-2.2` |
@@ -167,6 +167,12 @@ docker compose exec postgres psql -U chat_stage -d vibe -c 'SELECT * FROM enviro
 1. Сохранить изменения чата в commit.
 2. Записать его полный SHA в `CHAT_SHA` файла `.env`.
 3. Выполнить `./build-chat.sh` и `docker compose up -d --wait`.
+4. Зарегистрировать новую версию в реестре сред командой `env` [админки](../../access/admin/README.md#команда-env). Команда выполняется из каталога `vibe-studio`. Для `demo-a` нужен ещё `--base` с SHA сборки `B`.
+
+   ```fish
+   set chat_sha (sed -n 's/^CHAT_SHA=//p' infra/local/.env)
+   ./access/admin/admin.py env stage https://stage.test $chat_sha --ca-file infra/local/certs/rootCA.pem
+   ```
 
 В `.env.example` указан SHA последней проверенной сборки.
 
