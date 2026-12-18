@@ -1,16 +1,20 @@
 import http.client
+import io
 import json
 import os
 import socket
 import ssl
 import subprocess
+import sys
+import tarfile
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import run_attempt
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from apps.qa.runner import checks as run_attempt
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -122,20 +126,27 @@ class ReportTest(unittest.TestCase):
                     with self.assertRaises(run_attempt.Blocked):
                         run_attempt.read_report(path)
 
-    def test_special_files_removed(self):
+    def test_special_files_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "results"
-            (root / "artifacts").mkdir(parents=True)
-            (root / "artifacts" / "trace.zip").write_text("trace")
+            root.mkdir()
             secret = Path(directory) / "secret"
             secret.write_text("secret")
-            (root / "report.json").symlink_to(secret)
-            (root / "artifacts" / "home").symlink_to(directory)
-            os.mkfifo(root / "pipe")
-            removed = run_attempt.remove_special_files(root)
-            self.assertEqual(sorted(removed), ["artifacts/home", "pipe", "report.json"])
-            self.assertEqual([path.name for path in root.rglob("*")], ["artifacts", "trace.zip"])
-            self.assertEqual(secret.read_text(), "secret")
+            for name, kind in (("report.json", tarfile.SYMTYPE), ("artifacts/home", tarfile.LNKTYPE),
+                               ("pipe", tarfile.FIFOTYPE), ("../secret", tarfile.REGTYPE),
+                               (str(secret), tarfile.REGTYPE)):
+                with self.subTest(name):
+                    data = io.BytesIO()
+                    with tarfile.open(fileobj=data, mode="w") as archive:
+                        entry = tarfile.TarInfo(name)
+                        entry.type = kind
+                        entry.linkname = str(secret)
+                        archive.addfile(entry)
+                    data.seek(0)
+                    with self.assertRaises(run_attempt.Blocked):
+                        run_attempt.unpack_results(data, root, [])
+                    self.assertEqual(list(root.iterdir()), [])
+                    self.assertEqual(secret.read_text(), "secret")
 
 
 class Upstream(BaseHTTPRequestHandler):

@@ -1,0 +1,128 @@
+import io
+import json
+import secrets
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from access import passwords
+from apps.qa.runner import attempt, catalog, checks, registry, sandbox
+
+SHA = "a" * 40
+IMAGE = "sha256:" + "b" * 64
+TARGET = {"environment": "stage", "version_no": 1, "commit_sha": SHA, "base_sha": None, "release_ref": None}
+REQUEST = {"target": TARGET, "test_sha": SHA, "scenario_id": "smoke", "user_count": 0}
+
+
+class Inputs(unittest.TestCase):
+    def test_closed_request(self):
+        for field in ("command", "image", "path", "url", "args", "playwright", "extra"):
+            with self.subTest(field):
+                with self.assertRaises(TypeError):
+                    attempt.run_attempt(None, **(REQUEST | {field: "other"}))
+                with self.assertRaises(checks.Blocked):
+                    attempt.run_attempt(None, **(REQUEST | {"target": TARGET | {field: "other"}}))
+
+    def test_invalid_values(self):
+        for changes in (
+            {"target": TARGET | {"environment": "qa"}}, {"target": TARGET | {"version_no": True}},
+            {"target": TARGET | {"base_sha": "../"}}, {"target": TARGET | {"release_ref": "x"}},
+            {"target": TARGET | {"commit_sha": None}}, {"target": {}},
+            {"test_sha": "latest"}, {"test_sha": "../" + SHA}, {"scenario_id": "--help"},
+            {"scenario_id": "tests/login.users.ts"}, {"scenario_id": "smoke; id"},
+            {"user_count": False}, {"user_count": 1}, {"user_count": "0"},
+            {"scenario_id": "login"}, {"scenario_id": "login", "user_count": 3},
+        ):
+            with self.subTest(changes), self.assertRaises(checks.Blocked):
+                attempt.run_attempt(None, **(REQUEST | changes))
+
+    def test_unknown_image_or_moved_tag(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(catalog, "HERE", Path(root)), \
+                patch.object(sandbox, "docker") as docker:
+            with self.assertRaises(checks.Blocked):
+                sandbox.find_image(SHA)
+            docker.assert_not_called()
+            images = Path(root) / "images"
+            images.mkdir()
+            (images / SHA).write_text(IMAGE + "".join(
+                f"\n{'d' * 64}  {scenario.path}" for scenario in catalog.SCENARIOS.values()
+            ))
+            for image, sha, volumes in ((IMAGE, "b" * 40, {}), ("sha256:" + "c" * 64, SHA, {}),
+                                        (IMAGE, SHA, {"/data": {}})):
+                docker.return_value = json.dumps([{
+                    "Id": image, "Config": {"Env": [f"TEST_SHA={sha}"], "Volumes": volumes},
+                }])
+                with self.assertRaises(checks.Blocked):
+                    sandbox.find_image(SHA)
+
+    def test_container(self):
+        for key, scenario in catalog.SCENARIOS.items():
+            args = sandbox.test_args("id", IMAGE, sandbox.ENVIRONMENTS["stage"], scenario)
+            for flag, expected in (
+                ("--network", "qa-id"), ("--cap-drop", "ALL"), ("--user", "1001:1001"),
+                ("--pull", "never"), ("--cpus", "2"), ("--memory", "2g"), ("--memory-swap", "2g"),
+                ("--pids-limit", "512"), ("--log-driver", "none"), ("--label", f"{sandbox.LABEL}=id"),
+                ("--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m"),
+            ):
+                self.assertEqual(args[args.index(flag) + 1], expected)
+            self.assertTrue({"--read-only", "-i", "--init", "no-new-privileges",
+                             f"seccomp={checks.HERE / 'seccomp.json'}"} <= set(args))
+            self.assertFalse({"-t", "--tty", "--entrypoint", "-v", "--privileged", "--env-file"} & set(args))
+            self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--mount"], [
+                f"type=bind,source={sandbox.ROOT_CA},target=/rootCA.pem,readonly",
+                "type=volume,source=qa-id,target=/e2e/results,volume-nocopy",
+            ])
+            self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--env"], [
+                "HOME=/tmp", "TMPDIR=/tmp", "BASE_URL=https://stage.test", "PROXY_SERVER=http://proxy:3128",
+                "NODE_EXTRA_CA_CERTS=/rootCA.pem",
+            ])
+            expected = [r"tests/smoke\.spec\.ts$"] if key == "smoke" else [
+                "-c", "playwright.users.config.ts", r"tests/login\.users\.ts$",
+            ]
+            self.assertEqual(args[args.index(IMAGE) + 1:], expected)
+
+    def test_login_report_not_copied_with_credentials(self):
+        for value in (passwords.generate_password(), "test-" + secrets.token_hex(8)):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w") as archive:
+                entry = tarfile.TarInfo("report.json")
+                entry.size = len(value)
+                archive.addfile(entry, io.BytesIO(value.encode()))
+            data.seek(0)
+            with tempfile.TemporaryDirectory() as root:
+                with self.assertRaises(checks.Blocked) as caught:
+                    checks.unpack_results(data, Path(root), [{"value": value}])
+                self.assertFalse(value in str(caught.exception))
+                self.assertFalse(list(Path(root).iterdir()))
+
+    def test_password_sent_only_via_stdin(self):
+        value = passwords.generate_password()
+        users = [{"login": "test-" + secrets.token_hex(8), "password": value}]
+        with patch.object(sandbox.subprocess, "Popen") as launch, patch.object(sandbox, "docker") as docker:
+            process = launch.return_value
+            process.poll.return_value = 0
+            process.stdout = None
+            docker.return_value = json.dumps({"Error": "", "Status": "exited", "OOMKilled": False, "ExitCode": 0})
+            sandbox.run_test("container", None, None, users)
+            self.assertEqual(launch.call_args.args[0], ["docker", "start", "-ai", "container"])
+            self.assertNotIn("env", launch.call_args.kwargs)
+            self.assertTrue(json.loads(process.stdin.write.call_args.args[0]) == users)
+            self.assertEqual(launch.call_args.kwargs["stdout"], sandbox.subprocess.DEVNULL)
+
+    def test_verification_requires_runner(self):
+        version = {"commit": SHA, "instance": "a"}
+        report = {"versions": [version], "problems": [], "failures": []}
+        self.assertEqual(checks.judge(SHA, [], [], report, 0)[0], "blocked")
+
+    def test_registry_change_or_unknown_url(self):
+        conn = Mock(autocommit=True)
+        conn.info.user = "qa_runner"
+        with tempfile.TemporaryDirectory() as root, patch.object(attempt, "ATTEMPTS", Path(root)), \
+                patch.object(sandbox, "cleanup", return_value=[]), patch.object(attempt, "read_version") as read:
+            for row, expected in (((TARGET | {"version_no": 2}, "https://stage.test"), "stale"),
+                                  ((TARGET, "https://demo-a.test"), "blocked")):
+                with patch.object(registry, "current", return_value=row):
+                    self.assertEqual(attempt.run_attempt(conn, **REQUEST)[0]["result"], expected)
+                read.assert_not_called()

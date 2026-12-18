@@ -5,12 +5,24 @@ cd "$(dirname "$0")"
 repo=$(cd ../../../vibe-chat-e2e && pwd)
 test_sha=${1:-}
 
-if [[ -z $test_sha || $(git -C "$repo" rev-parse --verify --quiet "${test_sha}^{commit}") != "$test_sha" ]]; then
+if [[ ! $test_sha =~ ^[0-9a-f]{40}$ || $(git -C "$repo" rev-parse --verify --quiet "${test_sha}^{commit}") != "$test_sha" ]]; then
   echo "Нужен полный SHA commit из $repo" >&2
   exit 1
 fi
 
+mkdir -p images
+if [[ -e images/$test_sha ]]; then
+  echo "Образ для $test_sha уже зарегистрирован" >&2
+  exit 1
+fi
 source_dir=$(mktemp -d)
 trap 'rm -rf "$source_dir"' EXIT
 git -C "$repo" archive "$test_sha" | tar -x -C "$source_dir"
-docker build --build-arg "TEST_SHA=$test_sha" -t "vibe-chat-e2e:$test_sha" "$source_dir"
+docker build --iidfile "$source_dir/image.id" --pull=false --build-arg "TEST_SHA=$test_sha" -t "vibe-chat-e2e:$test_sha" "$source_dir"
+(
+  cd "$source_dir"
+  docker image inspect --format '{{.Id}}' "$(cat image.id)"
+  shasum -a 256 tests/smoke.spec.ts tests/login.users.ts
+) > "$source_dir/manifest"
+set -C
+cat "$source_dir/manifest" > "images/$test_sha"

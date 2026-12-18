@@ -1,0 +1,43 @@
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:https'
+import { randomUUID } from 'node:crypto'
+
+for (const [name, port] of [['stage', 8443], ['demo-a', 8444]]) {
+  const tls = { cert: readFileSync('/cert.pem'), key: readFileSync('/key.pem') }
+  createServer(tls, (req, res) => {
+    const host = name + '.test'
+    if (req.headers.host !== host && !req.headers.host.startsWith('127.0.0.1:')) {
+      res.writeHead(421).end()
+      return
+    }
+    if (req.url.startsWith('/redirect/')) {
+      res.writeHead(302, { location: 'https://' + req.url.slice(10) }).end()
+      return
+    }
+    if (req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      setTimeout(() => res.end(`
+        <h1>Вход в vibe-chat</h1>
+        <input aria-label="Код доступа">
+        <input aria-label="Логин">
+        <input aria-label="Пароль" type="password">
+        <button>Войти</button>
+      `), 800)
+      return
+    }
+    res.setHeader('content-type', 'application/json')
+    if (req.url === '/api/version') {
+      res.end(JSON.stringify({ version: name, instance: name, commit: process.env.CHAT_SHA }))
+    } else if (req.url === '/healthz') {
+      res.end(JSON.stringify({ status: 'ok' }))
+    } else if (req.url === '/api/session' && req.method === 'POST' && req.headers.origin === 'https://' + host) {
+      req.resume()
+      res.setHeader('set-cookie', '__Host-vc_session=' + randomUUID() + '; Path=/; HttpOnly; Secure')
+      res.writeHead(201).end('{}')
+    } else if (req.url === '/api/me' && req.headers.cookie) {
+      res.end(JSON.stringify({ user_id: req.headers.cookie.split('=')[1] }))
+    } else {
+      res.writeHead(404).end()
+    }
+  }).listen(port)
+}

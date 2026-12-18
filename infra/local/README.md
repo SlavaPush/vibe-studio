@@ -20,7 +20,7 @@
    cp .env.example .env
    ```
 
-2. Вписать в `.env` пять разных паролей: `POSTGRES_PASSWORD`, `CHAT_STAGE_PASSWORD`, `CHAT_DEMO_A_PASSWORD`, `REGISTRY_ADMIN_PASSWORD` и `QA_API_PASSWORD`. `REGISTRY_ADMIN_PASSWORD` задаёт пароль роли `registry_admin`, под ней подключается админка. `QA_API_PASSWORD` задаёт пароль роли `qa_api`, под ней подключается [API QA Studio](#api-и-панель-qa-studio). Пароль входит в строку подключения, поэтому допустимы только латинские буквы и цифры. Пароль можно создать командой:
+2. Вписать в `.env` шесть разных паролей для ролей PostgreSQL. Используйте переменные `POSTGRES_PASSWORD`, `CHAT_STAGE_PASSWORD`, `CHAT_DEMO_A_PASSWORD`, `REGISTRY_ADMIN_PASSWORD`, `QA_API_PASSWORD` и `QA_RUNNER_PASSWORD`. `REGISTRY_ADMIN_PASSWORD` задаёт пароль роли `registry_admin`, под ней подключается админка. `QA_API_PASSWORD` задаёт пароль роли `qa_api`, под ней подключается [API QA Studio](#api-и-панель-qa-studio). `QA_RUNNER_PASSWORD` задаёт пароль исполнителя. Пароль входит в строку подключения, поэтому допустимы только латинские буквы и цифры. Пароль можно создать командой:
 
    ```fish
    openssl rand -hex 24
@@ -128,7 +128,7 @@ docker compose exec postgres psql -U chat_demo_a -d vibe -c 'SELECT count(*) FRO
 | `chat_stage`, `chat_demo_a` | есть | Чаты |
 | `office` | нет | Офис, вход появится в `QA-5.3` |
 | `qa_api` | есть, пароль `QA_API_PASSWORD` | [API QA Studio](#api-и-панель-qa-studio) |
-| `qa_runner` | нет | Исполнитель QA, вход появится в `QA-2.4` |
+| `qa_runner` | есть при непустом `QA_RUNNER_PASSWORD` | [Исполнитель QA](#запуск-тестов-в-изоляции) |
 
 Таблицы обеих схем закрыты для всех ролей, кроме `registry_owner`. Остальные роли вызывают только функции из [таблицы прав](../../access/contracts/access.md#роль-и-функции).
 
@@ -141,7 +141,7 @@ docker compose exec postgres psql -U chat_demo_a -d vibe -c 'SELECT count(*) FRO
    docker compose run --rm prepare-db
    ```
 
-Повторный запуск не меняет роли, схемы, права и данные. Исключение одно: PostgreSQL при каждой команде `ALTER ROLE … PASSWORD` создаёт новую соль SCRAM. Поэтому сохранённый хеш пароля ролей `chat_stage`, `chat_demo_a`, `registry_admin` и `qa_api` меняется, а сам пароль остаётся прежним.
+Повторный запуск не меняет роли, схемы, права и данные. Исключение одно: PostgreSQL при каждой команде `ALTER ROLE … PASSWORD` создаёт новую соль SCRAM. Поэтому сохранённый хеш пароля ролей `chat_stage`, `chat_demo_a`, `registry_admin`, `qa_api` и `qa_runner` с правом входа меняется, а сам пароль остаётся прежним.
 
 Проверка прав под ролью `chat_stage`. Первая команда выводит `t`: функция разрешена. Вторая завершается ошибкой `permission denied for table accounts`, третья ошибкой `permission denied for schema environments`.
 
@@ -204,23 +204,37 @@ API и панель работают процессами на Mac. Маршру
 
 ## Запуск тестов в изоляции
 
-Команда `run_attempt.py` один раз запускает все тесты из `vibe-chat-e2e` на среде `stage` или `demo-a` и проверяет, что всё это время работала ожидаемая сборка чата. Нужны запущенный стенд, `uv` и репозиторий `vibe-chat-e2e` рядом с `vibe-studio`.
+Команда `run_attempt.py` вызывает пакет [исполнителя](../../apps/qa/runner) отдельно от API. Для одной попытки нужны работающий стенд, `uv`, репозиторий `vibe-chat-e2e` рядом с `vibe-studio` и запись среды в [реестре](../../access/admin/README.md). Проверьте, что адрес и полный SHA среды в реестре соответствуют развёрнутой сборке.
 
-1. Собрать образ с тестами. Скрипт берёт файлы из commit по полному SHA, изменения вне commit в образ не попадают. Для каждого SHA образ собирается один раз.
+1. На существующем стенде добавьте в `.env` отдельный пароль `QA_RUNNER_PASSWORD` и выполните `docker compose run --rm prepare-db`. При пустой или отсутствующей переменной роль `qa_runner` получает `NOLOGIN`.
+2. Соберите образ из проверенного commit с обоими сценариями. Скрипт берёт файлы из `git archive`, сохраняет идентификатор собранного образа и SHA-256 файлов в `images/<полный SHA>`. Повторная регистрация того же SHA запрещена. Сохраните образ и запись для повторов. Изменение тега не разрешает другой образ.
 
    ```fish
    set test_sha (git -C ../../../vibe-chat-e2e rev-parse HEAD)
    ./build-tests.sh $test_sha
    ```
 
-2. Запустить тесты. Ожидаемый SHA чата здесь берётся из `CHAT_SHA`.
+3. Обновите каталог панели под ролью `qa_runner`. Команда `catalog` записывает оба сценария в `qa.saved_scenarios`. Для `rules_sha` используется текущий commit `vibe-studio` с правилами выбора. Выполняйте команду из чистой рабочей копии после слияния изменений.
 
    ```fish
-   set chat_sha (sed -n 's/^CHAT_SHA=//p' .env)
-   ./run_attempt.py stage --chat-sha $chat_sha --test-sha $test_sha
+   begin
+       set -lx QA_RUNNER_PASSWORD (sed -n 's/^QA_RUNNER_PASSWORD=//p' .env)
+       ./run_attempt.py catalog --test-sha $test_sha
+   end
    ```
 
-Чтобы проверить `demo-a`, нужно указать её вместо `stage`. Другую среду, адрес, образ или команду передать нельзя. Если версия среды не совпала с ожидаемой, тесты не запускаются.
+4. Запустите одну попытку без очереди. Команда получает ожидаемую запись из `environments.current()` и сверяет её с ответом `/api/version`. Дополнительный параметр `--chat-sha` требует совпадения указанного SHA с записью реестра.
+
+   ```fish
+   begin
+       set -lx QA_RUNNER_PASSWORD (sed -n 's/^QA_RUNNER_PASSWORD=//p' .env)
+       ./run_attempt.py stage --test-sha $test_sha --scenario smoke --users 0
+   end
+   ```
+
+Для второй среды укажите `demo-a`. Для проверки входа используйте `--scenario login --users 2` или `--scenario login --users 1`. Сценарий `smoke` выполняет только `tests/smoke.spec.ts` без входа. Сценарий `login` выполняет только `tests/login.users.ts`. Полный план `login` в панели также включает отдельную попытку `smoke`. Очередь добавит `QA-2.6`.
+
+До и после попытки исполнитель записывает последнее измерение выбранной среды в `qa.measurements`. Панель использует его только для соответствующего `version_no`. До первого измерения зарегистрированной среды панель показывает неподтверждённую версию.
 
 ### Итог
 
@@ -242,10 +256,11 @@ API и панель работают процессами на Mac. Маршру
 | Файл | Содержание |
 |---|---|
 | `attempt.json` | Итог и причины, среда, ожидаемый SHA чата, SHA тестов, образ, версии Playwright и Chromium, все прочитанные версии среды со временем, ошибки тестов |
-| `output.log` | Вывод Playwright |
-| `proxy.log` | Адреса, к которым обращался контейнер, и решение прокси |
+| `users.json` | Только для `login`. Идентификаторы тестовых записей, срок действия и время подтверждения отзыва. Файл доступен только исполнителю |
+| `output.log` | Только для `smoke`. Вывод Playwright до 5 МиБ |
+| `proxy.log` | Только для `smoke`. Адреса, к которым обращался контейнер, и решение прокси |
 | `results/report.json` | Отчёт Playwright |
-| `results/artifacts` | Снимок и trace теста с ошибкой |
+| `results/artifacts` | Только для `smoke`. Снимок и trace теста с ошибкой |
 
 Показать последнюю попытку:
 
@@ -262,22 +277,32 @@ jq 'del(.versions)' (ls -td attempts/*/ | head -1)attempt.json
 - Прокси не видит имя внутри TLS, поэтому соединяется не с общим портом `443` Caddy, а с портом выбранной среды: `8443` для `stage`, `8444` для `demo-a`. На этом порту Caddy не обслуживает вторую среду.
 - Сертификат проверяют и Chromium, и запросы `request`. Контейнер получает открытый файл `certs/rootCA.pem`, перед тестами его добавляет в доверенные `entrypoint.sh` из `vibe-chat-e2e`.
 - Контейнер работает от пользователя `1001` без capabilities, корневая файловая система доступна только для чтения. Пределы: 2 процессора, 2 ГБ памяти, 512 процессов, 5 минут.
-- Из файлов Mac контейнеру доступны каталог `results` этой попытки и `certs/rootCA.pem` только для чтения. Ключи, `.env` и Docker socket в контейнер не передаются.
+- Контейнер с тестом получает с хоста только открытый сертификат `certs/rootCA.pem` для чтения. Рабочие копии, домашний каталог, Docker socket и ключи недоступны.
+- Временный каталог `/tmp` расположен на `tmpfs` размером 512 МиБ. Для `results` Docker создаёт отдельный том `tmpfs` размером 64 МиБ с пределом 1024 inode и владельцем `1001:1001`. Прокси держит том открытым только для чтения до копирования результатов. На хосте файлы записывает исполнитель. Права пользователя `1001` на каталоги хоста не нужны.
+- Для `login` исполнитель сохраняет идентификаторы в `users.json` до передачи логинов и паролей через `stdin`. Пользователям запрещена отправка сообщений. Из тома на хост копируется только `report.json`, если в нём нет переданных логинов и паролей. Ссылки и специальные файлы запрещены.
 - Изоляция Chromium включена. Для неё нужен `seccomp.json`: это [стандартный профиль Docker 29.8.2](https://github.com/moby/moby/blob/docker-v29.8.2/vendor/github.com/moby/profiles/seccomp/default.json) и три правила в конце. Они разрешают `clone` с новыми user, PID и network namespaces, `unshare` только для user namespace и `chroot`.
 
-После завершения, ошибки и Ctrl+C контейнеры и сеть попытки удаляются. Если команду завершил `kill -9`, они остаются. Удалить их можно по метке, когда другие попытки не выполняются:
+После завершения, ошибки, таймаута и прерывания исполнитель отзывает пользователей и удаляет контейнеры, том и сеть попытки. При аварийной остановке дождитесь прекращения всех попыток. Затем выполните восстановление. Команда удаляет только объекты с меткой `vibe.qa.runner` и повторяет неподтверждённые отзывы по файлам `attempts/*/users.json`.
 
 ```fish
-docker ps -aq --filter label=vibe.qa.attempt | xargs docker rm -f
-docker network ls -q --filter label=vibe.qa.attempt | xargs docker network rm
+begin
+    set -lx QA_RUNNER_PASSWORD (sed -n 's/^QA_RUNNER_PASSWORD=//p' .env)
+    ./run_attempt.py recover
+end
 ```
 
 ### Проверка самой команды
 
-Нужны Node.js и `openssl`. Docker и стенд не используются.
+Для проверок версии, отчёта и прокси нужны Node.js и `openssl`. Стенд и Docker не используются.
 
 ```fish
 uv run --no-project --python 3.12 -m unittest
+```
+
+Проверки исполнителя выполняются из корня `vibe-studio`. Нужны `openssl`, Docker и локальные образы `postgres:17-alpine`, `node:24-alpine` и `vibe-chat-e2e:b51462dc932afd69cdea45f36126672e963abea4` с установленными зависимостями. Тесты собирают временный образ без сети из этой основы и файлов текущего commit соседнего репозитория `vibe-chat-e2e`. Для другой рабочей копии задайте `VIBE_CHAT_E2E_DIR`. База и обе среды создаются отдельно от стенда.
+
+```fish
+uv run --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' python -B -m unittest discover -s apps/qa/runner/tests
 ```
 
 ## Ограничения
@@ -289,5 +314,5 @@ uv run --no-project --python 3.12 -m unittest
 - PostgreSQL для разработки чата из `vibe-chat-app/apps/chat/infra` использует тот же порт `5432`. Перед её запуском нужно остановить стенд.
 - Тесты чата очищают таблицы, поэтому базу стенда в `TEST_DATABASE_URL` указывать нельзя.
 - Новый пароль роли чата вступает в силу после команд `prepare-db` и `up`. Новый пароль `registry_admin` вступает в силу после команды `prepare-db`. `POSTGRES_PASSWORD` применяется только при создании тома.
-- Размер файлов в `results` не ограничен, каталоги `attempts` автоматически не удаляются. Ограничение диска добавит `QA-2.5`, срок хранения `QA-2.7`.
-- Запуск тестов проверен только в Docker Desktop. На Linux каталог `results` должен быть доступен для записи пользователю `1001`.
+- Предел `results` действует на одну попытку. Автоматическое удаление каталогов `attempts` добавит `QA-2.7`.
+- Запуск проверен в Docker Desktop на Mac. На отдельном сервере Linux проверка ещё нужна.
