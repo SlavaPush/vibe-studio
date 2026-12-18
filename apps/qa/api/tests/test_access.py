@@ -213,7 +213,7 @@ def test_expiry_and_registry_timeout(user, db):
 
 def test_permissions_and_migration(db):
     assert db.execute("SELECT name FROM qa.migrations ORDER BY name").fetchall() == [
-        ("0001_qa",), ("0002_queue",), ("0003_results",),
+        ("0001_qa",), ("0002_queue",), ("0003_results",), ("0004_model_calls",),
     ]
     assert db.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_owner'").fetchone() == (False,)
     assert db.execute("""
@@ -245,6 +245,14 @@ def test_permissions_and_migration(db):
         ("qa_runner", "UPDATE qa.runs SET target = '{}'"), ("qa_runner", "DELETE FROM qa.profiles"),
         ("qa_runner", "UPDATE qa.runs SET suspension_seq = 0"), ("qa_runner", "SELECT login FROM access.accounts"),
         ("qa_runner", "SELECT * FROM qa.sessions"), ("qa_runner", "SELECT * FROM qa.accepted_actions"),
+        ("qa_api", "SELECT request_id FROM qa.model_calls"), ("qa_api", "INSERT INTO qa.model_calls DEFAULT VALUES"),
+        ("qa_api", "UPDATE qa.model_calls SET state = 'ok'"), ("qa_api", "DELETE FROM qa.model_calls"),
+        ("qa_runner", "UPDATE qa.model_calls SET input_price = 1"), ("qa_runner", "DELETE FROM qa.model_calls"),
+        ("qa_runner", "UPDATE qa.model_calls SET reconciled_at = now()"),
     ):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             registry.run(role, query)
+    for role in ("office", "chat_stage", "chat_demo_a", "registry_admin"):
+        assert db.execute("""
+            SELECT has_any_column_privilege(%s, 'qa.model_calls', 'SELECT,INSERT,UPDATE,REFERENCES')
+        """, (role,)).fetchone() == (False,)

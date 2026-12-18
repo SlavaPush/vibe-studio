@@ -2,6 +2,7 @@ import math
 from uuid import uuid4
 
 from fastapi import Request, Response
+from psycopg.errors import CheckViolation
 from psycopg.types.json import Jsonb
 
 from app import queries
@@ -40,7 +41,12 @@ async def perform(request: Request, body: Action, operation):
                     if (prior["method"], prior["path"], prior["body"]) != (request.method, path, data):
                         raise Error("idempotency_conflict")
                     return Response(prior["response"], prior["http_status"], media_type="application/json")
-                result = await operation(conn, user, object_id, body)
+                try:
+                    result = await operation(conn, user, object_id, body)
+                except CheckViolation as exc:
+                    if exc.diag.constraint_name != "task_quota":
+                        raise
+                    raise Error("quota_exceeded", int(exc.diag.message_detail)) from None
                 response = result.model_dump_json()
                 await conn.execute("""
                     INSERT INTO qa.accepted_actions
@@ -56,7 +62,7 @@ async def perform(request: Request, body: Action, operation):
 
 async def event(conn, user, task_id, kind, object_id, status, detail):
     await conn.execute("SELECT qa.append_event(%s, %s, %s, %s, %s, %s)", (
-        task_id, kind, object_id, status, Jsonb(user.actor.model_dump()), detail,
+        task_id, kind, object_id, status, Jsonb(user.actor.model_dump()) if user else None, detail,
     ))
 
 
@@ -78,20 +84,20 @@ async def target_for(conn, body):
     return Jsonb(env.target.model_dump())
 
 
-async def check_chat_quota(conn, user):
-    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('qa.chat-reply'))")
+async def check_paid(conn):
     async with access_timeout():
         paid = await one(conn, "SELECT access.paid_operations_allowed() AS allowed")
+    if paid["allowed"] is None:
+        raise Error("access_unavailable")
     if not paid["allowed"]:
         raise Error("paid_operations_stopped")
-    usage = await one(conn, """
-        SELECT count(*) AS total, count(*) FILTER (WHERE initiator_id = %s) AS participant,
-               statement_timestamp() AS reserved_at,
-               extract(epoch FROM date_trunc('day', statement_timestamp()) + interval '1 day' - statement_timestamp()) AS remaining
-        FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
-        WHERE t.scenario_id = 'chat-reply' AND r.created_at >= date_trunc('day', statement_timestamp())
-    """, (user.actor.id,))
-    if usage["total"] >= 20 or usage["participant"] >= 5:
+
+
+async def check_chat_quota(conn, user):
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('qa.chat-reply'))")
+    await check_paid(conn)
+    usage = await one(conn, queries.CHAT_QUOTA, (user.actor.id,))
+    if not usage["total_remaining"] or not usage["participant_remaining"]:
         raise Error("quota_exceeded", max(1, math.ceil(usage["remaining"])))
     return usage["reserved_at"]
 
@@ -170,10 +176,16 @@ async def decide_task(conn, user, task_id, body):
         raise Error("version_mismatch")
     if body.action != "cancel" or task.cancel or task.first_run_id or task.status in ("ready", "cancelled"):
         raise Error("decision_not_allowed")
+    await cancel_task(conn, task, "user_cancelled", user)
+    return await queries.task(conn, task_id)
+
+
+async def cancel_task(conn, task, reason, user=None):
+    task_id = task.id
     await conn.execute("""
-        INSERT INTO qa.cancellations (task_id, actor, reason) VALUES (%s, %s, 'user_cancelled')
-    """, (task_id, Jsonb(user.actor.model_dump())))
-    await event(conn, user, task_id, "cancel_requested", task_id, task.status, "user_cancelled")
+        INSERT INTO qa.cancellations (task_id, actor, reason) VALUES (%s, %s, %s)
+    """, (task_id, Jsonb(user.actor.model_dump()) if user else None, reason))
+    await event(conn, user, task_id, "cancel_requested", task_id, task.status, reason)
     plan = await one(conn, """
         UPDATE qa.plans SET status = 'superseded'
         WHERE task_id = %s AND version = %s AND status IN ('proposed', 'approved') RETURNING version
@@ -181,11 +193,10 @@ async def decide_task(conn, user, task_id, body):
     if plan:
         await event(conn, user, task_id, "plan_changed", f"{task_id}/{task.plan_version}", "superseded", "Задача отменена.")
     await conn.execute("""
-        UPDATE qa.tasks SET version = version + 2, status = 'cancelled', reason = 'user_cancelled',
+        UPDATE qa.tasks SET version = version + 2, status = 'cancelled', reason = %s,
                updated_at = clock_timestamp(), step = NULL, question = NULL WHERE id = %s
-    """, (task_id,))
-    await event(conn, user, task_id, "task_changed", task_id, "cancelled", "user_cancelled")
-    return await queries.task(conn, task_id)
+    """, (reason, task_id))
+    await event(conn, user, task_id, "task_changed", task_id, "cancelled", reason)
 
 
 async def cancel_run(conn, user, run_id, body):
