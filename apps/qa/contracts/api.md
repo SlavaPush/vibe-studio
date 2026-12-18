@@ -103,7 +103,7 @@
 | Поле | Значение |
 |---|---|
 | `created_at`, `status`, `approved_by`, `approved_at` | Время, состояние, `Actor?` и время подтверждения или `null`. У фиксированного плана подтверждением служит выбор сценария |
-| `target`, `test_sha`, `rules_sha`, `diff_known` | `Target`, SHA репозитория тестов, SHA commit с правилами регресса, признак полного diff |
+| `target`, `test_sha`, `rules_sha`, `diff_known` | `Target`, SHA репозитория тестов, SHA commit с правилами регресса, признак полного diff. `diff_known = false`, если `base_sha = null`, `base_sha` нет в локальной копии `vibe-chat-app`, база не является предком `commit_sha`, история копии обрезана или diff не получен. Тогда список изменённых путей для выбора не используется |
 | `criteria` | Непустой массив. Поля `id`, `source` (`text`, `answer`, `catalog`), `requirement`, `precondition`, `action`, `expected`, `scope` содержат строки. Версия критерия равна номеру плана |
 | `checks` | Массив без повторов `scenario_id`. У записи есть `scenario_id`, `selection` (`required` или `excluded`), `reason` с обоснованием и `has_test` на момент составления плана |
 | `data` | Объект со строковыми именами и синтетическими строковыми значениями для воспроизведения |
@@ -296,7 +296,7 @@
 | `runner`, `queue`, `stage_holder` | `runner` равен `idle`, `busy` или `offline`. `queue` содержит массив ожидающих обращений в порядке поступления. У обращения есть `kind` (`research`, `run`, `release`, `rollback`), `object_id`, `initiator` (имя), `waiting_for` (`browser` или `stage`). Панель находит место запуска в очереди по паре `kind = run` и `object_id`, равному идентификатору запуска. У `stage_holder` та же форма с `waiting_for = null` либо весь объект равен `null` |
 | `saved` | Массив доступных сценариев. У каждого есть `scenario_id`, название `title`, `test_sha`, `file_sha256` и массив `checks` в формате плана. При изменении состава или файла нужна новая версия репозитория тестов |
 | `examples`, `comparison` | Массив образцов с `text` и `environment`. Для сравнения объект с `left_run_id` и `right_run_id` или `null`. Если фактические версии отличаются от образца, панель предупреждает участника |
-| `coverage` | `null` при неизвестном или пустом каталоге. Иначе `catalog_sha`, `verified`, `total`. Учитываются разные сценарии с проверенным тестом одной версии каталога |
+| `coverage` | `null` при неизвестном или пустом каталоге. Иначе `catalog_sha`, `verified`, `total`. `catalog_sha` равен SHA commit `vibe-chat-e2e`, из которого прочитан каталог `specs/scenarios.json`. `total` равен числу сценариев этого каталога. Учитываются разные сценарии с проверенным тестом одной версии каталога |
 | `limits` | `paid_allowed`, `resets_at`, объекты `tasks` и `chat_reply` с остатками `participant_remaining`, `total_remaining` за сутки UTC. При недоступности данных `limits = null`. Неизвестный остаток не равен нулю |
 
 Последние запуски берутся из `GET /api/runs`. Данные о средах, очереди и браузере панель обновляет повторным чтением обзора. До появления исполнителя `runner = offline`. Версия не зарегистрирована при `unregistered`, не подтверждена при `unavailable`, отличается от реестра при `mismatch`. Для постановки доступна только `ready`. Исполнитель сохраняет измерения и сведения об обращениях в схеме `qa`. Роль `qa_api` получает текущие версии через `environments.current()`. Доступ к таблицам реестра не требуется.
