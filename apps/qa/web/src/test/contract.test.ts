@@ -1,6 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ATTEMPT_CATEGORIES,
+  ATTEMPT_RESULTS,
+  ATTEMPT_STATUSES,
+  CALL_OUTCOMES,
   CONCLUSIONS,
+  EVIDENCE_KINDS,
+  EVIDENCE_REASONS,
+  EVIDENCE_STATUSES,
+  SCENARIO_CATEGORIES,
+  SCENARIO_RESULTS,
+  type Attempt,
+  type ChatCall,
+  type Evidence,
+  type ModelCall,
+  type Report,
+  type ScenarioResult,
+  type Timing,
+  type Usage,
   ENVIRONMENTS,
   ENVIRONMENT_STATUSES,
   EVENT_TYPES,
@@ -25,6 +42,7 @@ import {
   type Task,
 } from '@/api/types'
 import { examples } from '@/test/fake-api'
+import { emptyReport, sampleReport } from '../../scripts/mock-reports.ts'
 
 type Keys<T> = { [K in keyof Required<T>]: true }
 
@@ -52,6 +70,23 @@ const OVERVIEW: Keys<Overview> = {
 }
 const EVENT: Keys<QaEvent> = {
   event_id: true, seq: true, task_id: true, at: true, type: true, object_id: true, status: true, actor: true, detail: true,
+}
+const ATTEMPT: Keys<Attempt> = {
+  id: true, run_id: true, scenario_id: true, number: true, status: true, result: true, started_at: true,
+  finished_at: true, duration_ms: true, assertion_id: true, expected: true, actual: true, category: true,
+  reasons: true, steps: true,
+}
+const SCENARIO_RESULT: Keys<ScenarioResult> = { scenario_id: true, result: true, category: true, flaky: true, reasons: true }
+const EVIDENCE: Keys<Evidence> = {
+  id: true, run_id: true, attempt_id: true, kind: true, size_bytes: true, sha256: true, created_at: true,
+  available_at: true, expires_at: true, status: true, reason: true,
+}
+const CALL: Keys<ModelCall> = { model: true, input_tokens: true, output_tokens: true, cost_usd: true, outcome: true }
+const CHAT: Keys<ChatCall> = { attempt_id: true, model: true, sent: true, response_ms: true, cost_usd: true }
+const USAGE: Keys<Usage> = { calls: true, cost_usd: true, chat: true }
+const TIMING: Keys<Timing> = { queue_ms: true, generation_ms: true, execution_ms: true, human_wait_ms: true }
+const REPORT: Keys<Report> = {
+  run_id: true, attempts: true, results: true, files: true, explanation: true, usage: true, timing: true,
 }
 const API_ERROR: Keys<ApiError> = { code: true, message: true, retryable: true, operation_id: true }
 const KEYED = { idempotency_key: true }
@@ -124,6 +159,59 @@ describe('типы панели и примеры contracts/api.md', () => {
     for (const event of events) {
       expectKeys(event, EVENT)
       expectActor(event.actor)
+    }
+  })
+
+  it('Report, Attempt, ScenarioResult, Evidence', () => {
+    const reports = all('Report') as Report[]
+    expect(reports.length).toBeGreaterThan(0)
+    const attempts = [...all('Attempt'), ...reports.flatMap((report) => report.attempts)] as Attempt[]
+    const results = [...all('ScenarioResult'), ...reports.flatMap((report) => report.results)] as ScenarioResult[]
+    const files = [...all('Evidence'), ...reports.flatMap((report) => report.files)] as Evidence[]
+    expect(attempts.length).toBeGreaterThan(5)
+    expect(results.length).toBeGreaterThan(1)
+    expect(files.length).toBeGreaterThan(1)
+    for (const report of reports) {
+      expectKeys(report, REPORT)
+      expectKeys(report.usage, USAGE)
+      expectKeys(report.timing, TIMING)
+      for (const call of report.usage.calls) {
+        expectKeys(call, CALL)
+        expect(CALL_OUTCOMES).toContain(call.outcome)
+      }
+      for (const call of report.usage.chat ?? []) expectKeys(call, CHAT)
+    }
+    for (const attempt of attempts) {
+      expectKeys(attempt, ATTEMPT)
+      expect(ATTEMPT_STATUSES).toContain(attempt.status)
+      if (attempt.result !== null) expect(ATTEMPT_RESULTS).toContain(attempt.result)
+      if (attempt.category !== null) expect(ATTEMPT_CATEGORIES).toContain(attempt.category)
+    }
+    for (const result of results) {
+      expectKeys(result, SCENARIO_RESULT)
+      expect(SCENARIO_RESULTS).toContain(result.result)
+      if (result.category !== null) expect(SCENARIO_CATEGORIES).toContain(result.category)
+    }
+    for (const file of files) {
+      expectKeys(file, EVIDENCE)
+      expect(EVIDENCE_KINDS).toContain(file.kind)
+      expect(EVIDENCE_STATUSES).toContain(file.status)
+      if (file.reason !== null) expect(EVIDENCE_REASONS).toContain(file.reason)
+    }
+  })
+
+  it('отчёты подменённого API имеют ту же форму', () => {
+    for (const report of [sampleReport(examples), emptyReport('run_9')] as Report[]) {
+      expectKeys(report, REPORT)
+      expectKeys(report.usage, USAGE)
+      expectKeys(report.timing, TIMING)
+      for (const attempt of report.attempts) expectKeys(attempt, ATTEMPT)
+      for (const result of report.results) expectKeys(result, SCENARIO_RESULT)
+      for (const file of report.files) {
+        expectKeys(file, EVIDENCE)
+        expect(EVIDENCE_STATUSES).toContain(file.status)
+      }
+      for (const call of report.usage.calls) expectKeys(call, CALL)
     }
   })
 

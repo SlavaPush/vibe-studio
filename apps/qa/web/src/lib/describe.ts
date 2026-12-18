@@ -1,5 +1,5 @@
 import type { EnvironmentName, EnvironmentState, Overview, Run, StageRequest } from '@/api/types'
-import { CANCEL_REASON, ENVIRONMENT_STATUS, QUEUE_KIND, shortSha } from '@/lib/labels'
+import { ENVIRONMENT_STATUS, REASON, QUEUE_KIND, shortSha } from '@/lib/labels'
 
 export function environmentLabel(state: EnvironmentState): string {
   const version = state.target ? `версия ${state.target.version_no}, ${shortSha(state.target.commit_sha)}` : 'версия не зарегистрирована'
@@ -30,6 +30,6 @@ export function waitingReason(run: Run, overview: Overview | null): string | nul
   return `Ждёт свободный браузер.${position}`
 }
 
-export function cancelReason(reason: string): string {
-  return CANCEL_REASON[reason] ?? reason
+export function reasonText(reason: string): string {
+  return REASON[reason] ?? reason
 }

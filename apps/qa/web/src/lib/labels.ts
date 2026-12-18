@@ -1,5 +1,14 @@
 import type {
+  AttemptCategory,
+  AttemptResult,
+  AttemptStatus,
+  CallOutcome,
   Conclusion,
+  EvidenceKind,
+  EvidenceStatus,
+  Observation,
+  ScenarioCategory,
+  ScenarioResultValue,
   EnvironmentStatus,
   EventType,
   QueueKind,
@@ -77,13 +86,111 @@ export const EVENT_TYPE: Record<EventType, string> = {
   publication_changed: 'Публикация изменена',
 }
 
-export const CANCEL_REASON: Record<string, string> = {
+export const REASON: Record<string, string> = {
   user_cancelled: 'отменено участником',
   access_suspended: 'доступ участника приостановлен',
   access_revoked: 'доступ участника отозван',
+  missing: 'результат или файл не найден',
+  retry_missing: 'обязательная повторная попытка не выполнена',
+  interrupted: 'попытка прервана без отмены',
+  skipped: 'тест пропущен',
+  corrupt: 'файл повреждён',
+  unsafe: 'файл не прошёл проверку безопасности',
+  too_large: 'файл больше допустимого размера',
+  expired: 'истёк срок хранения',
+}
+
+export const ATTEMPT_STATUS: Record<AttemptStatus, string> = {
+  running: 'Выполняется',
+  finished: 'Завершена',
+  cancelled: 'Отменена',
+}
+
+export const ATTEMPT_RESULT: Record<AttemptResult, string> = {
+  stale: 'Версия изменилась',
+  blocked: 'Нет достоверного результата',
+  failed: 'Не пройдена',
+  passed: 'Пройдена',
+}
+
+export const ATTEMPT_CATEGORY: Record<AttemptCategory, string> = {
+  assertion: 'нарушено утверждение',
+  environment: 'ошибка среды',
+  test: 'ошибка теста',
+  unknown: 'причина неизвестна',
+}
+
+export const SCENARIO_RESULT: Record<ScenarioResultValue, string> = {
+  passed: 'Пройден',
+  failed: 'Не пройден',
+  blocked: 'Нет достоверного результата',
+  stale: 'Версия изменилась',
+  skipped: 'Пропущен',
+  missing: 'Результат не найден',
+}
+
+export const SCENARIO_CATEGORY: Record<ScenarioCategory, string> = {
+  product: 'дефект продукта',
+  test: 'ошибка теста',
+  environment: 'ошибка среды',
+  unknown: 'причина неизвестна',
+}
+
+export const EVIDENCE_KIND: Record<EvidenceKind, string> = {
+  attempt: 'Сведения о попытке',
+  report: 'Отчёт Playwright',
+  screenshot: 'Снимок экрана',
+  trace: 'Trace Playwright',
+}
+
+export const EVIDENCE_STATUS: Record<EvidenceStatus, string> = {
+  pending: 'Ожидает выдачи',
+  available: 'Доступен',
+  withheld: 'Выдача запрещена',
+  expired: 'Срок хранения истёк',
+}
+
+export const CALL_OUTCOME: Record<CallOutcome, string> = {
+  ok: 'успешно',
+  failed: 'ошибка',
+  unknown: 'исход неизвестен',
+}
+
+export const OBSERVATION_PHASE: Record<Observation['phase'], string> = {
+  before: 'до попытки',
+  during: 'во время',
+  after: 'после попытки',
+}
+
+export const DOWNLOAD_ERROR: Record<string, string> = {
+  file_pending: 'Файл ещё не выдаётся: идёт проверка или ожидание после отзыва тестовых пользователей. Повторите после времени доступности.',
+  file_withheld: 'Выдача файла запрещена проверкой. Причина указана в отчёте.',
+  file_expired: 'Срок хранения файла истёк. Сведения о файле остаются в отчёте.',
+  unauthorized: 'Сеанс не найден или истёк. Войдите снова, чтобы скачать файл.',
+  not_found: 'Файл не найден в этом запуске. Отчёт обновлён.',
 }
 
 export const UNKNOWN = 'неизвестно'
+
+export function formatDuration(ms: number | null): string {
+  if (ms === null) return UNKNOWN
+  if (ms < 60_000) return `${(ms / 1000).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} с`
+  const seconds = Math.round(ms / 1000)
+  return `${Math.floor(seconds / 60)} мин ${seconds % 60} с`
+}
+
+const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 4 })
+
+export const formatCost = (value: number | null) => (value === null ? 'стоимость неизвестна' : money.format(value))
+
+export function formatSize(bytes: number | null): string {
+  if (bytes === null) return 'размер неизвестен'
+  if (bytes < 1024) return `${bytes} Б`
+  if (bytes < 1_048_576) return `${(bytes / 1024).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} КиБ`
+  return `${(bytes / 1_048_576).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} МиБ`
+}
+
+export const formatCount = (value: number | null) => (value === null ? UNKNOWN : value.toLocaleString('ru-RU'))
 
 export const shortSha = (sha: string | null) => (sha ? sha.slice(0, 7) : UNKNOWN)
 

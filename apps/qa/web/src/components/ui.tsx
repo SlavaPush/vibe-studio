@@ -25,7 +25,7 @@ export function Button({
 export function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
     <section aria-labelledby={id} className="rounded-xl border bg-card p-4 shadow-sm">
-      <h2 id={id} className="mb-3 text-lg font-semibold">
+      <h2 id={id} tabIndex={-1} className="mb-3 text-lg font-semibold">
         {title}
       </h2>
       {children}

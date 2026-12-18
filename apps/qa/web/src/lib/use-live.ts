@@ -11,18 +11,22 @@ interface LiveOptions {
   memory: StreamMemory
   keep?: boolean
   start?: () => Promise<number>
+  onEvent?: (event: QaEvent) => void
+  onResync?: () => void
 }
 
-export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false, start }: LiveOptions) {
+export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false, start, onEvent, onResync }: LiveOptions) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<ApiRequestError | null>(null)
   const [stream, setStream] = useState<StreamState>('connecting')
   const [events, setEvents] = useState<QaEvent[]>(() => [...memory.events])
   const latest = useRef(load)
+  const listeners = useRef({ onEvent, onResync })
   const counter = useRef(0)
 
   useEffect(() => {
     latest.current = load
+    listeners.current = { onEvent, onResync }
   })
 
   const reload = useCallback(async () => {
@@ -53,10 +57,14 @@ export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false,
       memory,
       keep,
       start,
-      resync: reload,
+      resync: () => {
+        listeners.current.onResync?.()
+        return reload()
+      },
       onState: setStream,
       onReset: () => setEvents([]),
-      onEvent: () => {
+      onEvent: (event) => {
+        listeners.current.onEvent?.(event)
         if (keep) setEvents([...memory.events])
         clearTimeout(timer)
         timer = setTimeout(refresh, COALESCE_MS)
