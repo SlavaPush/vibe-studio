@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -14,15 +15,65 @@ from apps.qa.changes import reader
 from apps.qa.changes.reader import ChangesError
 from apps.qa.runner import files as safety
 from apps.qa.runner import generate as files
+from apps.qa.runner import protocol
+from apps.qa.runner.research import CLARIFICATIONS, plan_error
 from app import actions, model_calls, planner, queries
-from app.db import one
+from app.db import access_timeout, one
 from app.errors import Error
 
 LEASE = "15 seconds"
 TICK = 0.5
 MAX_TOKENS = 1500
+RESEARCH_TOKENS = 3000
 REASON_LIMIT = 2000
+RESEARCH_TRIES = 3
 STEPS = ("research", "generate", "verify")
+FLOW = ("research", "generate", "verify", "start")
+START_ERRORS = ("quota_exceeded", "paid_operations_stopped")
+NULLABLE = {"type": ["string", "null"]}
+LEVEL = {"type": "object", "additionalProperties": False, "required": ["role", "name"],
+         "properties": {"role": {"type": "string"}, "name": NULLABLE}}
+TARGET = {"anyOf": [{"type": "null"}, {
+    "type": "object", "additionalProperties": False, "required": ["role", "name", "scope"],
+    "properties": {"role": {"type": "string"}, "name": {"type": "string"}, "scope": {"type": "array", "items": LEVEL}},
+}]}
+OPERATION = {
+    "type": "object", "additionalProperties": False,
+    "required": ["action", "target", "value", "option", "key", "expected", "criterion"],
+    "properties": {
+        "action": {"type": "string", "enum": list(protocol.ACTIONS)}, "target": TARGET, "value": NULLABLE,
+        "option": NULLABLE, "key": NULLABLE, "expected": {"type": ["string", "boolean", "null"]}, "criterion": NULLABLE,
+    },
+}
+RESEARCH_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["operations"],
+    "properties": {"operations": {"type": "array", "items": OPERATION}},
+}
+OPERATIONS = (
+    "open: открыть чат и дождаться сеанса и каталога моделей; только первым шагом.",
+    "reload: обновить вкладку и дождаться того же.",
+    "click: нажать кнопку, переключатель, вкладку, ссылку, пункт списка или открыть combobox.",
+    "fill: ввести value из data в поле textbox.",
+    "press: нажать key Enter или Escape в поле «Название диалога».",
+    "select: выбрать в combobox пункт option из data по точной подписи.",
+    "visible, hidden: элемент есть или отсутствует на странице.",
+    "text: точный текст элемента равен expected из data.",
+    "value: значение поля равно expected из data.",
+    "checked: переключатель выбран, если expected = true.",
+    "optionsEqualCatalog: группа «Текстовые модели» в combobox «Модель» совпадает с GET /api/models.",
+    "Элемент задаётся role и точным name. Если name повторяется, scope перечисляет родительские области.",
+    "У каждого утверждения criterion равен id критерия. Отправка сообщения запрещена.",
+    "Сохранение состояния проверяется так: проверить исходное значение, изменить его, проверить, reload, проверить снова.",
+)
+RESEARCH_PROMPT = """Ты предлагаешь последовательность операций для исследования интерфейса чата vibe-chat в QA Studio.
+Верни один объект по схеме. operations содержит от 1 до 20 операций из списка operations, первая операция open.
+Используй только роли и точные имена элементов из product и clarification.elements. Значения value, option и
+expected для text и value бери только из data. Поля, которые не нужны операции, равны null. scope пуст, если имя
+элемента уникально. Ожидаемый результат бери только из criteria, а не из наблюдений.
+Если clarification не равно null, операция clarification.operation не выполнена по причине clarification.reason.
+Тогда верни операции, которые заменяют её и все следующие шаги, с уточнённой областью scope или другим элементом из
+clarification.candidates и clarification.elements. Если previous не равно null, предыдущая попытка отклонена по
+указанной причине: исправь последовательность."""
 UNSAFE = ("Файл, утверждения или подтверждённый критерий содержат данные, похожие на ключ, учётные данные или путь "
           "на машине. Сверка моделью не выполнялась.")
 SCHEMA = {
@@ -341,6 +392,325 @@ async def verify(conn, context, task_id, lease_no):
             await lost_result(conn, task_id, lease_no, task.version)
         return False
     return True
+
+
+def operations_check(plan):
+    known = SimpleNamespace(criteria=frozenset(item["id"] for item in plan["criteria"]),
+                            data=frozenset(plan["data"].values()))
+
+    def normalize(answer):
+        result = []
+        for item in answer["operations"]:
+            names = protocol.ACTIONS[item["action"]][0]
+            op = {"action": item["action"]}
+            for name in ("target", "value", "option", "key", "expected", "criterion"):
+                if name in names:
+                    op[name] = item[name]
+                elif item[name] is not None:
+                    raise ChangesError("invalid_response", f"лишнее поле {name} в операции {item['action']}")
+            if isinstance(op.get("target"), dict):
+                target = {"role": op["target"]["role"], "name": op["target"]["name"]}
+                if op["target"]["scope"]:
+                    target["scope"] = [{key: level[key] for key in ("role", "name") if level[key] is not None}
+                                       for level in op["target"]["scope"]]
+                op["target"] = target
+            result.append(op)
+        if not 1 <= len(result) <= protocol.LIMITS["operations"]:
+            raise ChangesError("invalid_response", "число операций вне пределов")
+        for index, op in enumerate(result, 1):
+            if reason := plan_error(op, known):
+                raise ChangesError("invalid_response", f"операция {index} отклонена: {reason}")
+        return result
+
+    def check(answer):
+        normalize(answer)
+    return normalize, check
+
+
+async def research_data(conn, context, task, plan, clarification=None):
+    try:
+        product = (await asyncio.to_thread(reader.read_catalog, context.repositories, plan["test_sha"]))["product"]
+    except ChangesError:
+        return None
+    previous = None
+    if clarification is None:
+        last = await one(conn, """
+            SELECT r.outcome, r.reasons, t.status AS test_status, t.review_reason
+            FROM qa.researches r LEFT JOIN qa.tests t ON t.research_id = r.id
+            WHERE r.task_id = %s AND r.plan_version = %s AND r.handled_at IS NOT NULL
+            ORDER BY r.finished_at DESC, r.id DESC LIMIT 1
+        """, (task.id, task.plan_version))
+        if last and last["test_status"] == "rejected":
+            previous = {"reason": last["review_reason"]}
+        elif last and last["outcome"] in ("failed", "blocked"):
+            previous = {"reason": " ".join(last["reasons"])}
+    return {
+        "environment": plan["target"]["environment"], "criteria": plan["criteria"], "data": plan["data"],
+        "product": product, "operations": list(OPERATIONS), "previous": previous, "clarification": clarification,
+    }
+
+
+async def unsaved_call(conn, task, before=None):
+    return bool(await one(conn, """
+        SELECT 1 FROM qa.model_calls m
+        WHERE m.task_id = %s AND m.task_version = %s AND m.purpose = 'research' AND m.state = 'ok'
+          AND (%s::bigint IS NULL OR m.id <= %s)
+          AND NOT EXISTS (SELECT FROM qa.proposals p WHERE p.call_id = m.id)
+          AND NOT EXISTS (SELECT FROM qa.clarifications c WHERE c.call_id = m.id)
+    """, (task.id, task.version, before, before)))
+
+
+async def research_lost(conn, task_id, lease_no, version):
+    async with conn.transaction():
+        task = await owned(conn, task_id, lease_no, "research")
+        if task and task.version == version and await unsaved_call(conn, task) \
+                and await model_calls.check_access(conn, task):
+            await model_calls.fail(conn, task, "result_not_saved")
+
+
+async def replan(conn, task, detail):
+    plan = await one(conn, """
+        UPDATE qa.plans SET status = 'superseded'
+        WHERE task_id = %s AND version = %s AND status IN ('proposed', 'approved') RETURNING version
+    """, (task.id, task.plan_version))
+    if plan:
+        await actions.event(conn, None, task.id, "plan_changed", f"{task.id}/{plan['version']}", "superseded", detail)
+    await conn.execute("""
+        UPDATE qa.tasks SET status = 'planning', step = 'plan', plan_version = NULL, test_id = NULL, reason = NULL,
+               question = NULL, version = version + 1, updated_at = clock_timestamp() WHERE id = %s
+    """, (task.id,))
+    await actions.event(conn, None, task.id, "task_changed", task.id, "planning", detail)
+
+
+async def current_target(conn, environment):
+    async with access_timeout():
+        return await one(conn, """
+            SELECT environment, version_no, commit_sha, base_sha, release_ref
+            FROM environments.current() WHERE environment = %s
+        """, (environment,))
+
+
+def research_guard(context, lease_no, kind, key):
+    baseline = {}
+
+    async def check(conn, task):
+        row = await one(conn, """
+            SELECT lease_no = %s AND lease_until > clock_timestamp() AS live FROM qa.tasks WHERE id = %s
+        """, (lease_no, task.id))
+        if "call" not in baseline:
+            baseline["call"] = (await one(conn, "SELECT coalesce(max(id), 0) AS id FROM qa.model_calls WHERE task_id = %s",
+                                          (task.id,)))["id"]
+        if not (row and row["live"]) or task.mode != context.mode or task.cancel \
+                or (task.status, task.step) != ("generating", "research") \
+                or await unsaved_call(conn, task, baseline["call"]):
+            return False
+        if kind == "proposal":
+            return not await one(conn, """
+                SELECT 1 FROM qa.researches WHERE task_id = %s AND status IN ('waiting', 'running')
+                UNION ALL SELECT 1 FROM qa.proposals WHERE task_id = %s AND id > %s
+            """, (task.id, task.id, key))
+        return bool(await one(conn, """
+            SELECT 1 FROM qa.clarifications c JOIN qa.researches r ON r.id = c.research_id
+            WHERE c.research_id = %s AND c.number = %s AND c.status = 'pending' AND r.status = 'running'
+        """, key))
+    return check
+
+
+async def research_step(conn, context, task_id, lease_no):
+    async with conn.transaction():
+        task = await owned(conn, task_id, lease_no, "research")
+        if not task or not await model_calls.check_access(conn, task):
+            return False
+        if task.mode != context.mode:
+            await model_calls.fail(conn, task, "model_configuration")
+            return False
+        plan = await approved_plan(conn, task)
+        if not plan:
+            await model_calls.fail(conn, task, "plan_not_approved")
+            return False
+        active = await one(conn, """
+            SELECT r.id, c.number, c.request FROM qa.researches r
+            LEFT JOIN qa.clarifications c ON c.research_id = r.id AND c.status = 'pending'
+            WHERE r.task_id = %s AND r.status IN ('waiting', 'running')
+        """, (task_id,))
+        clarification = None
+        if active:
+            if active["number"] is None:
+                return False
+            clarification = active
+        else:
+            latest = await one(conn, """
+                SELECT r.id, r.outcome, r.reasons, r.proposal_id FROM qa.researches r
+                WHERE r.task_id = %s AND r.plan_version = %s AND r.status = 'finished' AND r.handled_at IS NULL
+                  AND NOT EXISTS (SELECT FROM qa.tests t WHERE t.research_id = r.id)
+                ORDER BY r.finished_at DESC, r.id DESC LIMIT 1
+            """, (task_id, task.plan_version))
+            if latest:
+                await conn.execute("UPDATE qa.researches SET handled_at = clock_timestamp() WHERE id = %s",
+                                   (latest["id"],))
+                outcome = latest["outcome"]
+                if outcome == "done":
+                    await step_changed(conn, task, "generate", "Исследование завершено, создаётся файл теста.")
+                    return True
+                if outcome == "replan":
+                    await replan(conn, task, "Версия среды изменилась до исследования. Нужен новый план и подтверждение.")
+                    return False
+                if outcome in ("failed", "blocked"):
+                    await model_calls.fail(conn, task, f"research_{outcome}")
+                    return False
+            proposal = await one(conn, """
+                SELECT p.id, count(r.id) AS tries,
+                       count(r.id) FILTER (WHERE r.status <> 'finished' OR r.outcome <> 'interrupted') AS used
+                FROM qa.proposals p LEFT JOIN qa.researches r ON r.proposal_id = p.id
+                WHERE p.task_id = %s AND p.plan_version = %s GROUP BY p.id ORDER BY p.id DESC LIMIT 1
+            """, (task_id, task.plan_version))
+            if proposal and not proposal["used"]:
+                if proposal["tries"] < RESEARCH_TRIES:
+                    return False
+                await conn.execute("""
+                    INSERT INTO qa.proposals (task_id, plan_version, source_id, operations)
+                    SELECT task_id, plan_version, coalesce(source_id, id), operations FROM qa.proposals WHERE id = %s
+                """, (proposal["id"],))
+                await model_calls.fail(conn, task, "research_interrupted")
+                return False
+            target = await current_target(conn, plan["target"]["environment"])
+            if target != plan["target"]:
+                await replan(conn, task, "Версия среды изменилась до исследования. Нужен новый план и подтверждение.")
+                return False
+        if await unsaved_call(conn, task):
+            await model_calls.fail(conn, task, "result_not_saved")
+            return False
+        baseline = (await one(conn, "SELECT coalesce(max(id), 0) AS id FROM qa.proposals WHERE task_id = %s",
+                              (task_id,)))["id"]
+    request = clarification and {key: value for key, value in clarification["request"].items()}
+    data = await research_data(conn, context, task, plan, request)
+    if data is None:
+        await fail(conn, task_id, lease_no, "research", "catalog_invalid", task.version)
+        return False
+    if unsafe(data) or protocol.LOGIN.search(json.dumps(data, ensure_ascii=False)):
+        await fail(conn, task_id, lease_no, "research", "unsafe_content", task.version)
+        return False
+    normalize, check = operations_check(plan)
+
+    async def apply(conn, current, answer, call):
+        operations = Jsonb(normalize(answer))
+        if clarification is None:
+            await conn.execute("""
+                INSERT INTO qa.proposals (task_id, plan_version, call_id, operations) VALUES (%s, %s, %s, %s)
+            """, (task_id, current.plan_version, call["id"], operations))
+            detail = "Предложены операции исследования. Ожидается браузер."
+        else:
+            await conn.execute("""
+                UPDATE qa.clarifications SET status = 'answered', operations = %s, call_id = %s,
+                       answered_at = clock_timestamp()
+                WHERE research_id = %s AND number = %s AND status = 'pending'
+            """, (operations, call["id"], clarification["id"], clarification["number"]))
+            detail = f"Получено уточнение {clarification['number']} из {CLARIFICATIONS}."
+        await actions.event(conn, None, task_id, "task_changed", task_id, "generating", detail)
+
+    key = baseline if clarification is None else (clarification["id"], clarification["number"])
+    try:
+        await model_calls.call_model(
+            conn, "research", task_id, task.author.id, RESEARCH_PROMPT, RESEARCH_SCHEMA, RESEARCH_TOKENS, data=data,
+            validate=check, transport=context.transport, version=task.version,
+            guard=research_guard(context, lease_no, "proposal" if clarification is None else "clarification", key),
+            apply=apply,
+        )
+    except Error as exc:
+        if exc.code == "access_unavailable":
+            raise
+        if exc.code not in ("decision_not_allowed", "result_not_saved"):
+            await fail(conn, task_id, lease_no, "research", exc.code, task.version)
+        else:
+            await research_lost(conn, task_id, lease_no, task.version)
+    return False
+
+
+class LeaseLost(Exception):
+    pass
+
+
+class AccessLost(Exception):
+    pass
+
+
+async def author_current(conn, task_id):
+    async with access_timeout():
+        row = await one(conn, """
+            SELECT s.state = 'active' AND NOT s.is_test AND s.suspension_seq = t.suspension_seq AS current
+            FROM qa.tasks t JOIN qa.profiles p ON p.id = t.author_id
+            LEFT JOIN LATERAL access.account_status(p.account_id) s ON true WHERE t.id = %s
+        """, (task_id,))
+    return bool(row and row["current"])
+
+
+async def start(conn, task_id, lease_no):
+    try:
+        return await start_once(conn, task_id, lease_no)
+    except LeaseLost:
+        return False
+
+
+async def start_once(conn, task_id, lease_no):
+    async with conn.transaction():
+        task = await owned(conn, task_id, lease_no, "start")
+        if not task or not await model_calls.check_access(conn, task):
+            return False
+        plan = await approved_plan(conn, task)
+        test = await one(conn, """
+            SELECT t.id, t.task_id, t.plan_version, t.status, t.scenario_id, t.file_sha256, t.content,
+                   t.structure_ok, t.review_ok, v.structure_ok AS checked_structure, v.review_ok AS checked_review
+            FROM qa.tests t LEFT JOIN qa.verifications v
+              ON v.task_id = t.task_id AND v.plan_version = t.plan_version AND v.file_sha256 = t.file_sha256
+            WHERE t.id = %s
+        """, (task.test_id,))
+        if not plan or not test or test["task_id"] != task.id or test["plan_version"] != task.plan_version \
+                or test["status"] != "verified" or not (test["structure_ok"] and test["review_ok"]) \
+                or not (test["checked_structure"] and test["checked_review"]) or not test["content"] \
+                or files.digest(test["content"]) != test["file_sha256"]:
+            await model_calls.fail(conn, task, "test_invalid")
+            return False
+        author = SimpleNamespace(actor=task.author, suspension_seq=(await one(conn, """
+            SELECT suspension_seq FROM qa.tasks WHERE id = %s
+        """, (task.id,)))["suspension_seq"])
+        run_id = "run_" + uuid4().hex
+        try:
+            async with conn.transaction():
+                await actions.enqueue(conn, author, run_id, test["id"], Jsonb(plan["target"]), test["scenario_id"])
+                if not await one(conn, """
+                    SELECT 1 FROM qa.tasks WHERE id = %s AND lease_no = %s AND lease_until > clock_timestamp()
+                """, (task.id, lease_no)):
+                    raise LeaseLost
+                if not await author_current(conn, task.id):
+                    raise AccessLost
+        except AccessLost:
+            await model_calls.check_access(conn, task)
+            return False
+        except Error as exc:
+            if exc.code not in START_ERRORS:
+                raise
+            await model_calls.fail(conn, task, exc.code)
+            return False
+        await conn.execute("""
+            UPDATE qa.tasks SET status = 'ready', step = NULL, first_run_id = %s, version = version + 1,
+                   updated_at = clock_timestamp(), lease_until = NULL WHERE id = %s
+        """, (run_id, task.id))
+        await actions.event(conn, None, task.id, "run_created", run_id, "queued", "Первый запуск от имени автора.")
+        await actions.event(conn, None, task.id, "task_changed", task.id, "ready", "Тест сохранён, создан первый запуск.")
+        return True
+
+
+async def flow(conn, context, task_id, lease_no):
+    for _ in FLOW:
+        task = await queries.task(conn, task_id)
+        if task.status != "generating" or task.step not in FLOW:
+            return
+        step = {"research": lambda: research_step(conn, context, task_id, lease_no),
+                "generate": lambda: generate(conn, task_id, lease_no),
+                "verify": lambda: verify(conn, context, task_id, lease_no),
+                "start": lambda: start(conn, task_id, lease_no)}[task.step]
+        if not await step():
+            return
 
 
 async def process(context, task_id):

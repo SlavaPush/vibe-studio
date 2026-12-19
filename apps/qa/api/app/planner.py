@@ -34,6 +34,7 @@ ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 SOURCES = ("text", "answer", "catalog")
+PURPOSES = ("plan", "research", "verify")
 SUPPORTED = (
     "Выбранная текстовая модель сохраняется после обновления вкладки.",
     "Неотправленный текст в поле «Сообщение» сохраняется после обновления вкладки.",
@@ -326,17 +327,26 @@ async def plan_task(conn, context, task_id, lease_no):
             await fail(conn, task_id, lease_no, exc.code, task.version)
 
 
-async def job(context, task_id, lease_no):
+async def job(context, task_id, lease_no, status="planning"):
+    from app import generator
     async with await connect(context.dsn) as conn:
         backoff = False
         try:
-            await plan_task(conn, context, task_id, lease_no)
+            if status == "planning":
+                await plan_task(conn, context, task_id, lease_no)
+            else:
+                await generator.flow(conn, context, task_id, lease_no)
         except (Error, psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable):
             backoff = True
-            print(f"Планирование {task_id} отложено: реестр или база недоступны.", file=sys.stderr)
+            print(f"Шаг задачи {task_id} отложен: реестр или база недоступны.", file=sys.stderr)
         except Exception as error:
-            print(f"Ошибка планирования {task_id}: {type(error).__name__}", file=sys.stderr)
-            await fail(conn, task_id, lease_no, "internal_error")
+            print(f"Ошибка шага задачи {task_id}: {type(error).__name__}", file=sys.stderr)
+            if status == "planning":
+                await fail(conn, task_id, lease_no, "internal_error")
+            else:
+                task = await queries.task(conn, task_id)
+                if task.step:
+                    await generator.fail(conn, task_id, lease_no, task.step, "internal_error")
         finally:
             if not conn.closed:
                 await conn.execute("""
@@ -345,16 +355,42 @@ async def job(context, task_id, lease_no):
                 """, (backoff, BACKOFF, task_id, lease_no))
 
 
+WAITING_BROWSER = """
+    EXISTS (
+        SELECT FROM qa.proposals p WHERE p.task_id = t.id AND p.plan_version = t.plan_version
+          AND p.id = (SELECT max(q.id) FROM qa.proposals q WHERE q.task_id = t.id AND q.plan_version = t.plan_version)
+          AND NOT EXISTS (SELECT FROM qa.researches r WHERE r.proposal_id = p.id
+                          AND (r.status <> 'finished' OR r.outcome <> 'interrupted'))
+          AND (SELECT count(*) FROM qa.researches r WHERE r.proposal_id = p.id) < 3
+    ) AND NOT EXISTS (
+        SELECT FROM qa.researches r WHERE r.task_id = t.id AND r.plan_version = t.plan_version
+          AND r.status = 'finished' AND r.handled_at IS NULL
+          AND NOT EXISTS (SELECT FROM qa.tests x WHERE x.research_id = r.id)
+    )
+"""
+CLAIMABLE = f"""
+    kind = 'text' AND (
+        (status = 'planning' AND step = 'plan')
+        OR (status = 'generating' AND step IN ('generate', 'verify', 'start'))
+        OR (status = 'generating' AND step = 'research' AND CASE
+            WHEN EXISTS (SELECT FROM qa.researches r WHERE r.task_id = t.id AND r.status IN ('waiting', 'running'))
+            THEN EXISTS (SELECT FROM qa.researches r JOIN qa.clarifications c ON c.research_id = r.id
+                         WHERE r.task_id = t.id AND r.status = 'running' AND c.status = 'pending')
+            ELSE NOT ({WAITING_BROWSER}) END)
+    )
+"""
+
+
 async def claim(conn, busy):
     return await one(conn, f"""
         UPDATE qa.tasks SET lease_no = nextval('qa.task_leases'), lease_until = clock_timestamp() + interval '{LEASE}'
         WHERE id = (
             SELECT id FROM qa.tasks t
-            WHERE kind = 'text' AND status = 'planning' AND step = 'plan' AND NOT id = ANY(%s)
+            WHERE {CLAIMABLE} AND NOT id = ANY(%s)
               AND (lease_until IS NULL OR lease_until < clock_timestamp())
               AND NOT EXISTS (SELECT FROM qa.cancellations c WHERE c.task_id = t.id)
             ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
-        ) RETURNING id, lease_no
+        ) RETURNING id, lease_no, status
     """, (list(busy),))
 
 
@@ -363,7 +399,7 @@ async def renew(conn, jobs):
         return
     await conn.execute(f"""
         UPDATE qa.tasks SET lease_until = clock_timestamp() + interval '{LEASE}'
-        WHERE lease_no = ANY(%s) AND lease_until > clock_timestamp() AND status = 'planning'
+        WHERE lease_no = ANY(%s) AND lease_until > clock_timestamp() AND status IN ('planning', 'generating')
     """, ([lease for lease, _ in jobs.values()],))
 
 
@@ -382,6 +418,22 @@ async def check_waiting(conn):
                 await model_calls.check_access(conn, task)
 
 
+async def finish_cancellations(conn):
+    pending = await many(conn, """
+        SELECT t.id FROM qa.tasks t JOIN qa.cancellations c ON c.task_id = t.id
+        WHERE t.kind = 'text' AND t.status NOT IN ('ready', 'cancelled')
+          AND NOT EXISTS (SELECT FROM qa.researches r WHERE r.task_id = t.id AND r.status IN ('waiting', 'running'))
+        ORDER BY t.created_at, t.id
+    """)
+    for row in pending:
+        async with conn.transaction():
+            task = await queries.task(conn, row["id"], lock=True)
+            if task.cancel and task.status not in ("ready", "cancelled") and not await one(conn, """
+                SELECT 1 FROM qa.researches WHERE task_id = %s AND status IN ('waiting', 'running')
+            """, (task.id,)):
+                await actions.finish_cancel(conn, task, task.cancel.reason)
+
+
 async def serve(context, stop: asyncio.Event):
     async with await connect(context.dsn) as conn:
         if not (await one(conn, "SELECT pg_try_advisory_lock(hashtext('qa.planner')) AS free"))["free"]:
@@ -396,6 +448,7 @@ async def serve(context, stop: asyncio.Event):
                     if loop.time() >= next_check:
                         await model_calls.recover_calls(conn)
                         await check_waiting(conn)
+                        await finish_cancellations(conn)
                         next_check = loop.time() + CHECK_SECONDS
                     await renew(conn, jobs)
                     for task_id in [key for key, (_, running) in jobs.items() if running.done()]:
@@ -404,7 +457,8 @@ async def serve(context, stop: asyncio.Event):
                             error = running.exception()
                             print(f"Ошибка планирования {task_id}: {type(error).__name__}", file=sys.stderr)
                     while len(jobs) < JOBS and (row := await claim(conn, jobs)):
-                        jobs[row["id"]] = (row["lease_no"], asyncio.create_task(job(context, row["id"], row["lease_no"])))
+                        jobs[row["id"]] = (row["lease_no"], asyncio.create_task(
+                            job(context, row["id"], row["lease_no"], row["status"])))
                 except (Error, psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable):
                     print("Реестр или база недоступны. Повтор через секунду.", file=sys.stderr)
                     next_check = 0
@@ -430,7 +484,8 @@ def load_mock(path: Path):
         if not isinstance(rules, list) or not rules:
             raise ValueError
         for rule in rules:
-            if set(rule) != {"match", "answers"} or not isinstance(rule["match"], str) or not rule["match"].strip() \
+            if set(rule) - {"purpose"} != {"match", "answers"} or not isinstance(rule["match"], str) \
+                    or not rule["match"].strip() or rule.get("purpose", "plan") not in PURPOSES \
                     or not isinstance(rule["answers"], list) or not rule["answers"]:
                 raise ValueError
             for entry in rule["answers"]:
@@ -449,12 +504,20 @@ def mock_transport(rules):
         body = json.loads(request.content)
         anthropic = "messages" in body
         data = json.loads(body["messages"][0]["content"] if anthropic else body["input"])
-        latest = (data["history"][-1]["text"] if data["history"] else data["task"]).casefold()
-        index = next((i for i, rule in enumerate(rules) if rule["match"].casefold() in latest), None)
+        purpose = "plan" if "task" in data else "research" if "clarification" in data else "verify"
+        if purpose == "plan":
+            latest = (data["history"][-1]["text"] if data["history"] else data["task"]).casefold()
+        else:
+            latest = json.dumps(data["criteria"], ensure_ascii=False).casefold()
+        index = next((i for i, rule in enumerate(rules) if rule.get("purpose", "plan") == purpose
+                      and rule["match"].casefold() in latest), None)
         if index is None:
             return httpx.Response(404, json={"error": {"type": "not_found_error", "message": "mock"}})
         answers = rules[index]["answers"]
-        entry = answers[min(used[index], len(answers) - 1)]
+        position = used[index]
+        if purpose == "research":
+            position = data["clarification"]["number"] if data["clarification"] else 0
+        entry = answers[min(position, len(answers) - 1)]
         used[index] += 1
         await asyncio.sleep(entry.get("delay", 0))
         if "answer" not in entry:

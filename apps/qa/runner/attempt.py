@@ -4,14 +4,25 @@ import time
 from pathlib import Path
 
 from . import files, registry, results, sandbox
-from .catalog import SCENARIOS, SHA
+from .catalog import GENERATED_FILES, SCENARIOS, SHA, Scenario
+from .generate import FILE_LIMIT, SUFFIX, digest
 from .checks import Blocked, HERE, ReportError, judge, make_opener, now, read_report, read_version, version_reasons
 
 ATTEMPTS = HERE / "attempts"
 RECOVERY_LIMIT = 30
+GENERATED_ID = r"[A-Za-z0-9][A-Za-z0-9_-]{0,67}"
 
 
-def validate(target, scenario_id, user_count, test_sha):
+def generated_scenario(scenario_id: str, generated: dict) -> Scenario:
+    if not isinstance(generated, dict) or set(generated) != {"path", "content"} \
+            or not isinstance(scenario_id, str) or not re.fullmatch(GENERATED_ID, scenario_id) \
+            or generated["path"] != f"tests/{scenario_id}{SUFFIX}" or not isinstance(generated["content"], bytes) \
+            or not 1 <= len(generated["content"]) <= FILE_LIMIT:
+        raise Blocked("неверный созданный тест")
+    return Scenario(generated["path"], (1,), "Созданный тест задачи", "", "")
+
+
+def validate(target, scenario_id, user_count, test_sha, generated=None):
     if not isinstance(target, dict) or set(target) != {"environment", "version_no", "commit_sha", "base_sha", "release_ref"}:
         raise Blocked("неверные поля записи среды")
     if not (
@@ -26,13 +37,36 @@ def validate(target, scenario_id, user_count, test_sha):
             raise Blocked("неверная запись среды")
     if not isinstance(test_sha, str) or not re.fullmatch(SHA, test_sha):
         raise Blocked("нужен полный SHA тестов")
-    if not isinstance(scenario_id, str) or scenario_id not in SCENARIOS:
+    if generated is not None:
+        scenario = generated_scenario(scenario_id, generated)
+    elif not isinstance(scenario_id, str) or scenario_id not in SCENARIOS:
         raise Blocked("неизвестный сценарий")
-    if type(user_count) is not int or user_count not in SCENARIOS[scenario_id].users:
+    else:
+        scenario = SCENARIOS[scenario_id]
+    if type(user_count) is not int or user_count not in scenario.users:
         raise Blocked("неверное число тестовых пользователей для сценария")
 
 
-def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, users: list[dict]) -> None:
+def prepare_generated(directory: Path, generated: dict, hashes: dict, lease) -> tuple[Scenario, Path, str]:
+    if not GENERATED_FILES <= set(hashes):
+        raise Blocked("в образе тестов нет фикстуры созданных тестов")
+    scenario = generated_scenario(Path(generated["path"]).name.removesuffix(SUFFIX), generated)
+    sha256 = digest(generated["content"])
+    if not lease or lease.file_sha256 != sha256:
+        raise Blocked("хеш созданного файла не совпадает с проверенным")
+    folder = directory / "generated"
+    folder.mkdir(mode=0o755)
+    path = folder / Path(scenario.path).name
+    with path.open("xb") as file:
+        file.write(generated["content"])
+    path.chmod(0o444)
+    if digest(path.read_bytes()) != sha256:
+        raise Blocked("записанный файл теста не совпадает с проверенным")
+    return scenario, path, sha256
+
+
+def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, users: list[dict],
+            generated: dict | None = None) -> None:
     environment = sandbox.ENVIRONMENTS[attempt["environment"]]
     target = attempt["target"]
     attempt_id, versions = attempt["id"], attempt["versions"]
@@ -61,10 +95,14 @@ def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, 
         if version_reasons(attempt["chat_sha"], versions):
             return
         attempt["image"], hashes = sandbox.find_image(attempt["test_sha"])
-        scenario = SCENARIOS[attempt["scenario_id"]]
-        if scenario.path not in hashes:
-            raise Blocked("в образе тестов нет файла выбранного сценария")
-        attempt["file_sha256"] = hashes[scenario.path]
+        mount = None
+        if generated is not None:
+            scenario, mount, attempt["file_sha256"] = prepare_generated(directory, generated, hashes, lease)
+        else:
+            scenario = SCENARIOS[attempt["scenario_id"]]
+            if scenario.path not in hashes:
+                raise Blocked("в образе тестов нет файла выбранного сценария")
+            attempt["file_sha256"] = hashes[scenario.path]
         output = directory / "results"
         output.mkdir()
         name = f"qa-{attempt_id}-test"
@@ -78,13 +116,15 @@ def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, 
         sandbox.check_stop()
         sandbox.start_proxy(attempt_id, image_id, environment)
         sandbox.check_stop()
-        sandbox.docker(*sandbox.test_args(attempt_id, image_id, environment, scenario))
+        sandbox.docker(*sandbox.test_args(attempt_id, image_id, environment, scenario, mount))
         sandbox.check_stop()
         users.extend(registry.create_users(conn, directory, attempt["environment"], attempt["user_count"], lease))
         if lease:
             lease.check(conn)
         sandbox.check_stop()
         attempt["exit_code"] = sandbox.run_test(name, directory / "output.log", watch, users)
+        if mount and digest(mount.read_bytes()) != attempt["file_sha256"]:
+            raise Blocked("файл теста изменился во время попытки")
         sandbox.collect_results(attempt_id, output, users)
         if not users:
             (directory / "proxy.log").write_text(sandbox.docker("logs", f"qa-{attempt_id}-proxy"))
@@ -97,8 +137,8 @@ def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, 
 
 
 def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_count: int,
-                lease: registry.Lease | None = None) -> tuple[dict, Path]:
-    validate(target, scenario_id, user_count, test_sha)
+                lease: registry.Lease | None = None, generated: dict | None = None) -> tuple[dict, Path]:
+    validate(target, scenario_id, user_count, test_sha, generated)
     if not conn.autocommit or conn.info.user != "qa_runner":
         raise Blocked("нужно подключение qa_runner с autocommit")
     attempt_id = lease.attempt_id if lease else "att_" + secrets.token_hex(12)
@@ -127,7 +167,7 @@ def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_cou
     users = []
     try:
         sandbox.check_stop()
-        perform(conn, attempt, directory, lease, users)
+        perform(conn, attempt, directory, lease, users, generated)
     except Blocked as error:
         problems.append(str(error))
         if isinstance(error, ReportError):

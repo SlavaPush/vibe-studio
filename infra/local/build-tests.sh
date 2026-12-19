@@ -33,6 +33,9 @@ docker build --iidfile "$source_dir/image.id" --pull=false --build-arg "TEST_SHA
   if [[ -e research ]]; then
     shasum -a 256 research/protocol.mjs research/explore.mjs
   fi
+  if [[ -e tests/qa.ts ]]; then
+    shasum -a 256 tests/qa.ts tests/fixtures.ts
+  fi
 ) > "$source_dir/manifest"
 set -C
 cat "$source_dir/manifest" > "images/$test_sha"
