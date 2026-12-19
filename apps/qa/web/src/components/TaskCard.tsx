@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { cancelRun, decideTask, getOverview, getTask, listPlans, listRuns, repeatRun } from '@/api/client'
+import { cancelRun, decideTask, getOverview, getTask, listPlans, listRuns, listTests, repeatRun } from '@/api/client'
 import type {
   Actor,
   CancelRun,
@@ -14,9 +14,11 @@ import type {
   Run,
   Task,
   TaskDecision,
+  TestRecord,
 } from '@/api/types'
 import { EnvironmentSelect, LoadProblem, StreamStatus } from '@/components/common'
 import { RunReport } from '@/components/RunReport'
+import { TestSection } from '@/components/TestView'
 import { reasonText, readyTarget, waitingReason } from '@/lib/describe'
 import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui'
 import {
@@ -41,6 +43,7 @@ interface CardData {
   runs: Run[]
   overview: Overview
   plans: Plan[]
+  tests: TestRecord[]
 }
 
 const REPORT_EVENTS = new Set<QaEvent['type']>(['run_created', 'run_changed', 'attempt_changed', 'file_changed', 'report_updated'])
@@ -596,8 +599,8 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
   const live = useLive(
     async (): Promise<CardData> => {
       const [task, runs, overview] = await Promise.all([getTask(taskId), listRuns(taskId), getOverview()])
-      const plans = task.kind === 'text' ? await listPlans(taskId) : []
-      return { task, runs, overview, plans }
+      const [plans, tests] = task.kind === 'text' ? await Promise.all([listPlans(taskId), listTests(taskId)]) : [[], []]
+      return { task, runs, overview, plans, tests }
     },
     {
       path: `/api/tasks/${encodeURIComponent(taskId)}/events`,
@@ -630,7 +633,7 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
     )
   }
 
-  const { task, runs, overview, plans } = data
+  const { task, runs, overview, plans, tests } = data
   const cancelling = task.cancel !== null && task.status !== 'cancelled'
   const decisions = { task, me, onDone: changed, onRefresh: () => changed('') }
 
@@ -710,6 +713,7 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
         </div>
       </Section>
       {task.kind === 'text' && <PlanSection {...decisions} plans={plans} />}
+      {task.kind === 'text' && <TestSection tests={tests} plans={plans} currentId={task.test_id} />}
       <Section id="task-runs-title" title="Запуски">
         {runs.length === 0 ? (
           <Muted>Запусков пока нет.</Muted>

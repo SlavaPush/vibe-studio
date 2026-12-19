@@ -173,12 +173,12 @@ async def create_task(conn, user: Session, object_id, body):
         Jsonb(saved["checks"]),
     ))
     Plan.model_validate(plan)
-    test = await one(conn, """
+    test = await one(conn, f"""
         INSERT INTO qa.tests (
             id, task_id, plan_version, scenario_id, status, path, file_sha256,
             assertions, structure_ok, review_reason, checked_at
         ) VALUES (%s, %s, 1, %s, 'verified', %s, %s, %s, true, 'Проверенный тест из каталога.', statement_timestamp())
-        RETURNING *
+        RETURNING {queries.TEST_COLUMNS}
     """, (test_id, task_id, body.scenario_id, saved["path"], saved["file_sha256"], Jsonb(saved["assertions"])))
     Test.model_validate(test)
     await enqueue(conn, user, run_id, test_id, target, body.scenario_id)
@@ -263,11 +263,17 @@ async def retry(conn, user, task):
         SELECT status FROM qa.plans WHERE task_id = %s AND version = %s
     """, (task.id, task.plan_version))
     if plan and plan["status"] == "approved" and task.step not in (None, "plan"):
+        rejected = task.test_id and await one(conn, """
+            SELECT 1 FROM qa.tests WHERE id = %s AND status = 'rejected'
+        """, (task.test_id,))
         await conn.execute("""
             UPDATE qa.tasks SET status = 'generating', reason = NULL, version = version + 1,
+                   step = CASE WHEN %s THEN 'research' ELSE step END,
+                   test_id = CASE WHEN %s THEN NULL ELSE test_id END,
                    updated_at = clock_timestamp() WHERE id = %s
-        """, (task.id,))
-        await event(conn, user, task.id, "task_changed", task.id, "generating", "Повтор шага с подтверждённым планом.")
+        """, (bool(rejected), bool(rejected), task.id))
+        detail = "Тест отклонён, повтор начинается с исследования." if rejected else "Повтор шага с подтверждённым планом."
+        await event(conn, user, task.id, "task_changed", task.id, "generating", detail)
         return
     await supersede(conn, user, task, "Повтор составления плана.")
     await conn.execute("""

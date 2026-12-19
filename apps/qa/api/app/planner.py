@@ -386,7 +386,7 @@ async def serve(context, stop: asyncio.Event):
     async with await connect(context.dsn) as conn:
         if not (await one(conn, "SELECT pg_try_advisory_lock(hashtext('qa.planner')) AS free"))["free"]:
             raise SystemExit("Обработчик планирования уже работает.")
-        await conn.execute("UPDATE qa.tasks SET lease_until = NULL WHERE lease_until IS NOT NULL")
+        await conn.execute("UPDATE qa.tasks SET lease_until = NULL WHERE lease_until IS NOT NULL AND status = 'planning'")
         jobs = {}
         next_check = 0
         loop = asyncio.get_running_loop()
