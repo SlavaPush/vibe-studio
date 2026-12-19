@@ -1,5 +1,5 @@
 import { asApiError, me, request } from '@/api/client'
-import type { QaEvent } from '@/api/types'
+import type { Participant, QaEvent } from '@/api/types'
 
 export type StreamState = 'connecting' | 'open' | 'lost' | 'unavailable'
 
@@ -13,12 +13,16 @@ export interface StreamMemory {
 
 export const newMemory = (): StreamMemory => ({ lastId: 0, seqs: new Map(), events: [] })
 
-interface StreamOptions {
-  path: string
+export interface StreamSession {
   memory: StreamMemory
+  onState: (state: StreamState) => void
+  checkSession: (current: Participant) => boolean
+}
+
+interface StreamOptions extends StreamSession {
+  path: string
   keep?: boolean
   onEvent: (event: QaEvent) => void
-  onState: (state: StreamState) => void
   onReset?: () => void
   resync: () => Promise<unknown>
   start?: () => Promise<number>
@@ -80,7 +84,7 @@ async function consume(body: ReadableStream<Uint8Array>, handle: (event: QaEvent
   }
 }
 
-export function openStream({ path, memory, keep, onEvent, onState, onReset, resync, start }: StreamOptions): () => void {
+export function openStream({ path, memory, keep, onEvent, onState, checkSession, onReset, resync, start }: StreamOptions): () => void {
   let closed = false
   let controller: AbortController | null = null
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -97,10 +101,12 @@ export function openStream({ path, memory, keep, onEvent, onState, onReset, resy
     for (;;) {
       if (closed) return false
       try {
-        await me()
-        await resync()
+        const current = await me()
+        if (closed || !checkSession(current)) return false
+        if (!start) await resync()
         return !closed
       } catch (error) {
+        if (closed) return false
         const failure = asApiError(error)
         if (failure.status === 401) return false
         onState(failure.code === 'access_unavailable' ? 'unavailable' : 'lost')
@@ -117,15 +123,19 @@ export function openStream({ path, memory, keep, onEvent, onState, onReset, resy
       if (broken) {
         onState(unavailable ? 'unavailable' : 'lost')
         await pause()
-        if (!(await recover())) return
+        if (!(await recover()) || closed) return
       }
       broken = true
       controller = new AbortController()
       const headers: Record<string, string> = { Accept: 'text/event-stream' }
       try {
-        if (start && memory.lastId === 0) memory.lastId = await start()
-        if (closed) return
-        if (memory.lastId > 0) headers['Last-Event-ID'] = String(memory.lastId)
+        if (start && memory.lastId === 0) {
+          const cursor = await start()
+          if (closed) return
+          memory.lastId = cursor
+        }
+        if (memory.lastId > 0 || start) headers['Last-Event-ID'] = String(memory.lastId)
+        start = undefined
         const response = await request(path, { headers, signal: controller.signal })
         if (closed) return
         if (!response.body) continue
@@ -133,7 +143,7 @@ export function openStream({ path, memory, keep, onEvent, onState, onReset, resy
         failures = 0
         unavailable = false
         await consume(response.body, (event) => {
-          if (accept(memory, event, keep)) onEvent(event)
+          if (!closed && accept(memory, event, keep)) onEvent(event)
         })
       } catch (error) {
         if (closed) return

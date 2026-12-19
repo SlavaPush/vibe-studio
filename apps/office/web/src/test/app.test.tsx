@@ -5,7 +5,7 @@ import type { Participant, Task } from '@/api/types'
 import App from '@/App'
 import { CHECK_AGAIN, COOKIE_MISSING } from '@/components/office/AccessGate'
 import { qaUrl, taskUrl } from '@/lib/office-state'
-import { participants, releaseQueue, releases, tasks } from '@/mocks/data'
+import { blockedRelease, participants, releaseQueue, releases, tasks } from '@/mocks/data'
 import {
   FakeEventSource,
   apiError,
@@ -69,6 +69,12 @@ const codesUnavailable = () => json(503, {
 function openStream() {
   const source = FakeEventSource.last(STREAM)
   act(() => source.open())
+  return source
+}
+
+async function connect() {
+  const source = openStream()
+  await screen.findByText('На связи')
   return source
 }
 
@@ -361,7 +367,7 @@ describe('поток задачи', () => {
     const api = backend()
     render(<App />)
     await ready()
-    openStream()
+    await connect()
     api.on('GET /api/me', unauthorized)
     fireEvent.click(within(stack()).getByRole('link', { name: new RegExp(developing.title) }))
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Ход работы' }), { button: 0 })
@@ -372,12 +378,150 @@ describe('поток задачи', () => {
   })
 })
 
+describe('проверка сеанса при восстановлении SSE', () => {
+  const waiting: Task = { ...developing, status: 'awaiting_spec_approval' }
+  const other: Participant = { ...maria, id: 'prt_other', display_name: 'Другой участник' }
+
+  it('смена участника очищает черновик, прежние задачи, журнал и действия заказчика', async () => {
+    const api = backend()
+    const previous = { ...developing, id: 'previous', title: 'Задача прежнего сеанса' }
+    api.on('GET /api/tasks', [waiting, previous])
+    render(<App />)
+    await ready()
+    const source = await connect()
+    fireEvent.click(screen.getByRole('button', { name: 'Новая задача' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Текст задачи' }), { target: { value: 'Черновик Марии' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }))
+    fireEvent.click(await screen.findByRole('link', { name: 'К требованиям' }))
+    expect(await screen.findByRole('button', { name: 'Утвердить требования' })).toBeEnabled()
+    const journal = FakeEventSource.last('/api/tasks/' + waiting.id + '/events')
+    api.on('GET /api/me', other)
+    api.on('GET /api/tasks', [waiting])
+    act(() => source.fail())
+    await screen.findByRole('button', { name: 'Профиль, Другой участник' }, SLOW)
+    await ready()
+    await connect()
+    expect(journal.closed).toBe(true)
+    expect(window.location.hash).toBe('#/')
+    expect(screen.queryByText(previous.title)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Вы можете утвердить/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Новая задача' }))
+    expect(screen.getByRole('textbox', { name: 'Текст задачи' })).toHaveValue('')
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }))
+    fireEvent.click(await screen.findByRole('link', { name: 'К требованиям' }))
+    await screen.findByRole('heading', { level: 1, name: waiting.title })
+    expect(screen.queryByRole('button', { name: 'Утвердить требования' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Отменить задачу' })).not.toBeInTheDocument()
+    expect(FakeEventSource.last('/api/tasks/' + waiting.id + '/events')).not.toBe(journal)
+    expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
+  })
+
+  it('при переподключении журнала проверяет роль до разрешения действий', async () => {
+    const api = backend({ ...maria, role: 'admin' })
+    render(<App />)
+    await ready()
+    const source = await connect()
+    expect(screen.getByRole('button', { name: 'Откатить' })).toBeEnabled()
+    fireEvent.click(within(stack()).getByRole('link', { name: developing.title }))
+    expect(await screen.findByRole('button', { name: 'Отменить задачу' })).toBeEnabled()
+    const journal = FakeEventSource.last('/api/tasks/' + developing.id + '/events')
+    const delayed = deferred<Response>()
+    api.on('GET /api/me', () => delayed.promise)
+    act(() => journal.fail('reconnecting'))
+    expect(screen.queryByRole('button', { name: 'Отменить задачу' })).not.toBeInTheDocument()
+    api.on('GET /api/me', maria)
+    delayed.resolve(json(200, maria))
+    await ready()
+    expect(source.closed).toBe(true)
+    expect(journal.closed).toBe(true)
+    await connect()
+    expect(screen.queryByRole('button', { name: 'Откатить' })).not.toBeInTheDocument()
+    openProfile()
+    expect(screen.getByText('Мария (участник)')).toBeInTheDocument()
+    expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
+  })
+
+  it('поздний ответ на откат из прежнего сеанса не снимает блокировку решения нового администратора', async () => {
+    const api = backend({ ...maria, role: 'admin' })
+    const published = releases.find((release) => release.is_published)!
+    const route = 'POST /api/releases/' + published.id + '/decisions'
+    api.on('GET /api/tasks/' + published.task_id, { ...developing, id: published.task_id, status: 'released' })
+    const first = deferred<Response>()
+    const second = deferred<Response>()
+    const rollback = () => screen.getByRole('button', { name: 'Откатить' })
+    const confirm = async () => {
+      fireEvent.click(rollback())
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Откатить' }))
+      expect(rollback()).toBeDisabled()
+    }
+    api.on(route, () => first.promise)
+    render(<App />)
+    await ready()
+    const source = await connect()
+    await confirm()
+    api.on('GET /api/me', { ...other, role: 'admin' })
+    act(() => source.fail())
+    await screen.findByRole('button', { name: 'Профиль, Другой участник' }, SLOW)
+    await ready()
+    await connect()
+    expect(api.count(route)).toBe(1)
+    api.on(route, () => second.promise)
+    await confirm()
+    await act(async () => {
+      first.resolve(json(200, { decision_id: 'old' }))
+      await first.promise
+    })
+    expect(rollback()).toBeDisabled()
+    second.resolve(apiError(409, 'version_mismatch', 'Версия выпуска изменилась.'))
+    await screen.findByText('Версия выпуска изменилась.')
+    expect(rollback()).toBeEnabled()
+    expect(api.count(route)).toBe(2)
+  })
+
+  it('401 при восстановлении общего потока закрывает сеанс до чтения данных', async () => {
+    const api = backend()
+    render(<App />)
+    await ready()
+    const source = await connect()
+    const before = api.count('GET /api/tasks')
+    api.on('GET /api/me', unauthorized)
+    act(() => source.fail())
+    await screen.findByRole('heading', { name: 'Вход в панель офиса' }, SLOW)
+    expect(screen.getByRole('alert')).toHaveTextContent('Сеанс истёк')
+    expect(api.count('GET /api/tasks')).toBe(before)
+    expect(FakeEventSource.instances.every((item) => item.closed)).toBe(true)
+    expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
+  })
+
+  it('503 при проверке сеанса оставляет только просмотр до следующей успешной проверки', async () => {
+    const api = backend()
+    render(<App />)
+    await ready()
+    const source = await connect()
+    const before = api.count('GET /api/me')
+    const reads = api.count('GET /api/tasks')
+    api.on('GET /api/me', codesUnavailable)
+    act(() => source.fail())
+    await waitFor(() => expect(api.count('GET /api/me')).toBe(before + 1), SLOW)
+    expect(api.count('GET /api/tasks')).toBe(reads)
+    expect(screen.getByText('Связь потеряна')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Новая задача' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Личный код участника')).not.toBeInTheDocument()
+    api.on('GET /api/me', maria)
+    await waitFor(() => expect(FakeEventSource.all(STREAM)).toHaveLength(2), SLOW)
+    await connect()
+    expect(api.count('GET /api/me')).toBe(before + 3)
+    expect(screen.getByRole('button', { name: 'Новая задача' })).toBeEnabled()
+    expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
+  })
+})
+
 describe('обновление через SSE', () => {
   it('status_changed перечитывает задачу и слоты, события объединяются', async () => {
     const api = backend()
     render(<App />)
     await ready()
-    const source = openStream()
+    const source = await connect()
     api.on('GET /api/tasks/tsk_101', { ...developing, status: 'reviewing', version: 6 })
     api.on('GET /api/slots', { used: 3, total: 3 })
     const before = api.count('GET /api/slots')
@@ -395,7 +539,7 @@ describe('обновление через SSE', () => {
     const api = backend()
     render(<App />)
     await ready()
-    const source = openStream()
+    const source = await connect()
     const before = api.count('GET /api/releases')
     api.on('GET /api/releases', [{ ...releases[0], id: 'rel_8', version: 1 }, ...releases])
     act(() => source.emit(taskEvent('tsk_102', 'release_candidate', { release_id: 'rel_8' })))
@@ -409,7 +553,7 @@ describe('обновление через SSE', () => {
       const api = backend()
       render(<App />)
       await ready()
-      const source = openStream()
+      const source = await connect()
       const before = api.count('GET /api/release-queue')
       api.on('GET /api/release-queue', releaseQueue)
       act(() => source.emit(taskEvent('tsk_102', type, { release_id: 'rel_5' })))
@@ -425,7 +569,7 @@ describe('обновление через SSE', () => {
     const api = backend()
     render(<App />)
     await ready()
-    const source = openStream()
+    const source = await connect()
     const before = api.count('GET /api/release-queue')
     const releasesBefore = api.count('GET /api/releases')
     api.on('GET /api/release-queue', releaseQueue)
@@ -439,7 +583,7 @@ describe('обновление через SSE', () => {
     const api = backend()
     render(<App />)
     await ready()
-    const source = openStream()
+    const source = await connect()
     const before = api.count('GET /api/releases')
     act(() => source.emit(taskEvent('tsk_101', 'role_finished', { step: 'qa', outcome: 'ok', summary: 'QA.' })))
     await new Promise((resolve) => setTimeout(resolve, 400))
@@ -477,11 +621,36 @@ describe('обновление через SSE', () => {
     expect(item()).toHaveTextContent('2 мин')
   })
 
+  it('при разрыве очищает роль из общего потока и отклоняет поздние сообщения закрытого источника', async () => {
+    const api = backend()
+    render(<App />)
+    await ready()
+    const first = await connect()
+    const row = () => within(stack()).getByRole('row', { name: new RegExp(developing.title) })
+    const started = { ...taskEvent(developing.id, 'role_started', { step: 'implement' }), role: 'developer' } as const
+    act(() => first.emit(started))
+    expect(row()).toHaveTextContent('Разработчик')
+    await waitFor(() => expect(api.count('GET /api/tasks/' + developing.id)).toBe(1))
+    act(() => first.fail())
+    expect(row()).not.toHaveTextContent('Разработчик')
+    const reviewing = { ...developing, status: 'reviewing', version: developing.version + 1 }
+    api.on('GET /api/tasks', [reviewing])
+    api.on('GET /api/tasks/' + developing.id, reviewing)
+    await waitFor(() => expect(FakeEventSource.all(STREAM)).toHaveLength(2), SLOW)
+    const second = await connect()
+    expect(row()).toHaveTextContent('Проверка')
+    expect(row()).not.toHaveTextContent('Разработчик')
+    act(() => first.emit(started))
+    expect(row()).not.toHaveTextContent('Разработчик')
+    act(() => second.emit({ ...taskEvent(developing.id, 'role_started', { step: 'review' }), role: 'critic' }))
+    expect(row()).toHaveTextContent('Критик')
+  })
+
   it('после разрыва перечитывает списки до подключения и повторно после open', async () => {
     const api = backend()
     render(<App />)
     await ready()
-    const source = openStream()
+    const source = await connect()
     expect(api.count('GET /api/tasks')).toBe(2)
     act(() => source.fail())
     expect(source.closed).toBe(true)
@@ -615,7 +784,7 @@ describe('обновление через SSE', () => {
     const api = backend()
     render(<App />)
     await ready()
-    const source = openStream()
+    const source = await connect()
     const first = deferred<Response>()
     let calls = 0
     api.on('GET /api/release-queue', () => ++calls === 1 ? first.promise : json(200, releaseQueue))
@@ -634,7 +803,7 @@ describe('обновление через SSE', () => {
     const api = backend()
     render(<App />)
     await ready()
-    const source = openStream()
+    const source = await connect()
     expect(team()).toHaveTextContent('Занято мест 2 из 3')
     const first = deferred<Response>()
     let calls = 0
@@ -669,6 +838,7 @@ describe('постановка и решения в панели', () => {
     api.on('POST /api/tasks', () => json(201, created))
     render(<App />)
     await ready()
+    await connect()
     fireEvent.click(screen.getByRole('button', { name: 'Новая задача' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Текст задачи' }), {
       target: { value: 'Новая задача из формы для vibe-chat.' },
@@ -691,6 +861,7 @@ describe('постановка и решения в панели', () => {
     )
     render(<App />)
     await ready()
+    await connect()
     fireEvent.click(within(stack()).getByRole('link', { name: new RegExp(developing.title) }))
     const before = api.count('GET /api/tasks/tsk_101')
     fireEvent.click(await screen.findByRole('button', { name: 'Отменить задачу' }))
@@ -732,6 +903,7 @@ describe('постановка и решения в панели', () => {
     backend()
     render(<App />)
     await ready()
+    await connect()
     fireEvent.click(within(stack()).getByRole('link', { name: /Переключатель тёмной темы/ }))
     expect(await screen.findByRole('heading', { name: 'Переключатель тёмной темы в настройках' }))
       .toBeInTheDocument()
@@ -766,6 +938,8 @@ describe('обзор Office', () => {
     api.on('GET /api/release-queue', () => queue.promise)
     render(<App />)
     expect(await screen.findByText('Загружаем задачи и выпуски…')).toHaveAttribute('role', 'status')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText('Связь потеряна')).not.toBeInTheDocument()
     expect(screen.queryByText('Задач пока нет.')).not.toBeInTheDocument()
     queue.resolve(json(200, releaseQueue))
     expect(await screen.findByText('Задач пока нет.')).toHaveAttribute('role', 'status')
@@ -781,6 +955,50 @@ describe('обзор Office', () => {
     expect(screen.queryByRole('button', { name: 'Новая задача' })).not.toBeInTheDocument()
   })
 
+  it('до открытия SSE и во время второго чтения задач оставляет заказчику только просмотр', async () => {
+    const api = backend()
+    api.on('GET /api/tasks', [waiting])
+    window.history.replaceState(null, '', taskUrl(waiting.id))
+    render(<App />)
+    await screen.findByRole('heading', { level: 1, name: waiting.title })
+    const duringSync = () => {
+      expect(screen.getByText('Подключение')).toHaveAttribute('role', 'status')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.queryByText('Связь потеряна')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Утвердить требования' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Отменить задачу' })).not.toBeInTheDocument()
+      expect(screen.getByText('Вам доступен только просмотр.')).toBeInTheDocument()
+    }
+    expect(api.count('GET /api/tasks')).toBe(1)
+    duringSync()
+    const second = deferred<Response>()
+    api.on('GET /api/tasks', () => second.promise)
+    openStream()
+    await waitFor(() => expect(api.count('GET /api/tasks')).toBe(2))
+    duringSync()
+    second.resolve(json(200, [{ ...developing, version: waiting.version + 1 }]))
+    await screen.findByText('На связи')
+    expect(screen.queryByRole('button', { name: 'Утвердить требования' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Отменить задачу' })).toBeEnabled()
+    expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
+  })
+
+  it('до синхронизации скрывает создание задачи и управление выпуском у администратора', async () => {
+    const api = backend(participants.find((item) => item.id === 'prt_admin'))
+    api.on('GET /api/releases', [...releases, blockedRelease])
+    api.on('GET /api/release-queue', releaseQueue)
+    render(<App />)
+    await ready()
+    expect(screen.queryByRole('button', { name: 'Новая задача' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Откатить' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Возобновить выпуск' })).not.toBeInTheDocument()
+    await connect()
+    expect(screen.getByRole('button', { name: 'Новая задача' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Откатить' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Возобновить выпуск' })).toBeDisabled()
+    expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
+  })
+
   it('показывает ответственного и место решения только для текущих требований и редакции PR', async () => {
     const api = backend()
     api.on('GET /api/tasks', [
@@ -793,6 +1011,9 @@ describe('обзор Office', () => {
     ])
     render(<App />)
     const area = await screen.findByRole('region', { name: 'Ждут решения 2' })
+    expect(area).not.toHaveTextContent('Вы можете')
+    expect(screen.queryByRole('button', { name: 'Новая задача' })).not.toBeInTheDocument()
+    await connect()
     expect(area).toHaveTextContent('PR №7 ждёт одобрения владельца на GitHub')
     expect(area).toHaveTextContent('Заказчик в Office — Мария')
     expect(area).toHaveTextContent('Вы можете утвердить требования или отменить задачу')
@@ -813,6 +1034,7 @@ describe('обзор Office', () => {
     window.history.replaceState(null, '', taskUrl(waiting.id))
     render(<App />)
     expect(await screen.findByRole('heading', { level: 1, name: waiting.title })).toHaveFocus()
+    await connect()
     expect(screen.getByText('Вам доступен только просмотр.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Утвердить требования' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Отменить задачу' })).not.toBeInTheDocument()

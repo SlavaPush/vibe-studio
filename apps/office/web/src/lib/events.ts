@@ -83,7 +83,9 @@ export function connectOfficeEvents({ resync, onEvent, onState }: OfficeEventsOp
       if (closed || source !== current) return
       sync(current)
     })
-    listen(current, onEvent)
+    listen(current, (event) => {
+      if (!closed && source === current) onEvent(event)
+    })
     current.addEventListener('error', () => {
       if (source === current) retry()
     })

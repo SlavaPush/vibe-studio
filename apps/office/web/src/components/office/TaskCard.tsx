@@ -52,6 +52,7 @@ interface TaskCardProps {
   participant: Participant
   run: Run
   onRefresh: () => void
+  verifySession?: () => Promise<unknown>
   lastEventId?: number
   releases?: ReleaseCandidate[]
   queue?: ReleaseQueueState | null
@@ -97,6 +98,7 @@ export function TaskCard({
   participant,
   run,
   onRefresh,
+  verifySession,
   lastEventId = 0,
   releases = NO_RELEASES,
   queue,
@@ -117,6 +119,7 @@ export function TaskCard({
 
   useEffect(() => {
     if (!streaming) return
+    let check: Promise<unknown> | undefined
     return openTaskEvents(task.id, {
       onEvent: (event) =>
         setEvents((current) =>
@@ -124,10 +127,13 @@ export function TaskCard({
             ? current
             : [...current, event].sort((a, b) => a.seq - b.seq),
         ),
-      onState: setJournal,
-      onBroken: () => run(me),
+      onState: (state) => {
+        setJournal(state)
+        if (state === 'reconnecting') check = verifySession?.()
+      },
+      onBroken: () => check ?? run(me),
     })
-  }, [streaming, task.id, run])
+  }, [streaming, task.id, run, verifySession])
 
   const owner = needsOwner(task)
   const spec = needsSpec(task)

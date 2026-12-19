@@ -10,12 +10,13 @@ import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui
 import { readyTarget } from '@/lib/describe'
 import { defaultFilters, taskTitle, updatedAt } from '@/lib/history'
 import { formatTime, shortSha } from '@/lib/labels'
-import type { StreamMemory, StreamState } from '@/lib/stream'
+import type { StreamSession, StreamState } from '@/lib/stream'
 import { useAction } from '@/lib/use-action'
 import { useLive } from '@/lib/use-live'
 
 async function loadDashboard(): Promise<HistoryData> {
-  const [overview, tasks, response] = await Promise.all([getOverview(), listTasks(), listRuns()])
+  const overview = await getOverview()
+  const [tasks, response] = await Promise.all([listTasks(), listRuns()])
   const runs = [...new Map(response.map((run) => [run.id, run])).values()]
   runs.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
   return { overview, tasks, runs, now: Date.now() }
@@ -230,17 +231,15 @@ function SavedForm({ overview, onCreated, onRefresh }: { overview: Overview; onC
   )
 }
 
-const lastEventId = async () => (await getOverview()).last_event_id
+const lastEventId = (data: HistoryData) => data.overview.last_event_id
 
-interface DashboardProps extends FilterProps {
-  memory: StreamMemory
+interface DashboardProps extends FilterProps, StreamSession {
   stream: StreamState
-  onState: (state: StreamState) => void
   onOpenTask: (task: Task) => void
 }
 
-export function Dashboard({ memory, stream, onState, onOpenTask, filters, setFilters }: DashboardProps) {
-  const live = useLive(loadDashboard, { path: '/api/events', memory, start: lastEventId, onState })
+export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, filters, setFilters }: DashboardProps) {
+  const live = useLive(loadDashboard, { path: '/api/events', memory, cursor: lastEventId, onState, checkSession })
   const [creating, setCreating] = useState(false)
   const { data } = live
   const names = new Map(data?.tasks.map((task) => [task.id, taskTitle(task, data.overview)]))

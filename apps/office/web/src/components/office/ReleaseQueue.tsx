@@ -274,6 +274,7 @@ function ResumeForm({ release, run, onRefresh, readOnly }: Pick<BlockedProps, 'r
   const retry = revert?.status === 'needs_attention' && !(revert.source === 'auto' && revert.fix_sha)
   return (
     <form
+      hidden={readOnly}
       className="grid gap-2"
       onSubmit={(event) => {
         event.preventDefault()
@@ -461,7 +462,7 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt }: Pick<Relea
           Очередь заблокирована. {queue.blocked_reason}{' '}
           {blocked && revertNeedsOwner(blocked.revert)
             ? 'Исправление ждёт одобрения владельца на GitHub. '
-            : queue.configured && blocked?.revert?.status === 'needs_attention' && 'Возобновление выпуска доступно администратору в Office. '}
+            : queue.configured && blocked?.revert?.status === 'needs_attention' && 'Выпуск возобновляет администратор в Office. '}
           <a className="underline" href="#releases">Подробнее об исправлении</a>
         </p>
       )}
@@ -498,7 +499,7 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt }: Pick<Relea
                   <p className="text-destructive">
                     {release.blocked_reason}
                     {queue?.configured && (release.status === 'pending' || release === active) &&
-                      ' Возобновление выпуска доступно администратору в Office.'}
+                      ' Выпуск возобновляет администратор в Office.'}
                   </p>
                 )}
               </div>

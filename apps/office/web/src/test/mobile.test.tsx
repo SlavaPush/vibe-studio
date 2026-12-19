@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Participant, Task } from '@/api/types'
 import App from '@/App'
 import { participants, releaseQueue, releases, tasks } from '@/mocks/data'
-import { fakeApi, installEventSource, json } from '@/test/fake-api'
+import { FakeEventSource, fakeApi, installEventSource, json } from '@/test/fake-api'
 
 const maria = participants.find((participant) => participant.id === 'prt_maria') as Participant
 const [first, second] = tasks
@@ -147,6 +147,8 @@ describe('выбор задачи на узкой ширине', () => {
     const created: Task = { ...first, id: 'tsk_300', title: 'Задача из формы на телефоне', status: 'queued', version: 1 }
     api.on('POST /api/tasks', () => json(201, created))
     await ready()
+    act(() => FakeEventSource.last('/api/events').open())
+    await screen.findByText('На связи')
     fireEvent.click(screen.getByRole('button', { name: 'Новая задача' }))
     const text = screen.getByRole('textbox', { name: 'Текст задачи' })
     fireEvent.change(text, { target: { value: 'Задача из формы на телефоне для vibe-chat.' } })

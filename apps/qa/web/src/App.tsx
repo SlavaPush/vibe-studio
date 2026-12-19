@@ -18,7 +18,15 @@ function subscribeHash(listener: () => void) {
   return () => window.removeEventListener('hashchange', listener)
 }
 
-function Workspace({ participant, onLogout, theme }: { participant: Participant; onLogout: () => void; theme: ReactNode }) {
+const sessionKey = (user: Participant) => `${user.id}:${user.expires_at}`
+
+interface WorkspaceProps {
+  participant: Participant
+  changeSession: (current: Participant | null) => void
+  theme: ReactNode
+}
+
+function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
   const hash = useSyncExternalStore(subscribeHash, () => window.location.hash)
   const route = /^#\/tasks\/(tsk_[A-Za-z0-9_-]{1,64})(?:\/runs\/(run_[A-Za-z0-9_-]{1,64}))?$/.exec(hash)
   const [memories] = useState(() => new Map<string, StreamMemory>())
@@ -26,6 +34,12 @@ function Workspace({ participant, onLogout, theme }: { participant: Participant;
   const [logoutError, setLogoutError] = useState<string | null>(null)
   const [stream, setStream] = useState<StreamState>('connecting')
   const [filters, setFilters] = useState(defaultFilters)
+
+  const checkSession = useCallback((current: Participant) => {
+    if (sessionKey(current) === sessionKey(participant)) return true
+    changeSession(current)
+    return false
+  }, [participant, changeSession])
 
   const memory = (key: string) => {
     let value = memories.get(key)
@@ -41,7 +55,7 @@ function Workspace({ participant, onLogout, theme }: { participant: Participant;
     setLogoutError(null)
     try {
       await logout()
-      onLogout()
+      changeSession(null)
     } catch (error) {
       setLogoutError(asApiError(error).message)
       setLeaving(false)
@@ -61,6 +75,7 @@ function Workspace({ participant, onLogout, theme }: { participant: Participant;
             memory={memory(`task:${route[1]}`)}
             stream={stream}
             onState={setStream}
+            checkSession={checkSession}
           />
         ) : (
           <Dashboard
@@ -68,6 +83,7 @@ function Workspace({ participant, onLogout, theme }: { participant: Participant;
             onOpenTask={(task) => { window.location.hash = taskPath(task.id) }}
             stream={stream}
             onState={setStream}
+            checkSession={checkSession}
             filters={filters}
             setFilters={setFilters}
           />
@@ -102,17 +118,17 @@ export default function App() {
     verify()
   }
 
-  const end = useCallback((message: string | null) => {
+  const changeSession = useCallback((current: Participant | null, message: string | null = null) => {
     clearPendingActions()
-    setParticipant(null)
+    setParticipant(current)
     setNotice(message)
   }, [])
 
   useEffect(() => {
     if (!participant) return
-    onUnauthorized(() => end(SESSION_EXPIRED))
+    onUnauthorized(() => changeSession(null, SESSION_EXPIRED))
     return () => onUnauthorized(null)
-  }, [participant, end])
+  }, [participant, changeSession])
 
   if (checking) {
     return (
@@ -132,18 +148,7 @@ export default function App() {
     )
   }
 
-  if (!participant) {
-    return (
-      <Login
-        notice={notice}
-        onLogin={(current) => {
-          clearPendingActions()
-          setNotice(null)
-          setParticipant(current)
-        }}
-      />
-    )
-  }
+  if (!participant) return <Login notice={notice} onLogin={changeSession} />
 
-  return <Workspace key={participant.id} theme={theme} participant={participant} onLogout={() => end(null)} />
+  return <Workspace key={sessionKey(participant)} theme={theme} participant={participant} changeSession={changeSession} />
 }

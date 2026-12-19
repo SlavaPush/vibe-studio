@@ -146,6 +146,81 @@ describe('обзор проверок', () => {
     expect(screen.getByText('Совпадений нет')).toBeVisible()
   })
 
+  it.each([
+    ['GET /api/me', 503],
+    ['GET /api/me', 200],
+    ['GET /api/runs', 503],
+  ] as const)('после перехода в карточку игнорирует поздний ответ %s со статусом %i при восстановлении обзора', async (route, status) => {
+    const api = setup([base])
+    const user = userEvent.setup()
+    render(<App />)
+    await screen.findByRole('button', { name: 'Новая проверка' })
+    let release!: () => void
+    const pending = new Promise<void>((done) => { release = done })
+    api.on(route, async () => {
+      await pending
+      return status === 200 ? json(200, example('Participant')) : apiError(503, 'access_unavailable', 'Нет доступа.')
+    })
+    api.stream('/api/events').end()
+    await waitFor(() => expect(api.count(route)).toBe(2))
+    await user.click(screen.getByRole('link', { name: 'Разобрать расхождение' }))
+    expect(await screen.findByRole('button', { name: 'Новый запуск' })).toBeEnabled()
+    expect(screen.getByText('На связи')).toBeVisible()
+    const reads = api.count('GET /api/runs')
+    await act(async () => { release() })
+    expect(api.count('GET /api/runs')).toBe(reads)
+    expect(api.streams('/api/events')).toHaveLength(1)
+    expect(screen.getByText('На связи')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Новый запуск' })).toBeEnabled()
+  })
+
+  it.each([49, 0])('читает курсор %i до списков и обрабатывает следующее событие до опроса', async (cursor) => {
+    const api = setup([example<Run>('Run', 2)])
+    let release!: () => void
+    const pending = new Promise<void>((done) => { release = done })
+    const overview = example<Overview>('Overview')
+    api.on('GET /api/overview', async () => {
+      const last_event_id = api.count('GET /api/overview') === 1 ? cursor : cursor + 1
+      await pending
+      return json(200, { ...overview, last_event_id })
+    })
+    render(<App />)
+    await waitFor(() => expect(api.count('GET /api/overview')).toBeGreaterThan(0))
+    expect(api.count('GET /api/tasks')).toBe(0)
+    expect(api.count('GET /api/runs')).toBe(0)
+    release()
+    const runs = within(await screen.findByRole('region', { name: 'Последние запуски' }))
+    expect(runs.getByText('В очереди', { selector: 'span' })).toBeVisible()
+    await screen.findByText('На связи')
+    expect(api.count('GET /api/overview')).toBe(1)
+    expect(api.requests('GET /api/events')[0].headers['Last-Event-ID']).toBe(String(cursor))
+    const running = example<Run>('Run', 4)
+    api.on('GET /api/runs', [running])
+    api.stream('/api/events').send({
+      event_id: cursor + 1, seq: 1, type: 'run_changed', task_id: running.task_id,
+      object_id: running.id, status: running.status, at: running.started_at!, actor: null, detail: 'Запуск начат.',
+    })
+    expect(await runs.findByText('Выполняется', { selector: 'span' })).toBeVisible()
+    expect(api.count('GET /api/runs')).toBe(2)
+    api.on('GET /api/overview', { ...overview, last_event_id: cursor + 2 })
+    api.stream('/api/events').end()
+    await waitFor(() => expect(api.streams('/api/events')).toHaveLength(2))
+    expect(api.requests('GET /api/events')[1].headers['Last-Event-ID']).toBe(String(cursor + 1))
+  })
+
+  it.each([[409, 'cursor_invalid'], [422, 'validation_error']] as const)('при %i %s перечитывает обзор и журнал с начала', async (status, code) => {
+    const api = setup([base])
+    api.on('GET /api/events', () => {
+      api.off('GET /api/events')
+      return apiError(status, code, 'Номер события не принят.')
+    })
+    render(<App />)
+    await screen.findByText('На связи')
+    expect(api.count('GET /api/overview')).toBe(2)
+    expect(api.count('GET /api/runs')).toBe(2)
+    expect(api.requests('GET /api/events').map((call) => call.headers['Last-Event-ID'])).toEqual(['42', undefined])
+  })
+
   it('при разрыве SSE сохраняет данные и блокирует отправку открытой формы до восстановления', async () => {
     const api = setup([base])
     const user = userEvent.setup()

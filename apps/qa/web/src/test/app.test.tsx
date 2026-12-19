@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { Overview, Participant, QaEvent, Run, Task } from '@/api/types'
@@ -78,6 +78,85 @@ describe('вход', () => {
     render(<App />)
     expect(await screen.findByLabelText('Логин')).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent(SESSION_EXPIRED)
+  })
+})
+
+describe('смена сеанса при восстановлении событий', () => {
+  it('сбрасывает курсор карточки и проверяет право на отмену для нового участника', async () => {
+    const api = fakeApi()
+    signedIn(api, participant2)
+    card(api, [{ ...runExample('run_2', 'running'), cancel: null }])
+    window.location.hash = '#/tasks/tsk_1/runs/run_2'
+    render(<App />)
+    const cancel = { name: 'Отменить запуск' }
+    expect(await screen.findByRole('button', cancel)).toBeEnabled()
+    const stream = api.stream(TASK_EVENTS)
+    await act(async () => { stream.send(examples['Event[]'][0][0]) })
+    signedIn(api)
+    stream.end()
+    await waitFor(() => expect(api.streams(TASK_EVENTS)).toHaveLength(2))
+    expect(api.requests(`GET ${TASK_EVENTS}`)[1].headers['Last-Event-ID']).toBeUndefined()
+    expect(screen.getByRole('button', { name: /Участник 1. Профиль/ })).toBeVisible()
+    expect(await screen.findByRole('button', cancel)).toBeDisabled()
+    expect(screen.getByRole('button', cancel)).toHaveAccessibleDescription(/Участник 2/)
+    expect(api.calls.every((request) => request.method === 'GET')).toBe(true)
+  })
+
+  it.each([
+    participant2,
+    { ...example<Participant>('Participant'), expires_at: '2026-12-25T18:00:00Z' },
+  ])('при смене сеанса на $id до $expires_at очищает форму, фильтры и неподтверждённую отправку', async (current) => {
+    const api = fakeApi()
+    signedIn(api)
+    dashboard(api)
+    api.on('POST /api/tasks', () => { throw new TypeError('Failed to fetch') })
+    const user = userEvent.setup()
+    render(<App />)
+    await user.selectOptions(await screen.findByLabelText('Период'), 'week')
+    await user.click(screen.getByRole('button', { name: 'Новая проверка' }))
+    await user.selectOptions(screen.getByLabelText('Среда задачи'), 'stage')
+    await user.type(screen.getByLabelText('Текст задачи'), 'Задача прежнего участника')
+    await user.click(screen.getByRole('button', { name: 'Поставить задачу' }))
+    expect(await screen.findByText(LOST_MESSAGE)).toBeVisible()
+    signedIn(api, current)
+    dashboard(api, { overview: { ...example<Overview>('Overview'), last_event_id: 90 } })
+    api.stream('/api/events').end()
+    await waitFor(() => expect(api.streams('/api/events')).toHaveLength(2))
+    expect(api.requests('GET /api/events')[1].headers['Last-Event-ID']).toBe('90')
+    expect(screen.getByRole('button', { name: current.display_name + '. Профиль' })).toBeVisible()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByLabelText('Период')).toHaveValue('day')
+    await user.click(screen.getByRole('button', { name: 'Новая проверка' }))
+    expect(screen.getByLabelText('Текст задачи')).toHaveValue('')
+    expect(screen.getByLabelText('Среда задачи')).toHaveValue('')
+    expect(screen.queryByText(LOST_MESSAGE)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Повторить запрос' })).toBeNull()
+    expect(api.count('POST /api/tasks')).toBe(1)
+  })
+
+  it('игнорирует поздний ответ на создание задачи из прежнего сеанса', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    dashboard(api)
+    let release!: () => void
+    const pending = new Promise<void>((done) => { release = done })
+    api.on('POST /api/tasks', async () => {
+      await pending
+      return json(201, example<Task>('Task', 0))
+    })
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
+    await user.selectOptions(screen.getByLabelText('Среда сценария'), 'stage')
+    await user.selectOptions(screen.getByLabelText('Сценарий'), 'smoke')
+    await user.click(screen.getByRole('button', { name: 'Запустить проверку' }))
+    signedIn(api, participant2)
+    api.stream('/api/events').end()
+    await waitFor(() => expect(api.streams('/api/events')).toHaveLength(2))
+    await act(async () => { release() })
+    expect(window.location.hash).toBe('')
+    expect(api.count('POST /api/tasks')).toBe(1)
+    expect(screen.getByRole('button', { name: /Участник 2. Профиль/ })).toBeVisible()
   })
 })
 

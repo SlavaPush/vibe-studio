@@ -35,7 +35,7 @@ import {
 } from '@/lib/labels'
 import { canCancelTask, isAuthor, taskCancelPossible } from '@/lib/permissions'
 import { runPath, taskPath, taskTitle } from '@/lib/history'
-import type { StreamMemory, StreamState } from '@/lib/stream'
+import type { StreamSession, StreamState } from '@/lib/stream'
 import { useAction } from '@/lib/use-action'
 import { COALESCE_MS, useLive } from '@/lib/use-live'
 
@@ -514,16 +514,14 @@ function useReportTicks(taskId: string, runIds: () => string[]) {
   }
 }
 
-interface TaskCardProps {
+interface TaskCardProps extends StreamSession {
   taskId: string
   runId?: string
   me: Actor
-  memory: StreamMemory
   stream: StreamState
-  onState: (state: StreamState) => void
 }
 
-export function TaskCard({ taskId, runId, me, memory, stream, onState }: TaskCardProps) {
+export function TaskCard({ taskId, runId, me, memory, stream, onState, checkSession }: TaskCardProps) {
   const [announce, setAnnounce] = useState('')
   const known = useRef<Run[]>([])
   const reports = useReportTicks(taskId, () => known.current.map((run) => run.id))
@@ -538,6 +536,7 @@ export function TaskCard({ taskId, runId, me, memory, stream, onState }: TaskCar
       memory,
       keep: true,
       onState,
+      checkSession,
       onEvent: reports.onEvent,
       onResync: reports.onResync,
     },

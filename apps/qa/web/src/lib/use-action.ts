@@ -46,9 +46,11 @@ export function useAction<B extends object, R>(
     setNotice(null)
     try {
       const result = await send(body)
+      if (pendingActions.get(name) !== body) return
       keep(null)
       onDone(result)
     } catch (error) {
+      if (pendingActions.get(name) !== body) return
       const failure = asApiError(error)
       if (failure.status === 401) {
         keep(null)

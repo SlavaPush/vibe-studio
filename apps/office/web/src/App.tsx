@@ -87,6 +87,8 @@ const qa = qaUrl(import.meta.env.VITE_QA_URL)
 function App() {
   const [participant, setParticipant] = useState<Participant | null>(null)
   const [checking, setChecking] = useState(true)
+  const [verifying, setVerifying] = useState(false)
+  const verification = useRef<Promise<boolean> | null>(null)
   const [gateNotice, setGateNotice] = useState<string | null>(null)
   const [sessionError, setSessionError] = useState<string | null>(null)
   const [state, dispatch] = useReducer(officeReducer, initialOfficeState)
@@ -148,13 +150,19 @@ function App() {
 
   const endSession = useCallback((notice: string | null) => {
     generation.current += 1
+    stream.current?.stop()
+    verification.current = null
+    setVerifying(false)
     for (const timer of timers.current.values()) clearTimeout(timer)
     timers.current.clear()
     clearAwaitedDecisions()
     dispatch({ type: 'reset' })
     setPulses({})
     origin.current = null
-    if (window.location.hash) window.location.replace('#/')
+    if (window.location.hash) {
+      window.location.replace('#/')
+      setHash('#/')
+    }
     setParticipant(null)
     setGateNotice(notice)
     setLeaving(false)
@@ -178,6 +186,32 @@ function App() {
     },
     [expire],
   )
+
+  const verifySession = useCallback(() => {
+    if (verification.current) return verification.current
+    setVerifying(true)
+    const pending = run(me).then((current) => {
+      if (verification.current !== pending) return false
+      if (
+        current.id === participant?.id && current.role === participant.role &&
+        current.display_name === participant.display_name && current.expires_at === participant.expires_at
+      ) return true
+      endSession(null)
+      setChecking(true)
+      return false
+    }).finally(() => {
+      if (verification.current === pending) {
+        verification.current = null
+        setVerifying(false)
+      }
+    })
+    verification.current = pending
+    return pending
+  }, [endSession, participant, run])
+
+  const verifyJournal = useCallback(() => verifySession().catch((error: unknown) => {
+    if (!isStale(error) && !isUnauthorized(error)) stream.current?.recover()
+  }), [verifySession])
 
   const load = useCallback(
     <T,>(operation: () => Promise<T>, apply: (value: T) => void): Promise<void> => {
@@ -261,10 +295,18 @@ function App() {
 
   useEffect(() => {
     if (!participant) return
+    let first = true
     const events = connectOfficeEvents({
-      resync,
+      resync: async () => {
+        if (!first && !(await verifySession())) return
+        first = false
+        await resync()
+      },
       onEvent,
-      onState: (state) => dispatch({ type: 'stream', stream: state }),
+      onState: (state) => {
+        if (state === 'reconnecting') setPulses({})
+        dispatch({ type: 'stream', stream: state })
+      },
     })
     stream.current = events
     const pending = timers.current
@@ -274,7 +316,7 @@ function App() {
       for (const timer of pending.values()) clearTimeout(timer)
       pending.clear()
     }
-  }, [participant, resync, onEvent])
+  }, [participant, resync, onEvent, verifySession])
 
   if (checking) {
     return (
@@ -314,7 +356,8 @@ function App() {
     )
   }
 
-  const readOnly = state.stream === 'reconnecting'
+  const readOnly = state.stream !== 'open' || verifying
+  const reconnecting = state.stream === 'reconnecting'
   const openTask = (id: string) => {
     window.location.hash = taskUrl(id)
   }
@@ -400,13 +443,19 @@ function App() {
       </header>
       <main id="content" className="wrap" tabIndex={-1}>
         {!loaded && (
-          readOnly
+          reconnecting
             ? <p className="panel empty" role="alert">Не удалось загрузить данные. Повторяем подключение…</p>
             : <p className="panel empty" role="status">Загружаем задачи и выпуски…</p>
         )}
         {state.updatedAt && (
           <>
-            {readOnly && (
+            {state.stream === 'connecting' && (
+              <p role="status" className="note">Синхронизируем данные. Пока доступен только просмотр.</p>
+            )}
+            {state.stream === 'open' && verifying && (
+              <p role="status" className="note">Проверяем сеанс. Пока доступен только просмотр.</p>
+            )}
+            {reconnecting && (
               <p role="alert" className="note warn">
                 Данные могут устареть. Восстанавливаем соединение. Пока доступен только просмотр.
               </p>
@@ -461,6 +510,7 @@ function App() {
                     task={task}
                     participant={participant}
                     run={run}
+                    verifySession={verifyJournal}
                     onRefresh={() => refresh(() => loadTask(task.id))}
                     lastEventId={pulses[task.id]?.eventId ?? 0}
                     releases={state.releases.filter((release) => release.task_id === task.id)}
