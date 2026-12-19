@@ -4,7 +4,7 @@ import type { ActionNotice } from '@/lib/use-action'
 const VARIANTS = {
   primary: 'bg-primary text-primary-foreground hover:bg-primary/90',
   outline: 'border border-input bg-background hover:bg-accent',
-  destructive: 'bg-destructive text-white hover:bg-destructive/90',
+  destructive: 'bg-destructive text-background hover:bg-destructive/90',
 }
 
 export function Button({
@@ -24,7 +24,7 @@ export function Button({
 
 export function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} className="rounded-xl border bg-card p-4 shadow-sm">
+    <section aria-labelledby={id} className="panel pad">
       <h2 id={id} tabIndex={-1} className="mb-3 text-lg font-semibold">
         {title}
       </h2>
@@ -34,7 +34,7 @@ export function Section({ id, title, children }: { id: string; title: string; ch
 }
 
 export const fieldClass =
-  'min-h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm aria-invalid:border-destructive'
+  'min-h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-base md:text-sm aria-invalid:border-destructive'
 
 interface NoticeProps {
   notice: ActionNotice | null

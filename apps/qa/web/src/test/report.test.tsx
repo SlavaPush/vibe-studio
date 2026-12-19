@@ -139,7 +139,7 @@ describe('отчёт запуска', () => {
     const api = fakeApi()
     signedIn(api, { id: 'prt_2', display_name: 'Участник 2', expires_at: '2026-12-25T09:59:00Z' } as never)
     const [, , , running, cancelled] = examples['Attempt[]'][1] as Attempt[]
-    const interrupted: Attempt = { ...structuredClone(running), id: 'att_21', status: 'finished', result: 'blocked', finished_at: '2026-12-18T10:01:20Z', duration_ms: null, category: null, reasons: ['interrupted'] }
+    const interrupted: Attempt = { ...structuredClone(running), id: 'att_21', run_id: 'run_1', status: 'finished', result: 'blocked', finished_at: '2026-12-18T10:01:20Z', duration_ms: null, category: null, reasons: ['interrupted'] }
     const finished: Report = {
       ...empty('run_1'),
       attempts: [interrupted],

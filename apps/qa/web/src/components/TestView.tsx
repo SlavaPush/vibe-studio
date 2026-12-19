@@ -84,7 +84,7 @@ function Code({ test }: { test: TestRecord }) {
         <pre className="max-h-[32rem] overflow-auto rounded-md border bg-muted p-3 text-xs" tabIndex={0}>
           <code>
             {lines.map((line, index) => (
-              <span key={index} className="block whitespace-pre">
+              <span key={index} className="block whitespace-pre-wrap">
                 <span aria-hidden="true" className="mr-3 inline-block w-6 select-none text-right text-muted-foreground">
                   {index + 1}
                 </span>
@@ -139,7 +139,7 @@ function Details({ test, plan }: { test: TestRecord; plan: Plan | undefined }) {
           <p className="whitespace-pre-wrap">{test.review_reason}</p>
         </div>
       )}
-      <table className="w-full text-left">
+      <table className="data-table w-full text-left">
         <caption className="text-left font-medium">Утверждения и критерии</caption>
         <thead>
           <tr>
@@ -151,11 +151,11 @@ function Details({ test, plan }: { test: TestRecord; plan: Plan | undefined }) {
         <tbody>
           {test.assertions.map((item) => (
             <tr key={item.assertion_id} className="border-t align-top">
-              <td>{item.step}</td>
-              <td>
+              <td data-label="Шаг">{item.step}</td>
+              <td data-label="Утверждение">
                 <span className="font-mono">{item.assertion_id}</span>: {item.condition}
               </td>
-              <td>
+              <td data-label="Критерий">
                 <span className="font-mono">{item.criterion_id}</span>
                 {criteria.get(item.criterion_id) ? `: ${criteria.get(item.criterion_id)!.requirement}` : ''}
               </td>

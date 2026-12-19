@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import {
   ApiRequestError,
   STALE_MESSAGE,
@@ -22,6 +22,7 @@ import {
   type TaskEvent,
 } from '@/api/types'
 import { AccessGate, CHECK_AGAIN } from '@/components/office/AccessGate'
+import { Brand, Icon } from '@/components/office/Icon'
 import { ReleaseQueue } from '@/components/office/ReleaseQueue'
 import { TaskCard } from '@/components/office/TaskCard'
 import { TaskForm } from '@/components/office/TaskForm'
@@ -38,10 +39,19 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { AboutDialog } from '@/components/office/AboutDialog'
 import { connectOfficeEvents, type OfficeEvents, type StreamState } from '@/lib/events'
-import { initialOfficeState, officeReducer } from '@/lib/office-state'
+import { formatDateTime } from '@/lib/labels'
+import { initialOfficeState, officeReducer, qaUrl, taskUrl } from '@/lib/office-state'
 import { nextPulse, type TaskPulse } from '@/lib/pipeline'
 import { clearAwaitedDecisions } from '@/lib/use-decision'
 
@@ -49,9 +59,9 @@ const COALESCE_MS = 300
 const SESSION_EXPIRED = 'Сеанс истёк или код отозван. Для нового входа нужен новый личный код.'
 
 const STREAM_LABELS: Record<StreamState, string> = {
-  connecting: 'Подключение к обновлениям…',
-  open: 'Обновления подключены',
-  reconnecting: 'Переподключение к обновлениям…',
+  connecting: 'Подключение',
+  open: 'На связи',
+  reconnecting: 'Связь потеряна',
 }
 
 const RELEASE_EVENTS = new Set<TaskEvent['type']>([
@@ -72,9 +82,7 @@ function touchesReleases(event: TaskEvent): boolean {
   )
 }
 
-function narrow(): boolean {
-  return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1023.98px)').matches
-}
+const qa = qaUrl(import.meta.env.VITE_QA_URL)
 
 function App() {
   const [participant, setParticipant] = useState<Participant | null>(null)
@@ -84,16 +92,39 @@ function App() {
   const [state, dispatch] = useReducer(officeReducer, initialOfficeState)
   const [leaving, setLeaving] = useState(false)
   const [logoutError, setLogoutError] = useState<string | null>(null)
-  const [headingFocus, setHeadingFocus] = useState(0)
+  const [hash, setHash] = useState(window.location.hash)
+  const origin = useRef<HTMLElement | null>(null)
   const [pulses, setPulses] = useState<Record<string, TaskPulse>>({})
   const generation = useRef(0)
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const queueSeq = useRef(0)
   const slotsSeq = useRef(0)
   const stream = useRef<OfficeEvents | null>(null)
 
+  const detail = hash.startsWith('#/tasks/')
+  const task = detail ? state.tasks.find((item) => taskUrl(item.id) === hash) : undefined
+  const loaded = state.updatedAt !== null
+
   useEffect(() => {
-    if (headingFocus > 0) document.getElementById('task-heading')?.focus()
-  }, [headingFocus])
+    const navigate = () => setHash(window.location.hash)
+    window.addEventListener('hashchange', navigate)
+    return () => window.removeEventListener('hashchange', navigate)
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!loaded) return
+    if (detail) {
+      origin.current ??= document.getElementById('overview-heading')
+      document.getElementById('task-heading')?.focus({ preventScroll: true })
+      document.getElementById('root')?.scrollIntoView?.()
+    } else if (hash === '#releases') {
+      document.getElementById('releases')?.focus()
+    } else if (origin.current) {
+      if (origin.current.isConnected) origin.current.focus()
+      else document.getElementById('overview-heading')?.focus({ preventScroll: true })
+      origin.current = null
+    }
+  }, [detail, hash, loaded, task?.id])
 
   useEffect(() => {
     if (!checking) return
@@ -122,6 +153,8 @@ function App() {
     clearAwaitedDecisions()
     dispatch({ type: 'reset' })
     setPulses({})
+    origin.current = null
+    if (window.location.hash) window.location.replace('#/')
     setParticipant(null)
     setGateNotice(notice)
     setLeaving(false)
@@ -157,7 +190,10 @@ function App() {
   )
 
   const refresh = useCallback((job: () => Promise<unknown>) => {
-    job().catch((error: unknown) => {
+    const started = generation.current
+    job().then(() => {
+      if (started === generation.current) dispatch({ type: 'updated', at: new Date().toISOString() })
+    }).catch((error: unknown) => {
       if (!isStale(error) && !isUnauthorized(error)) stream.current?.recover()
     })
   }, [])
@@ -167,14 +203,14 @@ function App() {
     [load],
   )
 
-  const loadReleases = useCallback(
-    () =>
-      Promise.all([
-        load(listReleases, (releases) => dispatch({ type: 'releases', releases })),
-        load(getReleaseQueue, (queue) => dispatch({ type: 'queue', queue })),
-      ]),
-    [load],
-  )
+  const loadReleases = useCallback(() => {
+    queueSeq.current += 1
+    const seq = queueSeq.current
+    return Promise.all([
+      load(listReleases, (releases) => dispatch({ type: 'releases', releases })),
+      load(getReleaseQueue, (queue) => dispatch({ type: 'queue', queue, seq })),
+    ])
+  }, [load])
 
   const loadSlots = useCallback(() => {
     slotsSeq.current += 1
@@ -183,12 +219,15 @@ function App() {
   }, [load])
 
   const resync = useCallback(
-    () =>
-      Promise.all([
+    async () => {
+      const started = generation.current
+      await Promise.all([
         load(listTasks, (tasks) => dispatch({ type: 'tasks', tasks })),
         loadReleases(),
         loadSlots(),
-      ]),
+      ])
+      if (started === generation.current) dispatch({ type: 'updated', at: new Date().toISOString() })
+    },
     [load, loadReleases, loadSlots],
   )
 
@@ -275,14 +314,13 @@ function App() {
     )
   }
 
-  const task = state.tasks.find((item) => item.id === state.selectedId)
+  const readOnly = state.stream === 'reconnecting'
+  const openTask = (id: string) => {
+    window.location.hash = taskUrl(id)
+  }
   const created = (item: Task) => {
     dispatch({ type: 'tasks', tasks: [item] })
-    if (item.status !== 'rejected') dispatch({ type: 'select', id: item.id })
-  }
-  const select = (id: string, focus: boolean) => {
-    dispatch({ type: 'select', id })
-    if (focus) setHeadingFocus((count) => count + 1)
+    if (item.status !== 'rejected' && !detail) openTask(item.id)
   }
   const releaseChanged = (release: ReleaseCandidate) => {
     refresh(loadReleases)
@@ -306,77 +344,136 @@ function App() {
 
   return (
     <div className="min-h-svh">
-      <header className="border-b">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 px-4 py-3">
-          <h1 className="text-xl font-semibold">Панель офиса</h1>
-          <p role="status" className="text-sm text-muted-foreground">
-            {STREAM_LABELS[state.stream]}
-          </p>
-          <div className="ml-auto flex flex-wrap items-center gap-3">
-            <p className="text-sm">
-              {participant.display_name} ({participant.role === 'admin' ? 'администратор' : 'участник'})
-            </p>
-            <AboutDialog />
+      <a className="skip" href="#content" onClick={(event) => {
+        event.preventDefault()
+        document.getElementById('content')?.focus()
+      }}>К содержанию</a>
+      <header className="masthead">
+        <div className="wrap" id="header">
+          <Brand />
+          <nav aria-label="Приложения">
+            {qa && <a href={qa} referrerPolicy="no-referrer"><Icon name="qa" />QA Studio</a>}
+            <a href="#/" aria-current="page"><Icon name="office" />Office</a>
+          </nav>
+          <div className="tools">
+            <span role="status" className={`connection ${state.stream}`}>{STREAM_LABELS[state.stream]}</span>
             <ThemeToggle />
-            <AlertDialog>
-              <AlertDialogTrigger asChild>
-                <Button type="button" variant="outline" disabled={leaving}>
-                  {leaving ? 'Выходим…' : 'Выйти'}
-                </Button>
-              </AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>Выйти из панели?</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    Вход в офис по личному коду одноразовый. После выхода войти снова по этому коду невозможно, для
-                    нового входа нужен новый код.
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>Остаться</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => void leave()}>Выйти</AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
+            <Dialog>
+              <DialogTrigger className="profile" aria-label={`Профиль, ${participant.display_name}`}>
+                <span className="avatar">{Array.from(participant.display_name)[0]}</span>
+                <span>{participant.display_name}</span>
+                <Icon name="down" />
+              </DialogTrigger>
+              <DialogContent>
+                <DialogTitle>Профиль</DialogTitle>
+                <DialogDescription>
+                  {participant.display_name} ({participant.role === 'admin' ? 'администратор' : 'участник'})
+                </DialogDescription>
+                <p>Сеанс действует до {formatDateTime(participant.expires_at)}</p>
+                <AboutDialog />
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button type="button" variant="outline" disabled={leaving}>
+                      {leaving ? 'Выходим…' : 'Выйти'}
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Выйти из панели?</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        Вход в офис по личному коду одноразовый. После выхода войти снова по этому коду невозможно, для
+                        нового входа нужен новый код.
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>Остаться</AlertDialogCancel>
+                      <AlertDialogAction onClick={() => void leave()}>Выйти</AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+                {logoutError && <p role="alert" className="text-sm text-destructive">{logoutError}</p>}
+                <DialogClose asChild><Button type="button">Закрыть</Button></DialogClose>
+              </DialogContent>
+            </Dialog>
           </div>
-          {logoutError && (
-            <p role="alert" className="w-full text-sm text-destructive">
-              {logoutError}
-            </p>
-          )}
         </div>
       </header>
-      <main className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-4 py-6">
-        <TaskForm run={run} onCreated={created} />
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
-          <TaskStack
-            tasks={state.tasks}
-            slots={state.slots}
-            selectedId={state.selectedId}
-            pulses={pulses}
-            onSelect={(id) => select(id, narrow())}
-          />
-          {task && (
-            <TaskCard
-              key={task.id}
-              task={task}
-              participant={participant}
-              run={run}
-              onRefresh={() => refresh(() => loadTask(task.id))}
-              lastEventId={pulses[task.id]?.eventId ?? 0}
-              releases={state.releases.filter((release) => release.task_id === task.id)}
-            />
-          )}
-        </div>
-        <ReleaseQueue
-          releases={state.releases}
-          tasks={state.tasks}
-          queue={state.queue}
-          participant={participant}
-          run={run}
-          onRefresh={releaseChanged}
-          onOpenTask={(id) => select(id, true)}
-        />
+      <main id="content" className="wrap" tabIndex={-1}>
+        {!loaded && (
+          readOnly
+            ? <p className="panel empty" role="alert">Не удалось загрузить данные. Повторяем подключение…</p>
+            : <p className="panel empty" role="status">Загружаем задачи и выпуски…</p>
+        )}
+        {state.updatedAt && (
+          <>
+            {readOnly && (
+              <p role="alert" className="note warn">
+                Данные могут устареть. Восстанавливаем соединение. Пока доступен только просмотр.
+              </p>
+            )}
+            <div
+              hidden={detail}
+              onClickCapture={(event) => {
+                if (event.target instanceof Element && event.currentTarget.contains(event.target)) {
+                  origin.current = event.target.closest('a,button')
+                }
+              }}
+            >
+              <div className="topline">
+                <div>
+                  <h1 id="overview-heading" tabIndex={-1}>Задачи и выпуски</h1>
+                  <div className="stamp">
+                    Обновлено <span aria-hidden="true">·</span>
+                    <time dateTime={state.updatedAt}>{formatDateTime(state.updatedAt)}</time>
+                  </div>
+                </div>
+                <TaskForm run={run} onCreated={created} readOnly={readOnly} />
+              </div>
+              <TaskStack
+                tasks={state.tasks}
+                slots={state.slots}
+                pulses={pulses}
+                participant={participant}
+                releases={state.releases}
+                queue={state.queue}
+                updatedAt={state.updatedAt}
+                readOnly={readOnly}
+              />
+              <div id="releases" tabIndex={-1}>
+                <ReleaseQueue
+                  releases={state.releases}
+                  tasks={state.tasks}
+                  queue={state.queue}
+                  participant={participant}
+                  run={run}
+                  onRefresh={releaseChanged}
+                  onOpenTask={openTask}
+                  readOnly={readOnly}
+                />
+              </div>
+            </div>
+            {detail && (
+              <>
+                <div className="breadcrumb"><a href="#/"><Icon name="back" />Все задачи</a></div>
+                {task ? (
+                  <TaskCard
+                    key={task.id}
+                    task={task}
+                    participant={participant}
+                    run={run}
+                    onRefresh={() => refresh(() => loadTask(task.id))}
+                    lastEventId={pulses[task.id]?.eventId ?? 0}
+                    releases={state.releases.filter((release) => release.task_id === task.id)}
+                    readOnly={readOnly}
+                    queue={state.queue}
+                  />
+                ) : (
+                  <h1 id="task-heading" tabIndex={-1}>Задача не найдена</h1>
+                )}
+              </>
+            )}
+          </>
+        )}
       </main>
     </div>
   )

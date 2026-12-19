@@ -189,13 +189,75 @@ describe('TaskCard: PR задачи', () => {
   it('показывает контур, сводку для владельца и ожидание одобрения владельца', () => {
     fakeApi()
     renderCard(maria, server)
-    expect(screen.getByText('Контур: Сервер')).toBeInTheDocument()
+    expect(screen.getByText('Контур').parentElement).toHaveTextContent('КонтурСервер')
     const review = screen.getByRole('region', { name: /Решение агента ревью PR/ })
     expect(within(review).getByText('Сводка для владельца')).toBeInTheDocument()
     expect(within(review).getByText('Добавлено поле message_count. Рекомендация: одобрить.')).toBeInTheDocument()
     const owner = screen.getByRole('region', { name: 'Одобрение владельца' })
     expect(within(owner).getByRole('status')).toHaveTextContent('Ждёт одобрения владельца на GitHub')
     expect(within(owner).getByRole('link', { name: 'PR #7' })).toHaveAttribute('href', server.pr_url)
+  })
+
+  it('разделяет решения агента и владельца, не переносит результаты старой редакции на новую', () => {
+    fakeApi()
+    const { rerender } = renderCard(maria, server)
+    expect(screen.getByText('Агент одобрил изменения')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Нужно решение владельца' })).toBeInTheDocument()
+    expect(screen.getByText('Нет данных о проверке этой сборки.')).toBeInTheDocument()
+    rerender({ ...server, head_sha: 'c'.repeat(40), version: server.version + 1 })
+    expect(screen.queryByText('Агент одобрил изменения')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Нужно решение владельца' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Ждёт одобрения владельца на GitHub/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Проверки относятся к другой редакции/)).toBeInTheDocument()
+    expect(screen.getByText(/Отзыв владельца относится к другой редакции/)).toBeInTheDocument()
+    expect(screen.getByText('Решение агента для другой редакции')).toBeInTheDocument()
+  })
+
+  it('при смене редакции скрывает старый отчёт до получения нового, различает commit и требования', async () => {
+    const api = fakeApi()
+    const endpoint = 'GET /api/tasks/' + server.id + '/checks'
+    const report: CheckReport = {
+      task_id: server.id,
+      commit_sha: server.head_sha,
+      spec_hash: server.spec?.spec_hash ?? null,
+      suite_hash: 'suite',
+      checks: [{ command: 'npm test', exit_code: 0, duration_ms: 300, artifact_urls: [] }],
+    }
+    api.on(endpoint, report)
+    const { rerender } = renderCard(maria, server)
+    fireEvent.click(screen.getByRole('button', { name: 'Локальные проверки и артефакты' }))
+    expect(await screen.findByText('npm test')).toBeInTheDocument()
+    expect(screen.queryByText(/Отчёт относится к другой/)).not.toBeInTheDocument()
+    const answer = deferred<Response>()
+    api.on(endpoint, () => answer.promise)
+    rerender({ ...server, merge_sha: 'e'.repeat(40), version: server.version + 1 })
+    expect(screen.queryByText('npm test')).not.toBeInTheDocument()
+    expect(screen.getByText('Загрузка…')).toBeInTheDocument()
+    expect(screen.getByText(/Проверки относятся к другой редакции/)).toBeInTheDocument()
+    answer.resolve(json(200, { ...report, spec_hash: 'older' }))
+    expect(await screen.findByText(/Отчёт относится к другой редакции/)).toBeInTheDocument()
+    expect(screen.getByText(/Отчёт относится к другой версии требований/)).toBeInTheDocument()
+    expect(screen.getByText('npm test')).toBeInTheDocument()
+    expect(api.count(endpoint)).toBe(2)
+  })
+
+  it('не предлагает повтор интеграции после создания кандидата выпуска', () => {
+    const api = fakeApi()
+    const task: Task = {
+      ...integrating, status: 'needs_attention', integration_started: true, merge_sha: pending.commit_sha,
+      halt_reason: 'Выпуск остановлен.',
+    }
+    render(<TaskCard
+      participant={admin}
+      task={task}
+      run={direct}
+      onRefresh={vi.fn()}
+      releases={[{ ...pending, task_id: task.id }]}
+    />)
+    expect(screen.getByText('Выпуск возобновляет администратор в Office.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Повторить' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Очередь и история выпусков' })).toHaveAttribute('href', '#releases')
+    expect(api.calls).toHaveLength(0)
   })
 
   it('показывает отказ владельца с его комментарием', () => {
@@ -221,7 +283,7 @@ describe('TaskCard: PR задачи', () => {
   it('задача интерфейса показывает контур интерфейса без блока владельца', () => {
     fakeApi()
     renderCard(maria, { ...integrating, contour: 'ui' })
-    expect(screen.getByText('Контур: Интерфейс')).toBeInTheDocument()
+    expect(screen.getByText('Контур').parentElement).toHaveTextContent('КонтурИнтерфейс')
     expect(screen.queryByRole('region', { name: 'Одобрение владельца' })).not.toBeInTheDocument()
   })
 
@@ -343,18 +405,18 @@ describe('TaskCard: действия', () => {
     expect(api.calls).toHaveLength(0)
   })
 
-  it('другой участник видит заблокированное действие с пояснением', () => {
+  it('другой участник видит пояснение без кнопки отмены', () => {
     fakeApi()
     renderCard(ivan)
-    const button = screen.getByRole('button', { name: 'Отменить задачу' })
-    expect(button).toBeDisabled()
-    expect(button).toHaveAccessibleDescription('Решения по задаче принимает только её заказчик.')
+    expect(screen.queryByRole('button', { name: 'Отменить задачу' })).not.toBeInTheDocument()
+    expect(screen.getByText('Решения по задаче принимает только её заказчик.')).toBeInTheDocument()
   })
 
   it('администратор не принимает решения по чужой задаче', () => {
     fakeApi()
     renderCard(admin)
-    expect(screen.getByRole('button', { name: 'Отменить задачу' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Отменить задачу' })).not.toBeInTheDocument()
+    expect(screen.getByText('Решения по задаче принимает только её заказчик.')).toBeInTheDocument()
   })
 
   it('повтор после сетевой ошибки отправляет то же тело, новое нажатие — новый ключ', async () => {
@@ -541,8 +603,8 @@ describe('TaskCard: название и описание', () => {
   it('показывает название в заголовке, заказчика и полный текст в блоке «Описание»', () => {
     fakeApi()
     renderCard(maria, long)
-    expect(screen.getByRole('heading', { level: 2, name: long.title })).toBeInTheDocument()
-    expect(screen.getByText(`Заказчик: ${long.owner_name}`)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: long.title })).toBeInTheDocument()
+    expect(screen.getByText('Заказчик').parentElement).toHaveTextContent(`Заказчик${long.owner_name}`)
     expect(screen.queryByText(/Владелец:/)).not.toBeInTheDocument()
     const description = screen.getByRole('region', { name: 'Описание' })
     const text = within(description).getByText((_, element) => element?.tagName === 'P' && element.textContent === long.text)
@@ -605,14 +667,14 @@ describe('TaskCard: вкладки', () => {
     expect(await screen.findByLabelText('Unified diff')).toHaveTextContent('diff --git a/x b/x')
   })
 
-  it('404 diff — рабочая копия ещё не создана', async () => {
+  it('404 diff — рабочая копия недоступна', async () => {
     const api = fakeApi()
     api.on('GET /api/tasks/tsk_101/diff', () =>
       apiError(404, 'not_found', 'Рабочая копия задачи не найдена.'),
     )
     renderCard(maria)
     openTab('Изменения')
-    expect(await screen.findByText('Рабочая копия задачи ещё не создана.')).toBeInTheDocument()
+    expect(await screen.findByText('Рабочая копия задачи недоступна.')).toBeInTheDocument()
   })
 
   it('413 diff показывает сообщение и список изменённых файлов', async () => {

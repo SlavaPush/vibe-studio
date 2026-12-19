@@ -152,8 +152,45 @@ export const CHECK_STATUS_LABELS: Record<string, string> = {
   completed: 'Завершена',
 }
 
-const dateTime = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
+export function needsOwner(task: Task): boolean {
+  return task.status === 'awaiting_integration' && !task.merge_sha && !task.merge_pending &&
+    !!task.head_sha && task.owner_review?.state === 'requested' && task.owner_review.head_sha === task.head_sha
+}
+
+export function needsSpec(task: Task): boolean {
+  return task.status === 'awaiting_spec_approval' && task.spec !== null
+}
+
+export function stageLabel(task: Task): string {
+  switch (task.status) {
+    case 'awaiting_spec_approval':
+      return task.spec ? 'Требования' : 'Готовим требования'
+    case 'awaiting_integration':
+      if (task.merge_sha) return 'Проверка после слияния'
+      return task.merge_pending ? 'Слияние PR' : 'Ждёт слияния'
+    case 'deploying':
+      return 'Публикация'
+    default:
+      return STATUS_LABELS[task.status]
+  }
+}
+
+const dateTime = new Intl.DateTimeFormat('ru-RU', {
+  timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit',
+})
+const shortDate = new Intl.DateTimeFormat('ru-RU', {
+  timeZone: 'UTC', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+})
 
 export function formatDateTime(value: string): string {
-  return dateTime.format(new Date(value))
+  return dateTime.format(new Date(value)).replace(' г.', '').replace(' в ', ', ') + ' UTC'
+}
+
+export function shortTime(value: string, today?: string): string {
+  const date = new Date(value)
+  if (today && date.toISOString().slice(0, 10) === today.slice(0, 10)) return date.toISOString().slice(11, 16)
+  if (today && date.getUTCFullYear() !== new Date(today).getUTCFullYear()) {
+    return formatDateTime(value).replace(' UTC', '')
+  }
+  return shortDate.format(date)
 }

@@ -9,16 +9,16 @@ export const POLL_MS = 10_000
 interface LiveOptions {
   path: string
   memory: StreamMemory
+  onState: (state: StreamState) => void
   keep?: boolean
   start?: () => Promise<number>
   onEvent?: (event: QaEvent) => void
   onResync?: () => void
 }
 
-export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false, start, onEvent, onResync }: LiveOptions) {
+export function useLive<T>(load: () => Promise<T>, { path, memory, onState, keep = false, start, onEvent, onResync }: LiveOptions) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<ApiRequestError | null>(null)
-  const [stream, setStream] = useState<StreamState>('connecting')
   const [events, setEvents] = useState<QaEvent[]>(() => [...memory.events])
   const latest = useRef(load)
   const listeners = useRef({ onEvent, onResync })
@@ -61,7 +61,7 @@ export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false,
         listeners.current.onResync?.()
         return reload()
       },
-      onState: setStream,
+      onState,
       onReset: () => setEvents([]),
       onEvent: (event) => {
         listeners.current.onEvent?.(event)
@@ -75,7 +75,7 @@ export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false,
       clearTimeout(timer)
       clearInterval(poll)
     }
-  }, [path, memory, keep, start, reload, refresh])
+  }, [path, memory, onState, keep, start, reload, refresh])
 
-  return { data, error, stream, events, refresh }
+  return { data, error, events, refresh, setData }
 }

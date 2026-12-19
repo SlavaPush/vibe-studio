@@ -10,6 +10,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  window.history.replaceState(null, '', '/')
   clearAwaitedDecisions()
   vi.unstubAllGlobals()
   vi.useRealTimers()

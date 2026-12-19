@@ -84,7 +84,7 @@ describe('theme', () => {
     expect(isDark()).toBe(true)
   })
 
-  it('при ошибке записи хранилища остаётся на системной теме и следует за ОС', () => {
+  it('при ошибке записи применяет выбор до перезагрузки, затем снова следует за ОС', () => {
     const system = stubSystemTheme(true)
     initTheme()
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
@@ -92,6 +92,10 @@ describe('theme', () => {
     })
 
     expect(() => setTheme('light')).not.toThrow()
+    expect(isDark()).toBe(false)
+    expect(system.listenerCount()).toBe(0)
+    expect(readTheme()).toBe('system')
+    initTheme()
     expect(isDark()).toBe(true)
     expect(system.listenerCount()).toBe(1)
 

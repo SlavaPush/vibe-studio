@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Participant, Task } from '@/api/types'
 import App from '@/App'
@@ -27,24 +27,30 @@ function viewport(matches: boolean) {
   return matchMedia
 }
 
-const stack = () => screen.getByRole('region', { name: 'Задачи' })
-const item = (task: Task) => within(stack()).getByRole('button', { name: new RegExp(task.title) })
+const stack = () => screen.getByRole('region', { name: 'Все задачи' })
+const item = (task: Task) => within(stack()).getByRole('link', { name: new RegExp(task.title) })
 
 async function ready() {
   render(<App />)
-  await within(await screen.findByRole('region', { name: 'Задачи' })).findByText(first.title)
-  expect(await screen.findByRole('heading', { level: 2, name: first.title })).toBeInTheDocument()
+  await within(await screen.findByRole('region', { name: 'Все задачи' })).findByText(first.title)
+  expect(await screen.findByRole('heading', { level: 1, name: 'Задачи и выпуски' })).toBeInTheDocument()
 }
 
-function select(task: Task) {
+async function back() {
+  fireEvent.click(screen.getByRole('link', { name: 'Все задачи' }))
+  await screen.findByRole('heading', { level: 1, name: 'Задачи и выпуски' })
+}
+
+async function select(task: Task) {
   const button = item(task)
   button.focus()
   fireEvent.click(button)
+  await screen.findByRole('heading', { level: 1, name: task.title })
   return button
 }
 
 describe('новые элементы на узкой ширине', () => {
-  it('шапка: переключатель темы с целями касания 44 px, список: название в две строки, карточка: описание', async () => {
+  it('шапка: переключатель темы с целями касания 44 px, список: полное название, карточка: описание', async () => {
     backend()
     viewport(true)
     await ready()
@@ -52,9 +58,11 @@ describe('новые элементы на узкой ширине', () => {
     expect(screen.queryByRole('button', { name: 'Тёмная тема' })).not.toBeInTheDocument()
     for (const option of within(theme).getAllByRole('radio')) expect(option).toHaveClass('size-11', 'desk:size-8')
     const title = within(item(first)).getByText(first.title)
-    expect(title).toHaveClass('line-clamp-2')
+    expect(title).toHaveAttribute('href', '#/tasks/' + first.id)
     expect(title).toHaveAttribute('title', first.title)
-    expect(item(first)).toHaveTextContent(`Заказчик: ${first.owner_name}`)
+    const row = item(first).closest('tr') as HTMLElement
+    expect(within(row).getByText(first.owner_name)).toHaveAttribute('data-label', 'Заказчик')
+    await select(first)
     const description = screen.getByRole('region', { name: 'Описание' })
     expect(within(description).getByText(first.text.split('\n')[0], { exact: false })).toHaveClass('whitespace-pre-wrap')
   })
@@ -65,7 +73,7 @@ describe('строка «Сейчас» на узкой ширине', () => {
     backend()
     viewport(true)
     await ready()
-    select(second)
+    await select(second)
     const status = await screen.findByText('Сейчас:', { exact: false })
     const text = status.closest('[role="status"]') as HTMLElement
     expect(text).toHaveClass('min-w-0', 'break-words')
@@ -77,31 +85,34 @@ describe('строка «Сейчас» на узкой ширине', () => {
 describe('выбор задачи на узкой ширине', () => {
   it('переводит фокус на заголовок карточки, в том числе при повторном выборе', async () => {
     backend()
-    const matchMedia = viewport(true)
+    viewport(true)
     await ready()
-    select(second)
-    const title = await screen.findByRole('heading', { level: 2, name: second.title })
+    await select(second)
+    const title = await screen.findByRole('heading', { level: 1, name: second.title })
     expect(title).toHaveFocus()
-    expect(matchMedia).toHaveBeenCalledWith(NARROW)
-    select(second)
-    expect(screen.getByRole('heading', { level: 2, name: second.title })).toHaveFocus()
+    await back()
+    expect(item(second)).toHaveFocus()
+    await select(second)
+    expect(screen.getByRole('heading', { level: 1, name: second.title })).toHaveFocus()
   })
 
-  it('на широком экране оставляет фокус на кнопке задачи', async () => {
+  it('на широком экране возвращает фокус на ссылку после просмотра', async () => {
     backend()
     viewport(false)
     await ready()
-    const button = select(second)
-    expect(await screen.findByRole('heading', { level: 2, name: second.title })).toBeInTheDocument()
+    const button = await select(second)
+    expect(await screen.findByRole('heading', { level: 1, name: second.title })).toHaveFocus()
+    await back()
     expect(button).toHaveFocus()
   })
 
-  it('без window.matchMedia оставляет фокус на кнопке задачи', async () => {
+  it('без window.matchMedia возвращает фокус на ссылку после просмотра', async () => {
     backend()
     vi.stubGlobal('matchMedia', undefined)
     await ready()
-    const button = select(second)
-    expect(await screen.findByRole('heading', { level: 2, name: second.title })).toBeInTheDocument()
+    const button = await select(second)
+    expect(await screen.findByRole('heading', { level: 1, name: second.title })).toHaveFocus()
+    await back()
     expect(button).toHaveFocus()
   })
 
@@ -120,33 +131,33 @@ describe('выбор задачи на узкой ширине', () => {
         })
       open().focus()
       fireEvent.click(open())
-      expect(await screen.findByRole('heading', { level: 2, name: target.title })).toHaveFocus()
-      expect(within(stack()).getByRole('button', { name: new RegExp(target.title) })).toHaveAttribute(
-        'aria-current',
-        'true',
-      )
+      expect(await screen.findByRole('heading', { level: 1, name: target.title })).toHaveFocus()
+      expect(window.location.hash).toBe('#/tasks/' + target.id)
+      await back()
+      expect(open()).toHaveFocus()
       open().focus()
       fireEvent.click(open())
-      expect(screen.getByRole('heading', { level: 2, name: target.title })).toHaveFocus()
+      expect(await screen.findByRole('heading', { level: 1, name: target.title })).toHaveFocus()
     },
   )
 
-  it('создание задачи через форму не переводит фокус на карточку', async () => {
+  it('после создания задачи через диалог открывается её карточка', async () => {
     const api = backend()
     viewport(true)
     const created: Task = { ...first, id: 'tsk_300', title: 'Задача из формы на телефоне', status: 'queued', version: 1 }
     api.on('POST /api/tasks', () => json(201, created))
     await ready()
+    fireEvent.click(screen.getByRole('button', { name: 'Новая задача' }))
     const text = screen.getByRole('textbox', { name: 'Текст задачи' })
     fireEvent.change(text, { target: { value: 'Задача из формы на телефоне для vibe-chat.' } })
     const submit = screen.getByRole('button', { name: 'Поставить задачу' })
     submit.focus()
     fireEvent.click(submit)
-    const title = await screen.findByRole('heading', { level: 2, name: created.title })
-    expect(title).not.toHaveFocus()
-    expect(within(stack()).getByRole('button', { name: new RegExp(created.title) })).toHaveAttribute(
-      'aria-current',
-      'true',
-    )
+    const title = await screen.findByRole('heading', { level: 1, name: created.title })
+    await waitFor(() => expect(title).toHaveFocus())
+    expect(window.location.hash).toBe('#/tasks/' + created.id)
+    expect(api.count('POST /api/tasks')).toBe(1)
+    await back()
+    expect(item(created)).toHaveAttribute('href', '#/tasks/' + created.id)
   })
 })

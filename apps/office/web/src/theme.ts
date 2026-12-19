@@ -27,7 +27,7 @@ function selectChoice(choice: ThemeChoice) {
   current = choice
   systemQuery?.removeEventListener('change', applyTheme)
   systemQuery = null
-  if (choice === 'system') {
+  if (choice === 'system' && window.matchMedia) {
     systemQuery = window.matchMedia('(prefers-color-scheme: dark)')
     systemQuery.addEventListener('change', applyTheme)
   }
@@ -35,21 +35,17 @@ function selectChoice(choice: ThemeChoice) {
   listeners.forEach((listener) => listener())
 }
 
-function saveTheme(choice: ThemeChoice): boolean {
-  try {
-    window.localStorage.setItem(THEME_KEY, choice)
-    return true
-  } catch {
-    return false
-  }
-}
-
 export function initTheme() {
   selectChoice(readTheme())
 }
 
 export function setTheme(choice: ThemeChoice) {
-  selectChoice(saveTheme(choice) ? choice : 'system')
+  selectChoice(choice)
+  try {
+    window.localStorage.setItem(THEME_KEY, choice)
+  } catch {
+    return
+  }
 }
 
 function subscribe(listener: () => void) {

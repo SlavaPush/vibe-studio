@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useState, type ReactNode, useSyncExternalStore } from 'react'
 import { asApiError, logout, me, onUnauthorized } from '@/api/client'
 import type { Participant } from '@/api/types'
 import { Dashboard } from '@/components/Dashboard'
 import { Login } from '@/components/Login'
 import { TaskCard } from '@/components/TaskCard'
 import { Button } from '@/components/ui'
-import { newMemory, type StreamMemory } from '@/lib/stream'
+import { useTheme } from '@/components/ThemeToggle'
+import { Header } from '@/components/Workspace'
+import { defaultFilters, taskPath } from '@/lib/history'
+import { newMemory, type StreamMemory, type StreamState } from '@/lib/stream'
 import { clearPendingActions } from '@/lib/use-action'
 
 export const SESSION_EXPIRED = 'Сеанс не найден или истёк. Войдите по логину и паролю.'
@@ -15,27 +18,14 @@ function subscribeHash(listener: () => void) {
   return () => window.removeEventListener('hashchange', listener)
 }
 
-function useTaskRoute(): string | null {
+function Workspace({ participant, onLogout, theme }: { participant: Participant; onLogout: () => void; theme: ReactNode }) {
   const hash = useSyncExternalStore(subscribeHash, () => window.location.hash)
-  const match = /^#\/tasks\/([^/]+)$/.exec(hash)
-  return match ? decodeURIComponent(match[1]) : null
-}
-
-function Workspace({ participant, onLogout }: { participant: Participant; onLogout: () => void }) {
-  const taskId = useTaskRoute()
+  const route = /^#\/tasks\/(tsk_[A-Za-z0-9_-]{1,64})(?:\/runs\/(run_[A-Za-z0-9_-]{1,64}))?$/.exec(hash)
   const [memories] = useState(() => new Map<string, StreamMemory>())
-  const heading = useRef<HTMLHeadingElement>(null)
   const [leaving, setLeaving] = useState(false)
   const [logoutError, setLogoutError] = useState<string | null>(null)
-  const first = useRef(true)
-
-  useEffect(() => {
-    if (first.current) {
-      first.current = false
-      return
-    }
-    heading.current?.focus()
-  }, [taskId])
+  const [stream, setStream] = useState<StreamState>('connecting')
+  const [filters, setFilters] = useState(defaultFilters)
 
   const memory = (key: string) => {
     let value = memories.get(key)
@@ -59,47 +49,36 @@ function Workspace({ participant, onLogout }: { participant: Participant; onLogo
   }
 
   return (
-    <div className="mx-auto grid max-w-6xl gap-4 p-4">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div className="grid gap-1">
-          <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold">
-            {taskId ? `Задача ${taskId}` : 'Обзор QA Studio'}
-          </h1>
-          {taskId && (
-            <a href="#/" className="text-sm underline">
-              Вернуться к обзору
-            </a>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          <span>Участник: {participant.display_name}</span>
-          <Button variant="outline" onClick={() => void leave()} disabled={leaving}>
-            {leaving ? 'Выходим…' : 'Выйти'}
-          </Button>
-        </div>
-      </header>
-      {logoutError && (
-        <p role="alert" className="text-sm text-destructive">
-          {logoutError}
-        </p>
-      )}
-      <main>
-        {taskId ? (
-          <TaskCard key={taskId} taskId={taskId} me={participant} memory={memory(`task:${taskId}`)} />
+    <>
+      <Header participant={participant} theme={theme} stream={stream} leaving={leaving} logoutError={logoutError} onLeave={() => void leave()} />
+      <main className="wrap">
+        {route ? (
+          <TaskCard
+            key={route[1]}
+            taskId={route[1]}
+            runId={route[2]}
+            me={participant}
+            memory={memory(`task:${route[1]}`)}
+            stream={stream}
+            onState={setStream}
+          />
         ) : (
           <Dashboard
             memory={memory('all')}
-            onOpenTask={(task) => {
-              window.location.hash = `#/tasks/${encodeURIComponent(task.id)}`
-            }}
+            onOpenTask={(task) => { window.location.hash = taskPath(task.id) }}
+            stream={stream}
+            onState={setStream}
+            filters={filters}
+            setFilters={setFilters}
           />
         )}
       </main>
-    </div>
+    </>
   )
 }
 
 export default function App() {
+  const theme = useTheme()
   const [participant, setParticipant] = useState<Participant | null>(null)
   const [checking, setChecking] = useState(true)
   const [checkError, setCheckError] = useState<string | null>(null)
@@ -166,5 +145,5 @@ export default function App() {
     )
   }
 
-  return <Workspace key={participant.id} participant={participant} onLogout={() => end(null)} />
+  return <Workspace key={participant.id} theme={theme} participant={participant} onLogout={() => end(null)} />
 }

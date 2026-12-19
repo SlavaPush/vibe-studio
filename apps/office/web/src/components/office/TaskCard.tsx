@@ -10,12 +10,12 @@ import {
   type Run,
 } from '@/api/client'
 import {
-  TASK_DECISIONS,
   type CheckReport,
   type Participant,
   type PullRequestCheck,
   type PullRequestReview,
   type ReleaseCandidate,
+  type ReleaseQueueState,
   type Task,
   type TaskDecision,
   type TaskEvent,
@@ -23,9 +23,10 @@ import {
 } from '@/api/types'
 import { ConfirmButton, DecisionMessage } from '@/components/office/DecisionControls'
 import { EventFeed, NowLine, PipelineBoard } from '@/components/office/PipelineBoard'
+import { ChangesSummary, ChecksSummary, Versions } from '@/components/office/TaskSummary'
+import { Icon } from '@/components/office/Icon'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { openTaskEvents, type StreamState } from '@/lib/events'
 import {
@@ -34,11 +35,15 @@ import {
   CONTOUR_LABELS,
   DECISION_LABELS,
   REVIEW_VERDICT_LABELS,
-  STATUS_LABELS,
+  RELEASE_STATUS_LABELS,
+  needsOwner,
+  needsSpec,
+  shortTime,
+  stageLabel,
   failureLabel,
   formatDateTime,
 } from '@/lib/labels'
-import { TASK_DECISION_STATUSES, canAct } from '@/lib/permissions'
+import { TASK_DECISION_STATUSES, canAct, hasRelease, reviewAccess } from '@/lib/permissions'
 import { buildPipeline, currentActivity, isLive } from '@/lib/pipeline'
 import { newDecision, useDecision } from '@/lib/use-decision'
 
@@ -49,6 +54,8 @@ interface TaskCardProps {
   onRefresh: () => void
   lastEventId?: number
   releases?: ReleaseCandidate[]
+  queue?: ReleaseQueueState | null
+  readOnly?: boolean
 }
 
 const ACTIVE_STATUSES: readonly TaskStatus[] = [
@@ -92,13 +99,13 @@ export function TaskCard({
   onRefresh,
   lastEventId = 0,
   releases = NO_RELEASES,
+  queue,
+  readOnly = false,
 }: TaskCardProps) {
   const [tab, setTab] = useState('spec')
   const [seen, setSeen] = useState(lastEventId)
   const [events, setEvents] = useState<TaskEvent[]>([])
   const [journal, setJournal] = useState<StreamState>('connecting')
-  const [diff, setDiff] = useState<Loadable<string>>({ state: 'loading' })
-  const [report, setReport] = useState<Loadable<CheckReport>>({ state: 'loading' })
   const decision = useDecision<TaskDecision>(
     `task:${task.id}`,
     (body) => run(() => decideTask(task.id, body)),
@@ -122,42 +129,19 @@ export function TaskCard({
     })
   }, [streaming, task.id, run])
 
-  useEffect(() => {
-    if (tab !== 'diff') return
-    let active = true
-    run(() => taskDiff(task.id)).then(
-      (value) => active && setDiff({ state: 'ready', value }),
-      (error: unknown) => {
-        const result = failed<string>(error)
-        if (active && result) setDiff(result)
-      },
-    )
-    return () => {
-      active = false
-    }
-  }, [tab, task.id, task.version, run])
-
-  useEffect(() => {
-    if (tab !== 'checks') return
-    let active = true
-    run(() => taskChecks(task.id)).then(
-      (value) => active && setReport({ state: 'ready', value }),
-      (error: unknown) => {
-        const result = failed<CheckReport>(error)
-        if (active && result) setReport(result)
-      },
-    )
-    return () => {
-      active = false
-    }
-  }, [tab, task.id, task.version, run])
-
-  const actions = TASK_DECISIONS.filter((action) =>
-    TASK_DECISION_STATUSES[action].includes(task.status),
-  )
-  const denial = actions
-    .map((action) => canAct(participant, task, action))
-    .find((permission) => !permission.allowed)
+  const owner = needsOwner(task)
+  const spec = needsSpec(task)
+  const release = hasRelease(task, releases)
+  const stopped = task.status === 'needs_attention' || task.status === 'failed'
+  const cancel = canAct(participant, task, 'cancel')
+  const retry = canAct(participant, task, 'retry')
+  const roleCanRetry = participant.id === task.owner_id || retry.allowed
+  const showCancel = !readOnly && task.owner_id === participant.id && TASK_DECISION_STATUSES.cancel.includes(task.status)
+  const changes = task.changed_files.length > 0 || task.branch || task.head_sha || task.merge_sha
+  const checks = task.head_sha || task.merge_sha || task.checks || task.pr_review
+  const activeRelease = releases.find((item) => item.id === queue?.active_release_id)
+  const awaitingRelease = task.status === 'awaiting_release' || task.status === 'deploying' || release
+  const candidate = activeRelease ?? releases.find((item) => item.commit_sha === task.merge_sha && item.status !== 'revoked')
   const start = (action: TaskDecision) => void decision.submit(newDecision(action, task.version))
   const pipeline = useMemo(
     () => (tab === 'events' && events.length > 0 ? buildPipeline(events, task, releases) : null),
@@ -170,159 +154,262 @@ export function TaskCard({
     setTab(value)
   }
 
+  const showTab = (value: string) => {
+    changeTab(value)
+    document.getElementById('task-tabs')?.focus()
+    document.getElementById('task-tabs')?.scrollIntoView?.({ block: 'start' })
+  }
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>
-          <h2 id="task-heading" tabIndex={-1} className="text-lg leading-snug">
-            {task.title}
-          </h2>
-        </CardTitle>
-        <CardDescription className="flex flex-wrap items-center gap-2">
-          <Badge variant={task.status === 'rejected' ? 'destructive' : 'secondary'}>
-            {STATUS_LABELS[task.status]}
-          </Badge>
-          {task.contour && <Badge variant="outline">Контур: {CONTOUR_LABELS[task.contour]}</Badge>}
-          <span>Заказчик: {task.owner_name}</span>
-          <span>Версия: {task.version}</span>
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="grid grid-cols-1 gap-4">
-        <TaskDescription text={task.text} />
-        {activity && <NowLine activity={activity} />}
-        {task.status === 'failed' && task.failure_kind && (
-          <p className="text-sm text-destructive">Причина ошибки: {failureLabel(task)}</p>
-        )}
-        {(task.status === 'needs_attention' || task.status === 'failed') && task.halt_reason && (
-          <HaltPanel task={task} participant={participant} />
-        )}
-        {(task.rework_count > 0 || task.rework_reason) && <ReworkPanel task={task} />}
-        {(task.pr_url || task.checks || task.merge_sha) && <PullRequestPanel task={task} />}
-        {task.pr_review && <ReviewPanel review={task.pr_review} />}
-        {task.owner_review && <OwnerReviewPanel task={task} />}
-        {actions.length > 0 && (
-          <div className="grid gap-2">
-            <div className="flex flex-wrap gap-2">
-              {actions.map((action) => {
-                const allowed = canAct(participant, task, action).allowed
-                const describedBy = allowed ? undefined : 'task-action-reason'
-                const disabled = !allowed || decision.pending
-                if (action === 'cancel') {
-                  return (
-                    <ConfirmButton
-                      key={action}
-                      label={DECISION_LABELS[action]}
-                      title="Отменить задачу?"
-                      description={
-                        task.pr_url
-                          ? 'Отмена необратима: работа над задачей останавливается, офис закрывает PR задачи.'
-                          : 'Отмена необратима: работа над задачей останавливается, слот освобождается.'
-                      }
-                      disabled={disabled}
-                      describedBy={describedBy}
-                      onConfirm={() => start(action)}
-                    />
-                  )
-                }
-                return (
-                  <Button
-                    key={action}
-                    type="button"
-                    disabled={disabled}
-                    aria-describedby={describedBy}
-                    onClick={() => start(action)}
-                  >
-                    {DECISION_LABELS[action]}
-                  </Button>
-                )
-              })}
-            </div>
-            {denial && !denial.allowed && (
-              <p id="task-action-reason" className="text-sm text-muted-foreground">
-                {denial.reason}
-              </p>
-            )}
+    <>
+      <div className="topline detail-title">
+        <div>
+          <h1 id="task-heading" tabIndex={-1}>{task.title}</h1>
+          <div className="meta">
+            <Icon name="user" />Заказчик {task.owner_name} <span>·</span>
+            {stageLabel(task)} <span>·</span>
+            <time dateTime={task.updated_at} title={formatDateTime(task.updated_at)}>
+              {shortTime(task.updated_at)} UTC
+            </time>
           </div>
-        )}
-        <DecisionMessage
-          notice={decision.notice}
-          pending={decision.pending}
-          onRetry={(body) => void decision.submit(body)}
-        />
-        <Tabs value={tab} onValueChange={changeTab}>
-          <TabsList className="flex h-auto w-full flex-wrap">
-            <TabsTrigger value="spec">Требования</TabsTrigger>
-            <TabsTrigger value="events">
-              Ход работы
-              {fresh && (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className={`size-2 rounded-full bg-destructive ${
-                      isActive(task) ? 'animate-pulse motion-reduce:animate-none' : ''
-                    }`}
-                  />
-                  <span className="sr-only">, есть новые события</span>
-                </>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="diff">Изменения</TabsTrigger>
-            <TabsTrigger value="checks">Проверки</TabsTrigger>
-            <TabsTrigger value="usage">Расход</TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="spec" className={panelClass}>
-            <SpecPanel task={task} />
-          </TabsContent>
-
-          <TabsContent value="events" className={`grid gap-3 ${panelClass}`}>
-            <p role="status" className="text-sm text-muted-foreground empty:hidden">
-              {JOURNAL_LABELS[journal]}
-            </p>
-            {pipeline === null ? (
-              journal === 'open' && <p className="text-sm text-muted-foreground">Событий пока нет.</p>
+        </div>
+      </div>
+      <div className="board detail">
+        <div className="column">
+          <section className={`panel attention${owner || spec || stopped ? '' : ' quiet'}`}>
+            {owner ? (
+              <>
+                <h2 className="flag"><Icon name="pending" />Нужно решение владельца</h2>
+                <h3>PR{task.pr_number && ` №${task.pr_number}`} ждёт одобрения на GitHub</h3>
+                <p>Для слияния {task.contour === 'server' && 'серверных '}изменений владелец должен одобрить версию <code>{task.head_sha?.slice(0, 7)}</code>.</p>
+                <p>{reviewAccess(participant, task, readOnly)}</p>
+                <button className="textlink" type="button" onClick={() => document.getElementById('task-reviews')?.focus()}>
+                  Как проходит проверка PR<Icon name="arrow" />
+                </button>
+              </>
+            ) : spec ? (
+              <>
+                <h2 className="flag"><Icon name="pending" />Нужно решение заказчика</h2>
+                <h3>Требования готовы к утверждению</h3>
+                <p>Требования утверждает заказчик {task.owner_name} в Office. После утверждения начнётся разработка.</p>
+                {!readOnly && canAct(participant, task, 'approve_spec').allowed
+                  ? <button type="button" className="btn solid" disabled={decision.pending} onClick={() => start('approve_spec')}>
+                      {DECISION_LABELS.approve_spec}
+                    </button>
+                  : <p>Вам доступен только просмотр.</p>}
+              </>
             ) : (
               <>
-                <PipelineBoard pipeline={pipeline} />
-                <EventFeed events={events} />
+                <h2 className="flag"><Icon name={awaitingRelease ? 'box' : stopped ? 'alert' : 'pending'} />
+                  {awaitingRelease ? 'Очередь выпусков' : stageLabel(task)}
+                </h2>
+                {awaitingRelease && (
+                  <>
+                    {candidate && <h3>{RELEASE_STATUS_LABELS[candidate.status]} · <code>{candidate.commit_sha.slice(0, 7)}</code></h3>}
+                    {queue && !queue.configured && <p>Выпуск не настроен.</p>}
+                    {candidate?.blocked_reason && <p>{candidate.blocked_reason}</p>}
+                    {queue?.release_blocked_by && <p>Очередь заблокирована. {queue.blocked_reason}</p>}
+                    {queue?.published_sha && <p>Вне Office опубликована версия <code>{queue.published_sha.slice(0, 7)}</code>.</p>}
+                    <a href="#releases" className="textlink">Очередь и история выпусков<Icon name="arrow" /></a>
+                  </>
+                )}
+                {task.status === 'queued' && <p>Задача принята и ждёт свободного слота.</p>}
+                {activity && !awaitingRelease && task.status !== 'queued' && task.status !== 'awaiting_integration' && (
+                  <div className="mt-3"><NowLine activity={activity} /></div>
+                )}
+                {task.status === 'awaiting_integration' && (
+                  <p>{task.merge_sha ? 'Office проверяет версию после слияния.'
+                    : task.merge_pending ? 'Идёт слияние PR или уточняется его результат.'
+                    : task.pr_url ? 'Office сверяет проверки и решения по текущей редакции PR.'
+                    : 'Office готовит ветку и PR.'}</p>
+                )}
+                {task.status === 'failed' && task.failure_kind && (
+                  <p className="text-sm text-destructive">Причина ошибки: {failureLabel(task)}</p>
+                )}
+                {stopped && task.halt_reason && (
+                  <HaltPanel task={task} participant={participant} readOnly={readOnly} release={release} />
+                )}
+                {release && <p>Выпуск возобновляет администратор в Office.</p>}
+                {stopped && !release && !readOnly && roleCanRetry && (
+                  <>
+                    <Button
+                      type="button"
+                      className="mt-3"
+                      disabled={!retry.allowed || decision.pending}
+                      aria-describedby={retry.allowed ? undefined : 'retry-reason'}
+                      onClick={() => start('retry')}
+                    >
+                      {DECISION_LABELS.retry}
+                    </Button>
+                    {!retry.allowed && <p id="retry-reason" className="mt-2">{retry.reason}</p>}
+                  </>
+                )}
+                {task.status === 'needs_attention' && !roleCanRetry && !release && (
+                  <p>Решение в Office принимает заказчик {task.owner_name}{task.integration_started && ' или администратор при повторе интеграции'}.</p>
+                )}
+                {task.status === 'rejected' && <p>{task.rejection_reason}</p>}
               </>
             )}
-          </TabsContent>
+            {(task.rework_count > 0 || task.rework_reason) && <ReworkPanel task={task} />}
+            <DecisionMessage
+              notice={decision.notice}
+              pending={decision.pending}
+              readOnly={readOnly}
+              onRetry={(body) => void decision.submit(body)}
+            />
+          </section>
+          {changes && <ChangesSummary task={task} onOpen={() => showTab('diff')} />}
+          {checks && <ChecksSummary task={task} onOpen={() => showTab('checks')} />}
+          <section className="panel pad" id="task-tabs" tabIndex={-1}>
+            <div className="sectionhead mb-3">
+              <h2>{tab === 'spec' ? 'Требования' : 'Подробности задачи'}</h2>
+              {tab === 'spec' && task.spec && <span className="summary">Версия {task.spec.version}</span>}
+            </div>
+            <Tabs value={tab} onValueChange={changeTab}>
+              <TabsList className="flex h-auto w-full flex-wrap">
+                <TabsTrigger value="spec">Требования</TabsTrigger>
+                <TabsTrigger value="events">
+                  Ход работы
+                  {fresh && (
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className={`size-2 rounded-full bg-destructive ${
+                          isActive(task) ? 'animate-pulse motion-reduce:animate-none' : ''
+                        }`}
+                      />
+                      <span className="sr-only">, есть новые события</span>
+                    </>
+                  )}
+                </TabsTrigger>
+                <TabsTrigger value="diff">Изменения</TabsTrigger>
+                <TabsTrigger value="checks">Проверки</TabsTrigger>
+                <TabsTrigger value="usage">Расход</TabsTrigger>
+              </TabsList>
 
-          <TabsContent value="diff" className={`grid gap-3 ${panelClass}`}>
-            {task.changed_files.length > 0 && (
-              <ul className="grid gap-1 font-mono text-sm" aria-label="Изменённые файлы">
-                {task.changed_files.map((file) => (
-                  <li key={file}>{file}</li>
-                ))}
-              </ul>
-            )}
-            <DiffView diff={diff} />
-          </TabsContent>
+              <TabsContent value="spec" className={panelClass}>
+                <SpecPanel task={task} />
+              </TabsContent>
 
-          <TabsContent value="checks" className={`grid gap-3 ${panelClass}`}>
-            <ReportView report={report} />
-          </TabsContent>
+              <TabsContent value="events" className={`grid gap-3 ${panelClass}`}>
+                <p role="status" className="text-sm text-muted-foreground empty:hidden">
+                  {JOURNAL_LABELS[journal]}
+                </p>
+                {pipeline === null ? (
+                  journal === 'open' && <p className="text-sm text-muted-foreground">Событий пока нет.</p>
+                ) : (
+                  <>
+                    <PipelineBoard pipeline={pipeline} />
+                    <EventFeed events={events} />
+                  </>
+                )}
+              </TabsContent>
 
-          <TabsContent value="usage" className={panelClass}>
-            <dl className="grid grid-cols-1 gap-x-3 gap-y-1 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
-              <dt className="text-muted-foreground">Обращения к моделям</dt>
-              <dd>
-                {task.usage.model_calls} из {task.usage.model_calls_limit}
-              </dd>
-              <dt className="text-muted-foreground">Оценка стоимости</dt>
-              <dd>${task.usage.cost_usd.toFixed(4)}</dd>
-              <dt className="text-muted-foreground">Входные токены</dt>
-              <dd>{task.usage.input_tokens.toLocaleString('ru-RU')}</dd>
-              <dt className="text-muted-foreground">Выходные токены</dt>
-              <dd>{task.usage.output_tokens.toLocaleString('ru-RU')}</dd>
-              <dt className="text-muted-foreground">Циклы исправления</dt>
-              <dd>{task.fix_cycles} из 2</dd>
+              <TabsContent value="diff" className={`grid gap-3 ${panelClass}`}>
+                <p className="muted">
+                  Изменения рабочей копии задачи{task.base_sha && <> относительно <code>{task.base_sha.slice(0, 7)}</code></>}.
+                  Содержимое рабочей копии может отличаться от версии в PR.
+                </p>
+                <DiffView key={task.version} task={task} run={run} />
+              </TabsContent>
+
+              <TabsContent value="checks" className={`grid gap-3 ${panelClass}`}>
+                <ReportView key={task.version} task={task} run={run} />
+              </TabsContent>
+
+              <TabsContent value="usage" className={panelClass}>
+                <dl className="grid grid-cols-1 gap-x-3 gap-y-1 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
+                  <dt className="text-muted-foreground">Обращения к моделям</dt>
+                  <dd>
+                    {task.usage.model_calls} из {task.usage.model_calls_limit}
+                  </dd>
+                  <dt className="text-muted-foreground">Оценка стоимости</dt>
+                  <dd>${task.usage.cost_usd.toFixed(4)}</dd>
+                  <dt className="text-muted-foreground">Входные токены</dt>
+                  <dd>{task.usage.input_tokens.toLocaleString('ru-RU')}</dd>
+                  <dt className="text-muted-foreground">Выходные токены</dt>
+                  <dd>{task.usage.output_tokens.toLocaleString('ru-RU')}</dd>
+                  <dt className="text-muted-foreground">Циклы исправления</dt>
+                  <dd>{task.fix_cycles} из 2</dd>
+                </dl>
+              </TabsContent>
+            </Tabs>
+          </section>
+          <div className="panel pad"><TaskDescription text={task.text} /></div>
+          {(task.pr_url || checks || task.owner_review) && (
+            <section id="task-reviews" tabIndex={-1} className="panel pad grid gap-4">
+              <h2>Проверка PR</h2>
+              {owner && (
+                <p>Агент проверяет изменения. Затем владелец репозитория принимает решение на GitHub для текущей редакции PR.</p>
+              )}
+              <PullRequestPanel task={task} />
+              {task.pr_review && <ReviewPanel review={task.pr_review} current={task.pr_review.head_sha === task.head_sha} />}
+              {task.owner_review && <OwnerReviewPanel task={task} />}
+            </section>
+          )}
+        </div>
+        <aside className="panel pad facts">
+          <div className="sectionhead"><h2>О задаче</h2></div>
+          <dl>
+            <div><dt>Этап</dt><dd>{stageLabel(task)}</dd></div>
+            <div><dt>Заказчик</dt><dd>{task.owner_name}</dd></div>
+            <div><dt>Версия задачи</dt><dd>{task.version}</dd></div>
+            {task.contour && <div><dt>Контур</dt><dd>{CONTOUR_LABELS[task.contour]}</dd></div>}
+          </dl>
+          {(task.pr_url || task.head_sha || task.branch || task.merge_sha) && (
+            <dl>
+              {task.pr_url && (
+                <div>
+                  <dt>Запрос на слияние</dt>
+                  <dd>
+                    <a className="tap-target underline" href={task.pr_url} target="_blank" rel="noopener noreferrer">
+                      PR{task.pr_number && ` №${task.pr_number}`} на GitHub
+                    </a>
+                  </dd>
+                </div>
+              )}
+              {task.branch && <div><dt>Ветка</dt><dd><code>{task.branch}</code></dd></div>}
+              {task.head_sha && <div><dt>SHA ветки</dt><dd><code>{task.head_sha.slice(0, 7)}</code></dd></div>}
+              {task.merge_sha && <div><dt>После слияния</dt><dd><code>{task.merge_sha.slice(0, 7)}</code></dd></div>}
             </dl>
-          </TabsContent>
-        </Tabs>
-      </CardContent>
-    </Card>
+          )}
+          <Versions task={task} />
+          <button className="textlink" type="button" onClick={() => showTab('events')}>
+            История задачи<Icon name="next" />
+          </button>
+          {(task.head_sha || task.merge_sha) && (
+            <div className="no-link">
+              <h3><Icon name="qa" />QA Studio</h3>
+              <p>Нет данных о проверке этой сборки.</p>
+            </div>
+          )}
+          {showCancel && (
+            <div className="cancel">
+              <ConfirmButton
+                key={task.version}
+                label={DECISION_LABELS.cancel}
+                title="Отменить задачу?"
+                description={
+                  task.pr_url
+                    ? 'Отмена необратима: работа над задачей останавливается, офис закрывает PR задачи.'
+                    : 'Отмена необратима: работа над задачей останавливается, слот освобождается.'
+                }
+                disabled={!cancel.allowed || decision.pending}
+                describedBy={cancel.allowed ? undefined : 'cancel-reason'}
+                onConfirm={() => start('cancel')}
+              />
+              {!cancel.allowed && <p id="cancel-reason" className="hint">{cancel.reason}</p>}
+            </div>
+          )}
+          {!readOnly && !roleCanRetry && !owner && !spec && TASK_DECISION_STATUSES.cancel.includes(task.status) && (
+            <p className="hint">Решения по задаче принимает только её заказчик.</p>
+          )}
+          {releases.length > 0 && participant.role !== 'admin' && (
+            <p className="hint">Управлять выпуском может только администратор.</p>
+          )}
+        </aside>
+      </div>
+    </>
   )
 }
 
@@ -341,16 +428,16 @@ function commitUrl(task: Task, sha: string): string | null {
   return task.pr_url.replace(/\/pull\/\d+$/, `/commit/${sha}`)
 }
 
-function HaltPanel({ task, participant }: { task: Task; participant: Participant }) {
+function HaltPanel({ task, participant, readOnly, release }: { task: Task; participant: Participant; readOnly: boolean; release: boolean }) {
   const hints: string[] = []
-  if (canAct(participant, task, 'retry').allowed) {
+  if (!readOnly && !release && canAct(participant, task, 'retry').allowed) {
     hints.push(
       task.status === 'needs_attention' && task.integration_started
         ? `«${DECISION_LABELS.retry}» продолжает слияние и выпуск текущей версии.`
         : `«${DECISION_LABELS.retry}» запускает задачу заново с текущими требованиями.`,
     )
   }
-  if (canAct(participant, task, 'cancel').allowed) {
+  if (!readOnly && canAct(participant, task, 'cancel').allowed) {
     hints.push(`«${DECISION_LABELS.cancel}» завершает задачу.`)
   }
   if (
@@ -459,7 +546,7 @@ function PullRequestPanel({ task }: { task: Task }) {
   )
 }
 
-function ReviewPanel({ review }: { review: PullRequestReview }) {
+function ReviewPanel({ review, current }: { review: PullRequestReview; current: boolean }) {
   return (
     <section aria-labelledby="task-review-heading" className="grid gap-2 text-sm">
       <h3 id="task-review-heading" className="flex flex-wrap items-center gap-2 font-medium">
@@ -469,7 +556,7 @@ function ReviewPanel({ review }: { review: PullRequestReview }) {
         </Badge>
       </h3>
       <p className="text-muted-foreground">
-        Для head <code className="font-mono">{review.head_sha.slice(0, 7)}</code>,{' '}
+        {!current && 'Решение относится к другой редакции PR. '}Для head <code className="font-mono">{review.head_sha.slice(0, 7)}</code>,{' '}
         <time dateTime={review.created_at}>{formatDateTime(review.created_at)}</time>
       </p>
       <p>{review.reasons}</p>
@@ -507,7 +594,11 @@ function ReviewPanel({ review }: { review: PullRequestReview }) {
 
 function OwnerReviewPanel({ task }: { task: Task }) {
   const owner = task.owner_review
-  if (!owner || owner.head_sha !== task.head_sha) return null
+  if (!owner) return null
+  if (owner.head_sha !== task.head_sha) {
+    return <p className="muted">Отзыв владельца относится к другой редакции PR <code>{owner.head_sha.slice(0, 7)}</code>.</p>
+  }
+  if (owner.state === 'requested' && !needsOwner(task)) return null
   const link = task.pr_url && (
     <a href={task.pr_url} target="_blank" rel="noreferrer" className="underline">
       PR #{task.pr_number}
@@ -541,12 +632,26 @@ function OwnerReviewPanel({ task }: { task: Task }) {
   )
 }
 
-function DiffView({ diff }: { diff: Loadable<string> }) {
+function DiffView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
+  const [diff, setDiff] = useState<Loadable<string>>({ state: 'loading' })
+  useEffect(() => {
+    let active = true
+    run(() => taskDiff(task.id)).then(
+      (value) => active && setDiff({ state: 'ready', value }),
+      (error: unknown) => {
+        const result = failed<string>(error)
+        if (active && result) setDiff(result)
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [task.id, run])
   if (diff.state === 'loading') return <p className="text-sm text-muted-foreground">{LOADING}</p>
   if (diff.state === 'error') {
     const { error } = diff
     if (error.status === 404) {
-      return <p className="text-sm text-muted-foreground">Рабочая копия задачи ещё не создана.</p>
+      return <p className="text-sm text-muted-foreground">Рабочая копия задачи недоступна.</p>
     }
     return (
       <p role="alert" className="text-sm text-destructive">
@@ -559,14 +664,28 @@ function DiffView({ diff }: { diff: Loadable<string> }) {
     <pre
       tabIndex={0}
       aria-label="Unified diff"
-      className="max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs"
+      className="max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap"
     >
       {diff.value}
     </pre>
   )
 }
 
-function ReportView({ report }: { report: Loadable<CheckReport> }) {
+function ReportView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
+  const [report, setReport] = useState<Loadable<CheckReport>>({ state: 'loading' })
+  useEffect(() => {
+    let active = true
+    run(() => taskChecks(task.id)).then(
+      (value) => active && setReport({ state: 'ready', value }),
+      (error: unknown) => {
+        const result = failed<CheckReport>(error)
+        if (active && result) setReport(result)
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [task.id, run])
   if (report.state === 'loading') return <p className="text-sm text-muted-foreground">{LOADING}</p>
   if (report.state === 'error') {
     return (
@@ -576,11 +695,21 @@ function ReportView({ report }: { report: Loadable<CheckReport> }) {
     )
   }
   const { value } = report
+  if (value.task_id !== task.id) return <p role="alert">Отчёт относится к другой задаче.</p>
+  const commit = task.merge_sha || task.head_sha
   if (value.checks.length === 0) {
     return <p className="text-sm text-muted-foreground">Проверки ещё не запускались.</p>
   }
   return (
     <>
+      <h3>Локальные проверки и артефакты</h3>
+      {!commit || !value.commit_sha ? <p className="muted">Версия отчёта не подтверждена.</p>
+        : commit !== value.commit_sha && (
+          <p className="note warn">Отчёт относится к другой редакции. Текущая версия <code>{commit.slice(0, 7)}</code>.</p>
+        )}
+      {task.spec && value.spec_hash && value.spec_hash !== task.spec.spec_hash && (
+        <p className="note warn">Отчёт относится к другой версии требований.</p>
+      )}
       <dl className="grid grid-cols-1 gap-x-3 gap-y-1 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
         <dt className="text-muted-foreground">Commit</dt>
         <dd className="font-mono break-all">{value.commit_sha ?? MISSING}</dd>
@@ -590,7 +719,7 @@ function ReportView({ report }: { report: Loadable<CheckReport> }) {
         <dd className="font-mono">{value.suite_hash ?? MISSING}</dd>
       </dl>
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
+        <table className="local-checks w-full text-left text-sm">
           <caption className="sr-only">Результаты проверок</caption>
           <thead className="text-muted-foreground">
             <tr>
@@ -603,14 +732,15 @@ function ReportView({ report }: { report: Loadable<CheckReport> }) {
           <tbody>
             {value.checks.map((check, index) => (
               <tr key={`${index}:${check.command}`} className="border-t align-top">
-                <td className="py-2 pr-3 font-mono">{check.command}</td>
-                <td className="py-2 pr-3">
+                <td data-label="Команда" className="py-2 pr-3 font-mono">{check.command}</td>
+                <td data-label="Код выхода" className="py-2 pr-3">
                   <Badge variant={check.exit_code === 0 ? 'secondary' : 'destructive'}>
                     {check.exit_code}
                   </Badge>
                 </td>
-                <td className="py-2 pr-3">{(check.duration_ms / 1000).toFixed(1)} с</td>
-                <td className="py-2 font-mono text-xs">
+                <td data-label="Длительность" className="py-2 pr-3">{(check.duration_ms / 1000).toFixed(1)} с</td>
+                <td data-label="Артефакты" className="py-2 font-mono text-xs">
+                  {check.artifact_urls.length === 0 && 'Файлов нет'}
                   {check.artifact_urls.map((url) => (
                     <div key={url}>
                       <a
