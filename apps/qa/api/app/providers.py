@@ -219,7 +219,7 @@ def parse(response, provider, key, validator, validate):
         try:
             validate(answer)
         except ChangesError as exc:
-            if exc.code != "addition_rejected":
+            if exc.code not in ("addition_rejected", "invalid_response"):
                 raise
             result.reason = exc.code
             return result

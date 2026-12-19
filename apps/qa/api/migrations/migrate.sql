@@ -32,3 +32,9 @@ SELECT NOT EXISTS (SELECT FROM qa.migrations WHERE name = '0005_research') AS pe
 \ir 0005_research.sql
 INSERT INTO qa.migrations (name) VALUES ('0005_research');
 \endif
+
+SELECT NOT EXISTS (SELECT FROM qa.migrations WHERE name = '0006_planning') AS pending \gset
+\if :pending
+\ir 0006_planning.sql
+INSERT INTO qa.migrations (name) VALUES ('0006_planning');
+\endif

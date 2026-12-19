@@ -1,4 +1,5 @@
 import math
+import os
 from uuid import uuid4
 
 from fastapi import Request, Response
@@ -11,6 +12,7 @@ from app.db import access_timeout, one
 from app.errors import Error
 from app.schemas import Action, Plan, Test
 
+MODES = ("mock", "live")
 
 async def log_action(conn, user, action, object_id, result, error=None):
     await conn.execute("""
@@ -123,9 +125,28 @@ async def enqueue(conn, user, run_id, test_id, target, scenario_id, source=None)
     return await queries.run(conn, run_id)
 
 
+async def create_text_task(conn, user, body):
+    await check_paid(conn)
+    target = await target_for(conn, body)
+    task_id = "tsk_" + uuid4().hex
+    await conn.execute("""
+        INSERT INTO qa.tasks (id, author_id, author_name, suspension_seq, kind, text, target, mode, status, step)
+        VALUES (%s, %s, %s, %s, 'text', %s, %s, %s, 'planning', 'plan')
+    """, (task_id, user.actor.id, user.actor.display_name, user.suspension_seq, body.text, target, model_mode()))
+    await event(conn, user, task_id, "task_created", task_id, "planning", "Задача по тексту.")
+    return await queries.task(conn, task_id)
+
+
+def model_mode():
+    mode = os.environ.get("QA_MODEL_MODE", "mock")
+    if mode not in MODES:
+        raise Error("model_configuration")
+    return mode
+
+
 async def create_task(conn, user: Session, object_id, body):
     if body.kind == "text":
-        raise Error("decision_not_allowed")
+        return await create_text_task(conn, user, body)
     saved = await one(conn, "SELECT * FROM qa.saved_scenarios WHERE scenario_id = %s", (body.scenario_id,))
     if not saved or saved["test_sha"] != body.test_sha:
         raise Error("version_mismatch")
@@ -143,12 +164,13 @@ async def create_task(conn, user: Session, object_id, body):
     plan = await one(conn, """
         INSERT INTO qa.plans (
             task_id, version, status, approved_by, approved_at, target,
-            test_sha, rules_sha, diff_known, criteria, checks, data
-        ) VALUES (%s, 1, 'approved', %s, statement_timestamp(), %s, %s, %s, %s, %s, %s, %s)
+            test_sha, rules_sha, diff_known, criteria, checks, data, blocks_if_missing
+        ) VALUES (%s, 1, 'approved', %s, statement_timestamp(), %s, %s, %s, %s, %s, %s, %s, qa.required_checks(%s))
         RETURNING *
     """, (
         task_id, Jsonb(user.actor.model_dump()), target, saved["test_sha"], saved["rules_sha"],
         saved["diff_known"], Jsonb(saved["criteria"]), Jsonb(saved["checks"]), Jsonb(saved["data"]),
+        Jsonb(saved["checks"]),
     ))
     Plan.model_validate(plan)
     test = await one(conn, """
@@ -174,10 +196,85 @@ async def decide_task(conn, user, task_id, body):
     check_version(task, body)
     if hasattr(body, "plan_version") and body.plan_version != task.plan_version:
         raise Error("version_mismatch")
-    if body.action != "cancel" or task.cancel or task.first_run_id or task.status in ("ready", "cancelled"):
+    if task.cancel or task.first_run_id or task.status in ("ready", "cancelled"):
         raise Error("decision_not_allowed")
-    await cancel_task(conn, task, "user_cancelled", user)
+    if body.action == "cancel":
+        await cancel_task(conn, task, "user_cancelled", user)
+    elif task.kind != "text" or (await one(conn, "SELECT suspension_seq FROM qa.tasks WHERE id = %s", (task_id,))
+                                 )["suspension_seq"] != user.suspension_seq:
+        raise Error("decision_not_allowed")
+    elif body.action == "answer" and task.status == "needs_input":
+        await supersede(conn, user, task, "Получен ответ автора.")
+        await replan(conn, user, task, "answer", body.text, "Получен ответ автора.")
+    elif body.action == "revise" and task.status == "awaiting_approval":
+        await supersede(conn, user, task, "Правка автора.")
+        await replan(conn, user, task, "revise", body.text, "Получена правка плана.")
+    elif body.action == "approve" and task.status == "awaiting_approval":
+        await approve(conn, user, task)
+    elif body.action == "retry" and task.status == "failed":
+        await retry(conn, user, task)
+    else:
+        raise Error("decision_not_allowed")
     return await queries.task(conn, task_id)
+
+
+async def supersede(conn, user, task, detail):
+    plan = await one(conn, """
+        UPDATE qa.plans SET status = 'superseded'
+        WHERE task_id = %s AND version = %s AND status IN ('proposed', 'approved') RETURNING version
+    """, (task.id, task.plan_version))
+    if plan:
+        await event(conn, user, task.id, "plan_changed", f"{task.id}/{plan['version']}", "superseded", detail)
+
+
+async def replan(conn, user, task, action, text, detail):
+    await conn.execute("""
+        UPDATE qa.tasks SET status = 'planning', step = 'plan', question = NULL, reason = NULL, plan_version = NULL,
+               test_id = NULL, version = version + 1, updated_at = clock_timestamp(),
+               history = history || jsonb_build_array(jsonb_build_object(
+                   'action', %s::text, 'text', %s::text, 'actor', %s::jsonb, 'at', statement_timestamp(),
+                   'question', %s::text, 'plan_version', %s::integer))
+        WHERE id = %s
+    """, (action, text, Jsonb(user.actor.model_dump()), task.question, task.plan_version, task.id))
+    await event(conn, user, task.id, "task_changed", task.id, "planning", detail)
+
+
+async def approve(conn, user, task):
+    plan = await one(conn, """
+        UPDATE qa.plans SET status = 'approved', approved_by = %s, approved_at = statement_timestamp()
+        WHERE task_id = %s AND version = %s AND status = 'proposed' RETURNING version
+    """, (Jsonb(user.actor.model_dump()), task.id, task.plan_version))
+    if not plan:
+        raise Error("decision_not_allowed")
+    await event(conn, user, task.id, "plan_changed", f"{task.id}/{plan['version']}", "approved", "План подтверждён.")
+    await conn.execute("""
+        UPDATE qa.tasks SET status = 'generating', step = 'research', version = version + 1,
+               updated_at = clock_timestamp() WHERE id = %s
+    """, (task.id,))
+    await event(conn, user, task.id, "task_changed", task.id, "generating", "Начато исследование.")
+
+
+async def retry(conn, user, task):
+    if await one(conn, """
+        SELECT 1 FROM qa.model_calls WHERE task_id = %s AND state = 'unknown' AND reconciled_at IS NULL LIMIT 1
+    """, (task.id,)):
+        raise Error("outcome_unknown")
+    plan = task.plan_version and await one(conn, """
+        SELECT status FROM qa.plans WHERE task_id = %s AND version = %s
+    """, (task.id, task.plan_version))
+    if plan and plan["status"] == "approved" and task.step not in (None, "plan"):
+        await conn.execute("""
+            UPDATE qa.tasks SET status = 'generating', reason = NULL, version = version + 1,
+                   updated_at = clock_timestamp() WHERE id = %s
+        """, (task.id,))
+        await event(conn, user, task.id, "task_changed", task.id, "generating", "Повтор шага с подтверждённым планом.")
+        return
+    await supersede(conn, user, task, "Повтор составления плана.")
+    await conn.execute("""
+        UPDATE qa.tasks SET status = 'planning', step = 'plan', reason = NULL, question = NULL, plan_version = NULL,
+               test_id = NULL, version = version + 1, updated_at = clock_timestamp() WHERE id = %s
+    """, (task.id,))
+    await event(conn, user, task.id, "task_changed", task.id, "planning", "Повтор составления плана.")
 
 
 async def cancel_task(conn, task, reason, user=None):

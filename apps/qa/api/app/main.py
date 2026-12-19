@@ -104,6 +104,8 @@ def create_app():
     url = urlsplit(origin)
     if url.scheme not in ("http", "https") or not url.hostname or url.username or origin != f"{url.scheme}://{url.netloc}":
         raise ValueError("Неверный адрес панели QA Studio.")
+    if os.environ.get("QA_MODEL_MODE", "mock") not in actions.MODES:
+        raise ValueError("QA_MODEL_MODE должен быть mock или live.")
     app = FastAPI(
         lifespan=lifespan, openapi_url=None, redirect_slashes=False, dependencies=[Depends(check_request)],
     )

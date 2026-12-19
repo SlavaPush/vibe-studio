@@ -756,11 +756,11 @@ def test_reserved_blocks_only_same_task(db, user, monkeypatch):
     reserved, proceed = asyncio.Event(), asyncio.Event()
     original = model_calls.before_send
 
-    async def pause(conn, task_id, version, call_id):
+    async def pause(conn, task_id, version, call_id, *rest):
         if task_id == task:
             reserved.set()
             await proceed.wait()
-        return await original(conn, task_id, version, call_id)
+        return await original(conn, task_id, version, call_id, *rest)
 
     monkeypatch.setattr(model_calls, "before_send", pause)
 

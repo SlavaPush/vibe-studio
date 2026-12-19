@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from psycopg.types.json import Jsonb
 
+from apps.qa.changes.reader import ChangesError, Repositories, read_catalog
 from .checks import Blocked, HERE
 
 SHA = r"[0-9a-f]{40}"
@@ -83,10 +84,31 @@ def manifest(test_sha: str) -> tuple[str, dict]:
         raise Blocked("SHA тестов отсутствует в списке разрешённых образов или запись повреждена") from error
 
 
-def publish_catalog(conn, test_sha: str, files: dict) -> None:
+def catalog_ids(test_sha: str, repositories=None) -> list[str]:
+    try:
+        catalog = read_catalog(repositories or Repositories.from_environment(), test_sha)["catalog"]
+    except ChangesError:
+        return []
+    return [item["scenario_id"] for item in catalog["scenarios"]]
+
+
+def record_catalog(conn, test_sha: str, ids: list[str]) -> None:
+    if not ids:
+        conn.execute("DELETE FROM qa.catalog")
+        return
+    conn.execute("""
+        INSERT INTO qa.catalog (catalog_sha, scenario_ids) VALUES (%s, %s)
+        ON CONFLICT (id) DO UPDATE SET catalog_sha = excluded.catalog_sha, scenario_ids = excluded.scenario_ids,
+                                       recorded_at = clock_timestamp()
+    """, (test_sha, ids))
+
+
+def publish_catalog(conn, test_sha: str, files: dict, repositories=None) -> None:
     rules_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip()
     published = [key for key, scenario in SCENARIOS.items() if scenario.path in files]
+    ids = catalog_ids(test_sha, repositories)
     with conn.transaction():
+        record_catalog(conn, test_sha, ids)
         conn.execute("DELETE FROM qa.saved_scenarios WHERE NOT scenario_id = ANY(%s)", (published,))
         for key in published:
             scenario = SCENARIOS[key]

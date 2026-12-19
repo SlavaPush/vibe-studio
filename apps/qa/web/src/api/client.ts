@@ -1,16 +1,17 @@
 import type {
   ApiError,
   CancelRun,
-  CancelTask,
-  CreateSavedTask,
+  CreateTask,
   Keyed,
   Overview,
   Participant,
+  Plan,
   RepeatRun,
   Report,
   Run,
   SessionRequest,
   Task,
+  TaskDecision,
 } from '@/api/types'
 
 export const NETWORK_MESSAGE = 'API QA Studio недоступен. Проверьте соединение и повторите.'
@@ -122,6 +123,8 @@ export const listTasks = () => getJson<Task[]>('/api/tasks')
 
 export const getTask = (taskId: string) => getJson<Task>(`/api/tasks/${id(taskId)}`)
 
+export const listPlans = (taskId: string) => getJson<Plan[]>(`/api/tasks/${id(taskId)}/plans`)
+
 export const listRuns = (taskId?: string) =>
   getJson<Run[]>(taskId ? `/api/runs?task_id=${id(taskId)}` : '/api/runs')
 
@@ -145,9 +148,9 @@ export async function downloadFile(runId: string, fileId: string): Promise<{ blo
   }
 }
 
-export const createTask = (body: Keyed<CreateSavedTask>) => postJson<Task>('/api/tasks', body)
+export const createTask = (body: Keyed<CreateTask>) => postJson<Task>('/api/tasks', body)
 
-export const cancelTask = (taskId: string, body: Keyed<CancelTask>) =>
+export const decideTask = (taskId: string, body: Keyed<TaskDecision>) =>
   postJson<Task>(`/api/tasks/${id(taskId)}/decisions`, body)
 
 export const repeatRun = (runId: string, body: Keyed<RepeatRun>) =>

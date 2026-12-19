@@ -82,6 +82,8 @@ export interface HistoryEntry {
   text: string
   actor: Actor
   at: string
+  question: string | null
+  plan_version: number | null
 }
 
 export interface Task {
@@ -356,6 +358,56 @@ export interface CancelRun {
 export interface CancelTask {
   action: 'cancel'
   expected_version: number
+}
+
+export interface CreateTextTask {
+  kind: 'text'
+  environment: EnvironmentName
+  version_no: number
+  text: string
+}
+
+export type CreateTask = CreateSavedTask | CreateTextTask
+
+export type TaskDecision =
+  | CancelTask
+  | { action: 'retry'; expected_version: number }
+  | { action: 'answer'; expected_version: number; text: string }
+  | { action: 'approve'; expected_version: number; plan_version: number }
+  | { action: 'revise'; expected_version: number; plan_version: number; text: string }
+
+export const PLAN_STATUSES = ['proposed', 'approved', 'superseded'] as const
+export type PlanStatus = (typeof PLAN_STATUSES)[number]
+
+export const CRITERION_SOURCES = ['text', 'answer', 'catalog'] as const
+export type CriterionSource = (typeof CRITERION_SOURCES)[number]
+
+export interface Criterion {
+  id: string
+  source: CriterionSource
+  requirement: string
+  precondition: string
+  action: string
+  expected: string
+  scope: string
+}
+
+export interface Plan {
+  task_id: string
+  version: number
+  created_at: string
+  status: PlanStatus
+  approved_by: Actor | null
+  approved_at: string | null
+  target: Target
+  test_sha: string
+  rules_sha: string
+  diff_known: boolean
+  criteria: Criterion[]
+  checks: Check[]
+  data: Record<string, string>
+  blocks_if_missing: string[]
+  answer_quality_caveat: string | null
 }
 
 export type Keyed<T> = T & { idempotency_key: string }
