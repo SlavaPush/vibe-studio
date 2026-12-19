@@ -361,31 +361,68 @@ def mvp_criteria() -> dict:
     return dict(re.findall(r"^\| `([a-z-]+)` \| (.+) \|$", section, re.MULTILINE))
 
 
+HISTORICAL = "2c04549"
+DESCRIPTIONS = ["specs/scenarios.json", "coverage-map.json", "specs/product.md"]
+PERMANENT = {
+    "auth-session": "tests/auth-session.users.ts",
+    "conversation-isolation": "tests/conversation-isolation.users.ts",
+    "model-catalog": "tests/model-catalog.users.ts",
+    "model-session-boundary": "tests/model-session-boundary.users.ts",
+}
+
+
 class RealCatalog(unittest.TestCase):
-    def test_e2e_catalog(self):
+    def source(self) -> Path:
         source = Path(os.environ.get("VIBE_CHAT_E2E_DIR") or ROOT.parent / TESTS)
-        files = ["specs/scenarios.json", "coverage-map.json", "specs/product.md"]
-        if not all((source / name).is_file() for name in files):
+        if not all((source / name).is_file() for name in DESCRIPTIONS):
             self.skipTest(f"в {source} нет каталога, задайте VIBE_CHAT_E2E_DIR")
+        return source
+
+    def read(self, files: dict) -> list[dict]:
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory).resolve()
             chat = init(base / CHAT)
             commit_files(chat, {"README.md": b"x\n"}, "Чат")
             tests = init(base / TESTS)
-            sha = commit_files(tests, {name: (source / name).read_bytes() for name in files}, "Каталог")
-            result = read_catalog(Repositories({CHAT: str(chat), TESTS: str(tests)}), sha)
-        scenarios = result["catalog"]["scenarios"]
+            sha = commit_files(tests, files, "Каталог")
+            return read_catalog(Repositories({CHAT: str(chat), TESTS: str(tests)}), sha)["catalog"]["scenarios"]
+
+    def assert_composition(self, scenarios: list[dict]):
         expected = mvp_criteria()
         self.assertEqual(len(expected), 6)
         self.assertEqual({item["scenario_id"]: item["criterion"] for item in scenarios}, expected)
         self.assertEqual([item["scenario_id"] for item in scenarios], list(expected))
-        self.assertEqual({item["test_state"] for item in scenarios}, {"no_test"})
         self.assertEqual(
             {item["scenario_id"] for item in scenarios if item["permanent"]},
             {"auth-session", "conversation-isolation", "model-catalog", "model-session-boundary"},
         )
         self.assertEqual({item["scenario_id"]: item["trigger"] for item in scenarios if not item["permanent"]},
                          {"model-reload": "task", "chat-reply": "separate_task"})
+
+    def test_e2e_catalog(self):
+        source = self.source()
+        catalog_data = json.loads((source / "specs/scenarios.json").read_bytes())
+        names = DESCRIPTIONS + [item["test_file"] for item in catalog_data["scenarios"] if item["test_file"]]
+        scenarios = self.read({name: (source / name).read_bytes() for name in names})
+        self.assert_composition(scenarios)
+        self.assertEqual({item["scenario_id"]: item["test_file"] for item in scenarios if item["test_file"]}, PERMANENT)
+        self.assertEqual({item["scenario_id"]: item["test_state"] for item in scenarios},
+                         dict.fromkeys(PERMANENT, "present") | {"model-reload": "no_test", "chat-reply": "no_test"})
+        self.assertEqual({item["scenario_id"] for item in scenarios if item["status"] == "automated"}, set(PERMANENT))
+
+        missing = self.read({name: (source / name).read_bytes() for name in DESCRIPTIONS})
+        self.assertEqual({item["scenario_id"]: item["test_state"] for item in missing},
+                         dict.fromkeys(PERMANENT, "file_missing") | {"model-reload": "no_test", "chat-reply": "no_test"})
+
+    def test_historical_catalog(self):
+        source = self.source()
+        files = {name: subprocess.run(
+            ["git", "-C", str(source), "show", f"{HISTORICAL}:{name}"], env=ENV, check=True, capture_output=True,
+        ).stdout for name in DESCRIPTIONS}
+        scenarios = self.read(files)
+        self.assert_composition(scenarios)
+        self.assertEqual({item["test_state"] for item in scenarios}, {"no_test"})
+        self.assertEqual({item["test_file"] for item in scenarios}, {None})
 
 
 if __name__ == "__main__":

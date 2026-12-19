@@ -1,12 +1,16 @@
 import copy
+import json
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 from apps.qa.changes import rules
 from apps.qa.changes.reader import CHAT, TESTS, ChangesError, Repositories, read_catalog, read_changes
 from apps.qa.changes.rules import DIFF_REASONS, RULES_SHA, select_checks
+from apps.qa.changes.tests.test_reader import DESCRIPTIONS, commit_files, init
+from apps.qa.changes.tests.test_reader import PERMANENT as PERMANENT_FILES
 
 ROOT = Path(__file__).resolve().parents[4]
 PERMANENT = {"auth-session", "conversation-isolation", "model-catalog", "model-session-boundary"}
@@ -313,6 +317,30 @@ class RealCopies(unittest.TestCase):
                 result = select_checks(data | {"diff_known": True, "diff_reason": None, "paths": [path]})
                 self.assertFalse(any("карте покрытия" in check["reason"] for check in result["checks"]))
                 self.assertIn("smoke", required(result))
+
+
+class WorkingCatalog(unittest.TestCase):
+    def test_permanent_tests(self):
+        source = Path(os.environ.get("VIBE_CHAT_E2E_DIR") or ROOT.parent / TESTS)
+        if not all((source / name).is_file() for name in DESCRIPTIONS):
+            self.skipTest(f"в {source} нет каталога, задайте VIBE_CHAT_E2E_DIR")
+        catalog = json.loads((source / "specs/scenarios.json").read_bytes())
+        names = DESCRIPTIONS + ["tests/smoke.spec.ts"] + [item["test_file"] for item in catalog["scenarios"] if item["test_file"]]
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            chat = init(base / CHAT)
+            commit_files(chat, {"README.md": b"x\n"}, "Чат")
+            tests = init(base / TESTS)
+            sha = commit_files(tests, {name: (source / name).read_bytes() for name in names}, "Каталог")
+            data = read_catalog(Repositories({CHAT: str(chat), TESTS: str(tests)}), sha)
+        for task_scenario in (None, "model-reload"):
+            with self.subTest(task_scenario):
+                result = select_checks(data | {"diff_known": False, "diff_reason": "base_unknown", "paths": None},
+                                       task_scenario)
+                self.assertEqual(required(result), {"smoke"} | PERMANENT | ({task_scenario} - {None}))
+                self.assertEqual({key: check["has_test"] for key, check in checks(result).items()},
+                                 {"smoke": True, "model-reload": False, "chat-reply": False} | dict.fromkeys(PERMANENT, True))
+        self.assertEqual(set(PERMANENT_FILES), PERMANENT)
 
 
 if __name__ == "__main__":

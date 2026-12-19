@@ -29,7 +29,35 @@ SCENARIOS = {
         "Войти через API и открыть чат в отдельных контекстах Chromium.",
         "Для каждого контекста /api/me возвращает свой идентификатор пользователя.",
     ),
+    "auth-session": Scenario(
+        "tests/auth-session.users.ts", (1,), "Сеанс после выхода и повторного входа",
+        "Создать диалог, выйти, проверить прежнюю cookie и войти снова в новом контексте Chromium.",
+        "Тестовый пользователь создаёт диалог и выходит. Прежняя cookie больше не действует. После входа "
+        "с тем же логином и паролем в другом профиле браузера пользователь видит созданный диалог",
+    ),
+    "conversation-isolation": Scenario(
+        "tests/conversation-isolation.users.ts", (2,), "Изоляция диалогов пользователей",
+        "Первый пользователь создаёт диалог, второй открывает свой список и запрашивает сообщения диалога.",
+        "Второй тестовый пользователь не видит диалог первого и не может получить его через API",
+    ),
+    "model-catalog": Scenario(
+        "tests/model-catalog.users.ts", (1,), "Список моделей совпадает с каталогом API",
+        "Открыть выбор модели и сравнить варианты с GET /api/models той же среды.",
+        "Группа «Текстовые модели» совпадает с моделями из `GET /api/models`, у которых `kind = text` "
+        "и `selectable = true`. Отдельно присутствуют «Авто» и «Генерация изображения»",
+    ),
+    "model-session-boundary": Scenario(
+        "tests/model-session-boundary.users.ts", (2,), "Выбор модели при смене пользователя",
+        "Выбрать текстовую модель, выйти и войти вторым пользователем в той же вкладке.",
+        "Выбрать текстовую модель, выйти и войти вторым пользователем в той же вкладке без перезагрузки "
+        "страницы. Выбрано «Авто»",
+    ),
 }
+BASE = ("smoke", "login")
+COMPOSITIONS = (
+    frozenset(SCENARIOS[key].path for key in BASE),
+    frozenset(scenario.path for scenario in SCENARIOS.values()),
+)
 
 
 def manifest(test_sha: str) -> tuple[str, dict]:
@@ -42,8 +70,10 @@ def manifest(test_sha: str) -> tuple[str, dict]:
             digest, path = line.split()
             if not re.fullmatch("[0-9a-f]{64}", digest):
                 raise ValueError
+            if path in files:
+                raise ValueError
             files[path] = digest
-        if not re.fullmatch("sha256:[0-9a-f]{64}", image_id) or set(files) != {s.path for s in SCENARIOS.values()}:
+        if not re.fullmatch("sha256:[0-9a-f]{64}", image_id) or set(files) not in COMPOSITIONS:
             raise ValueError
         return image_id, files
     except (ValueError, OSError) as error:
@@ -52,8 +82,11 @@ def manifest(test_sha: str) -> tuple[str, dict]:
 
 def publish_catalog(conn, test_sha: str, files: dict) -> None:
     rules_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip()
+    published = [key for key, scenario in SCENARIOS.items() if scenario.path in files]
     with conn.transaction():
-        for key, scenario in SCENARIOS.items():
+        conn.execute("DELETE FROM qa.saved_scenarios WHERE NOT scenario_id = ANY(%s)", (published,))
+        for key in published:
+            scenario = SCENARIOS[key]
             criteria = [{
                 "id": key, "source": "catalog", "requirement": scenario.title,
                 "precondition": "Открыта новая сессия.", "action": scenario.action,
@@ -62,11 +95,9 @@ def publish_catalog(conn, test_sha: str, files: dict) -> None:
             assertions = [{
                 "assertion_id": key, "criterion_id": key, "step": 1, "condition": scenario.expected,
             }]
-            checks = [
-                {"scenario_id": name, "selection": "required", "has_test": True, "reason": reason}
-                for name, reason in (("smoke", "Обязательный минимум"), ("login", "Выбранный сценарий"))
-                if name == "smoke" or name == key
-            ]
+            checks = [{"scenario_id": "smoke", "selection": "required", "has_test": True, "reason": "Обязательный минимум"}]
+            if key != "smoke":
+                checks.append({"scenario_id": key, "selection": "required", "has_test": True, "reason": "Выбранный сценарий"})
             conn.execute("""
                 INSERT INTO qa.saved_scenarios (
                     scenario_id, title, test_sha, file_sha256, path, rules_sha, diff_known, criteria, checks, data, assertions

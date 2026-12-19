@@ -62,6 +62,8 @@ def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, 
             return
         attempt["image"], hashes = sandbox.find_image(attempt["test_sha"])
         scenario = SCENARIOS[attempt["scenario_id"]]
+        if scenario.path not in hashes:
+            raise Blocked("в образе тестов нет файла выбранного сценария")
         attempt["file_sha256"] = hashes[scenario.path]
         output = directory / "results"
         output.mkdir()

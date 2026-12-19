@@ -1,5 +1,7 @@
 import io
 import json
+import os
+import re
 import secrets
 import tarfile
 import tempfile
@@ -10,6 +12,7 @@ from unittest.mock import Mock, patch
 from access import passwords
 from apps.qa.runner import attempt, catalog, checks, registry, sandbox
 
+ROOT = Path(__file__).resolve().parents[4]
 SHA = "a" * 40
 IMAGE = "sha256:" + "b" * 64
 TARGET = {"environment": "stage", "version_no": 1, "commit_sha": SHA, "base_sha": None, "release_ref": None}
@@ -34,6 +37,12 @@ class Inputs(unittest.TestCase):
             {"scenario_id": "tests/login.users.ts"}, {"scenario_id": "smoke; id"},
             {"user_count": False}, {"user_count": 1}, {"user_count": "0"},
             {"scenario_id": "login"}, {"scenario_id": "login", "user_count": 3},
+            {"scenario_id": "auth-session"}, {"scenario_id": "auth-session", "user_count": 2},
+            {"scenario_id": "model-catalog", "user_count": 2},
+            {"scenario_id": "conversation-isolation", "user_count": 1},
+            {"scenario_id": "model-session-boundary", "user_count": 1},
+            {"scenario_id": "model-reload", "user_count": 1}, {"scenario_id": "chat-reply", "user_count": 1},
+            {"scenario_id": "tests/auth-session.users.ts", "user_count": 1},
         ):
             with self.subTest(changes), self.assertRaises(checks.Blocked):
                 attempt.run_attempt(None, **(REQUEST | changes))
@@ -57,6 +66,46 @@ class Inputs(unittest.TestCase):
                 with self.assertRaises(checks.Blocked):
                     sandbox.find_image(SHA)
 
+    def test_manifest_compositions(self):
+        base = [catalog.SCENARIOS[key].path for key in catalog.BASE]
+        full = [scenario.path for scenario in catalog.SCENARIOS.values()]
+        extra = [path for path in full if path not in base]
+        cases = (
+            (base, True), (full, True), (list(reversed(full)), True),
+            (base[:1], False), (base + extra[:1], False), (full[:-1], False), (full + full[:1], False),
+            (base + ["tests/models-api.spec.ts"], False), (full + ["tests/other.users.ts"], False), ([], False),
+        )
+        with tempfile.TemporaryDirectory() as root, patch.object(catalog, "HERE", Path(root)):
+            images = Path(root) / "images"
+            images.mkdir()
+            for paths, valid in cases:
+                with self.subTest(paths=paths):
+                    (images / SHA).write_text(IMAGE + "".join(f"\n{'d' * 64}  {path}" for path in paths))
+                    if valid:
+                        self.assertEqual(catalog.manifest(SHA), (IMAGE, dict.fromkeys(paths, "d" * 64)))
+                    else:
+                        with self.assertRaises(checks.Blocked):
+                            catalog.manifest(SHA)
+            (images / SHA).write_text(IMAGE + "".join(f"\n{'D' * 64}  {path}" for path in full))
+            with self.assertRaises(checks.Blocked):
+                catalog.manifest(SHA)
+
+    def test_scenarios_match_approved_catalog(self):
+        source = Path(os.environ.get("VIBE_CHAT_E2E_DIR") or ROOT.parent / "vibe-chat-e2e") / "specs" / "scenarios.json"
+        if not source.is_file():
+            self.skipTest(f"нет {source}, задайте VIBE_CHAT_E2E_DIR")
+        approved = {item["scenario_id"]: item for item in json.loads(source.read_bytes())["scenarios"]}
+        automated = {key for key, item in approved.items() if item["status"] == "automated"}
+        self.assertEqual(automated, set(catalog.SCENARIOS) - set(catalog.BASE))
+        self.assertTrue(set(catalog.BASE).isdisjoint(approved))
+        for key in automated:
+            with self.subTest(key):
+                item, scenario = approved[key], catalog.SCENARIOS[key]
+                self.assertEqual((scenario.path, scenario.users, scenario.title, scenario.expected),
+                                 (item["test_file"], (item["users"],), item["title"], item["criterion"]))
+        for key in set(approved) - automated:
+            self.assertEqual((approved[key]["test_file"], approved[key]["status"]), (None, "no_test"))
+
     def test_container(self):
         for key, scenario in catalog.SCENARIOS.items():
             args = sandbox.test_args("id", IMAGE, sandbox.ENVIRONMENTS["stage"], scenario)
@@ -79,8 +128,9 @@ class Inputs(unittest.TestCase):
                 "NODE_EXTRA_CA_CERTS=/rootCA.pem",
             ])
             expected = [r"tests/smoke\.spec\.ts$"] if key == "smoke" else [
-                "-c", "playwright.users.config.ts", r"tests/login\.users\.ts$",
+                "-c", "playwright.users.config.ts", re.escape(scenario.path) + "$",
             ]
+            self.assertTrue(key == "smoke" or scenario.path.endswith(".users.ts"))
             self.assertEqual(args[args.index(IMAGE) + 1:], expected)
 
     def test_login_report_not_copied_with_credentials(self):
