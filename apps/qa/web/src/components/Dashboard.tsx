@@ -1,6 +1,6 @@
-import { useId, useState, type FormEvent } from 'react'
+import { useId, useRef, useState, type FormEvent } from 'react'
 import { createTask, getOverview, listRuns, listTasks } from '@/api/client'
-import type { CreateSavedTask, EnvironmentName, Overview, Remaining, Run, Task } from '@/api/types'
+import type { CreateSavedTask, CreateTextTask, EnvironmentName, Overview, Remaining, Run, Task, TaskExample } from '@/api/types'
 import { EnvironmentSelect, LoadProblem, StreamStatus } from '@/components/common'
 import { describeRequest, readyTarget, waitingReason } from '@/lib/describe'
 import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui'
@@ -111,6 +111,112 @@ function Limits({ overview }: { overview: Overview }) {
           <li>{limits.paid_allowed ? 'Платные операции разрешены.' : 'Новые платные операции остановлены владельцем.'}</li>
         </ul>
       )}
+      <h3 className="mt-3 text-sm font-medium">Покрытие каталога</h3>
+      {overview.coverage === null ? (
+        <Muted>Покрытие неизвестно: каталог сценариев не записан или пуст.</Muted>
+      ) : (
+        <p className="text-sm">
+          Проверенный тест есть у {overview.coverage.verified} из {overview.coverage.total} сценариев каталога{' '}
+          <span className="font-mono">{shortSha(overview.coverage.catalog_sha)}</span>.
+        </p>
+      )}
+    </Section>
+  )
+}
+
+function taskLimit(overview: Overview): string {
+  const { limits } = overview
+  if (limits === null) return 'Остаток задач по тексту на сутки неизвестен: данные о лимитах недоступны.'
+  const left = `Осталось задач по тексту на сутки UTC: ${remaining(limits.tasks)}. Сброс: ${formatTime(limits.resets_at)}.`
+  return limits.paid_allowed ? left : `${left} Новые платные операции остановлены владельцем, задача не будет принята.`
+}
+
+function TextForm({ overview, onCreated, onRefresh }: { overview: Overview; onCreated: (task: Task) => void; onRefresh: () => void }) {
+  const textId = useId()
+  const field = useRef<HTMLTextAreaElement>(null)
+  const [environment, setEnvironment] = useState<EnvironmentName | ''>('')
+  const [text, setText] = useState('')
+  const [invalid, setInvalid] = useState<string | null>(null)
+  const action = useAction<CreateTextTask, Task>('create-text', createTask, onCreated)
+  const locked = action.sending || action.awaiting
+
+  const choose = (sample: TaskExample) => {
+    setText(sample.text)
+    setEnvironment(sample.environment)
+    setInvalid(null)
+    field.current?.focus()
+  }
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const target = readyTarget(overview.environments, environment)
+    if (!target || !text.trim()) {
+      setInvalid('Выберите готовую среду и опишите задачу.')
+      return
+    }
+    setInvalid(null)
+    action.submit({ kind: 'text', environment: target.environment, version_no: target.version_no, text })
+  }
+
+  return (
+    <Section id="text-title" title="Новая задача по тексту">
+      <form className="grid gap-3" onSubmit={submit} aria-busy={action.sending} noValidate>
+        {overview.examples.length > 0 && (
+          <div className="grid gap-2">
+            <p className="text-sm">Образцы задач. Выберите образец, при необходимости измените текст и среду, затем отправьте.</p>
+            <ul className="flex flex-wrap gap-2">
+              {overview.examples.map((sample) => (
+                <li key={`${sample.environment}-${sample.text}`}>
+                  <Button variant="outline" disabled={locked} onClick={() => choose(sample)} className="h-auto text-left">
+                    {sample.text} ({sample.environment})
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <EnvironmentSelect
+          environments={overview.environments}
+          value={environment}
+          onChange={setEnvironment}
+          label="Среда задачи"
+          disabled={locked}
+        />
+        <div className="grid gap-1">
+          <label htmlFor={textId} className="text-sm font-medium">
+            Текст задачи
+          </label>
+          <textarea
+            id={textId}
+            ref={field}
+            rows={4}
+            maxLength={4000}
+            className={fieldClass}
+            value={text}
+            disabled={locked}
+            aria-describedby={`${textId}-limit`}
+            onChange={(event) => setText(event.target.value)}
+          />
+          <p id={`${textId}-limit`} className="text-xs text-muted-foreground">
+            {taskLimit(overview)}
+          </p>
+        </div>
+        {invalid && (
+          <p role="alert" className="text-sm text-destructive">
+            {invalid}
+          </p>
+        )}
+        <ActionAlert
+          notice={action.notice}
+          sending={action.sending}
+          onRetry={action.retry}
+          onRefresh={onRefresh}
+          onDismiss={action.dismiss}
+        />
+        <Button type="submit" disabled={locked} className="justify-self-start">
+          {action.sending ? 'Ставим задачу…' : 'Поставить задачу'}
+        </Button>
+      </form>
     </Section>
   )
 }
@@ -198,7 +304,7 @@ function TaskHistory({ tasks }: { tasks: Task[] }) {
   return (
     <Section id="tasks-title" title="История задач">
       {tasks.length === 0 ? (
-        <Muted>Задач пока нет. Запустите сохранённый сценарий, чтобы создать первую.</Muted>
+        <Muted>Задач пока нет. Поставьте задачу по тексту или запустите сохранённый сценарий.</Muted>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -303,10 +409,13 @@ export function Dashboard({ memory, onOpenTask }: { memory: StreamMemory; onOpen
         <>
           <Environments overview={data.overview} />
           <div className="grid gap-4 lg:grid-cols-2">
+            <TextForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} />
             <SavedForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} />
-            <Runner overview={data.overview} />
           </div>
-          <Limits overview={data.overview} />
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Runner overview={data.overview} />
+            <Limits overview={data.overview} />
+          </div>
           <TaskHistory tasks={data.tasks} />
           <RunHistory runs={data.runs} overview={data.overview} />
         </>

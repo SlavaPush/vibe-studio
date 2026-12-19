@@ -14,6 +14,7 @@ from unittest.mock import patch
 import psycopg
 
 from access.tests import test_registry as db
+from apps.qa.changes.reader import Repositories
 from apps.qa.runner import attempt, catalog, checks, registry, sandbox
 
 TESTS = Path(__file__).resolve().parent
@@ -208,10 +209,15 @@ class Containers(DockerCase):
                       "DELETE FROM qa.sessions", "DELETE FROM qa.accepted_actions", "DELETE FROM qa.profiles"):
             with self.subTest(query), self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 self.conn.execute(query)
+        working = str(self.root / "working")
+        repositories = Repositories({"vibe-chat-app": working, "vibe-chat-e2e": working})
+        listed = [item["scenario_id"] for item in json.loads((self.root / "working/specs/scenarios.json").read_text())["scenarios"]]
         for sha, keys in ((self.sha, set(catalog.SCENARIOS)), (self.sha, set(catalog.SCENARIOS)),
                           (self.old_sha, set(catalog.BASE)), (self.sha, set(catalog.SCENARIOS))):
             files = sandbox.find_image(sha)[1]
-            catalog.publish_catalog(self.conn, sha, files)
+            catalog.publish_catalog(self.conn, sha, files, repositories)
+            recorded = self.conn.execute("SELECT catalog_sha, scenario_ids FROM qa.catalog").fetchall()
+            self.assertEqual(recorded, [(sha, listed)] if sha == self.sha else [])
             saved = self.conn.execute("""
                 SELECT scenario_id, title, test_sha, path, file_sha256, checks, criteria FROM qa.saved_scenarios
             """).fetchall()

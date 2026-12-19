@@ -279,9 +279,6 @@ def test_future_operations(user):
     task = user.create()
     run = "/api/runs/" + task["first_run_id"]
     path = "/api/tasks/" + task["id"]
-    user.request("POST", "/api/tasks", {
-        "kind": "text", "environment": "stage", "version_no": 2, "text": "Задача", "idempotency_key": "new-text",
-    }, status=409, error="decision_not_allowed")
     for decision in (
         {"action": "retry"}, {"action": "approve", "plan_version": 1},
         {"action": "answer", "text": "Ответ"}, {"action": "revise", "plan_version": 1, "text": "Правка"},

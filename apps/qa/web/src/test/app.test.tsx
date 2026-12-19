@@ -87,7 +87,7 @@ describe('обзор', () => {
     signedIn(api)
     dashboard(api)
     render(<App />)
-    expect(await screen.findByText('Задач пока нет. Запустите сохранённый сценарий, чтобы создать первую.')).toBeInTheDocument()
+    expect(await screen.findByText('Задач пока нет. Поставьте задачу по тексту или запустите сохранённый сценарий.')).toBeInTheDocument()
     expect(screen.getByText('Запусков пока нет.')).toBeInTheDocument()
   })
 
@@ -116,9 +116,11 @@ describe('обзор', () => {
     expect(await screen.findByText('Данные о лимитах недоступны. Остаток неизвестен.')).toBeInTheDocument()
     expect(screen.getByText('Версия не подтверждена')).toBeInTheDocument()
     expect(screen.queryByText(/у вас 0/)).not.toBeInTheDocument()
-    const option = screen.getByRole('option', { name: /^stage:/ }) as HTMLOptionElement
-    expect(option.disabled).toBe(true)
-    expect(screen.getByRole('option', { name: /^demo-a:/ })).toBeEnabled()
+    expect(screen.getByText(/Остаток задач по тексту на сутки неизвестен/)).toBeInTheDocument()
+    const stage = screen.getAllByRole('option', { name: /^stage:/ }) as HTMLOptionElement[]
+    expect(stage).toHaveLength(2)
+    for (const option of stage) expect(option.disabled).toBe(true)
+    for (const option of screen.getAllByRole('option', { name: /^demo-a:/ })) expect(option).toBeEnabled()
   })
 
   it('ставит сохранённый сценарий с клавиатуры и открывает карточку', async () => {

@@ -214,6 +214,7 @@ def test_expiry_and_registry_timeout(user, db):
 def test_permissions_and_migration(db):
     assert db.execute("SELECT name FROM qa.migrations ORDER BY name").fetchall() == [
         ("0001_qa",), ("0002_queue",), ("0003_results",), ("0004_model_calls",), ("0005_research",),
+        ("0006_planning",),
     ]
     assert db.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_owner'").fetchone() == (False,)
     assert db.execute("""
@@ -254,6 +255,13 @@ def test_permissions_and_migration(db):
         ("qa_runner", "DELETE FROM qa.researches"), ("qa_runner", "UPDATE qa.researches SET target = '{}'"),
         ("qa_runner", "UPDATE qa.researches SET plan_version = 2"),
         ("qa_runner", "UPDATE qa.researches SET task_id = 'tsk_x'"),
+        ("qa_api", "UPDATE qa.tasks SET lease_until = NULL"), ("qa_api", "UPDATE qa.tasks SET target = '{}'"),
+        ("qa_api", "INSERT INTO qa.catalog DEFAULT VALUES"), ("qa_api", "DELETE FROM qa.catalog"),
+        ("qa_api", "UPDATE qa.plans SET checks = '[]'"), ("qa_api", "UPDATE qa.plans SET blocks_if_missing = '{}'"),
+        ("qa_api", "SELECT nextval('qa.task_leases')"), ("qa_runner", "UPDATE qa.tasks SET history = '[]'"),
+        ("qa_runner", "UPDATE qa.tasks SET suspension_seq = 0"), ("qa_runner", "UPDATE qa.tasks SET text = 'x'"),
+        ("qa_runner", "UPDATE qa.plans SET approved_by = NULL"), ("qa_runner", "UPDATE qa.plans SET criteria = '[]'"),
+        ("qa_runner", "UPDATE qa.plans SET blocks_if_missing = '{}'"),
     ):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             registry.run(role, query)

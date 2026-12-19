@@ -4,9 +4,11 @@ import type {
   AttemptStatus,
   CallOutcome,
   Conclusion,
+  CriterionSource,
   EvidenceKind,
   EvidenceStatus,
   Observation,
+  PlanStatus,
   ScenarioCategory,
   ScenarioResultValue,
   EnvironmentStatus,
@@ -98,7 +100,41 @@ export const REASON: Record<string, string> = {
   unsafe: 'файл не прошёл проверку безопасности',
   too_large: 'файл больше допустимого размера',
   expired: 'истёк срок хранения',
+  commit_missing: 'нужного commit нет в локальной копии репозитория чата',
+  not_commit: 'SHA среды не указывает на commit',
+  invalid_sha: 'неверный SHA',
+  invalid_target: 'неверная запись среды в реестре',
+  catalog_missing: 'каталог сценариев не найден',
+  catalog_invalid: 'каталог сценариев повреждён',
+  catalog_duplicate: 'в каталоге сценариев есть повторы',
+  git_failed: 'не удалось прочитать репозиторий Git',
+  repository_invalid: 'локальная копия репозитория недоступна',
+  repository_not_registered: 'репозиторий не зарегистрирован',
+  environment_unavailable: 'среда не зарегистрирована в реестре',
+  paid_operations_stopped: 'новые платные операции остановлены владельцем',
+  model_limit: 'исчерпан лимит обращений или токенов',
+  provider_limit: 'исчерпан лимит расходов у провайдера',
+  model_configuration: 'модель не настроена: нет ключа, цены или подменённых ответов',
+  model_unavailable: 'провайдер отклонил обращение к модели',
+  invalid_response: 'ответ модели не прошёл проверку после повтора',
+  outcome_unknown: 'исход обращения к модели неизвестен, нужна сверка владельцем',
+  internal_error: 'внутренняя ошибка обработчика',
+  result_not_saved: 'ответ модели получен, но результат шага не сохранён; повтор шага создаст новое обращение',
 }
+
+export const PLAN_STATUS: Record<PlanStatus, string> = {
+  proposed: 'Ждёт подтверждения',
+  approved: 'Подтверждён',
+  superseded: 'Заменён',
+}
+
+export const CRITERION_SOURCE: Record<CriterionSource, string> = {
+  text: 'текст задачи',
+  answer: 'ответ автора',
+  catalog: 'каталог сценариев',
+}
+
+export const HISTORY_ACTION = { answer: 'Ответ', revise: 'Правка' } as const
 
 export const ATTEMPT_STATUS: Record<AttemptStatus, string> = {
   running: 'Выполняется',

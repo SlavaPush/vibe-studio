@@ -7,6 +7,7 @@ from pathlib import Path
 CHAT = "vibe-chat-app"
 TESTS = "vibe-chat-e2e"
 SETTINGS = {CHAT: "VIBE_CHAT_APP_DIR", TESTS: "VIBE_CHAT_E2E_DIR"}
+SOURCE = "QA_CHAT_SOURCE"
 CATALOG = "specs/scenarios.json"
 COVERAGE = "coverage-map.json"
 PRODUCT = "specs/product.md"
@@ -94,6 +95,13 @@ class Repositories:
             found, _, kind = line.partition(" ")
             types[sha] = kind if found == sha and kind != "missing" else None
         return types
+
+    def fetch(self, name: str, source: Path, sha: str) -> bool:
+        result = self._git(
+            name, "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "fetch", "--quiet", "--no-tags",
+            "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc", "--", str(source), sha,
+        )
+        return result.returncode == 0
 
     def is_shallow(self, name: str) -> bool:
         result = self._git(name, "rev-parse", "--is-shallow-repository")
@@ -300,6 +308,26 @@ def _diff(repositories: Repositories, commit: str, base: str | None) -> dict:
     if paths is None or history is None:
         return unknown | {"diff_reason": "diff_failed"}
     return {"diff_known": True, "diff_reason": None, "paths": paths, "history": history}
+
+
+def source_from_environment(environ=os.environ) -> Path | None:
+    value = environ.get(SOURCE)
+    if not value:
+        return None
+    path = Path(value)
+    if not path.is_absolute() or path.is_symlink() or not path.is_dir():
+        raise ChangesError("repository_invalid", f"{SOURCE} должен указывать на каталог с абсолютным путём")
+    return path.resolve()
+
+
+def fetch_commit(repositories: Repositories, source: Path | None, sha: str) -> bool:
+    _full_sha(sha, "commit_sha")
+    if repositories.object_types(CHAT, [sha])[sha] is not None:
+        return True
+    if source is None or source == repositories._paths[CHAT]:
+        return False
+    repositories.fetch(CHAT, source, sha)
+    return repositories.object_types(CHAT, [sha])[sha] is not None
 
 
 def read_catalog(repositories: Repositories, test_sha: str) -> dict:

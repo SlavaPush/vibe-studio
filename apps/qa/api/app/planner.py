@@ -1,0 +1,508 @@
+import argparse
+import asyncio
+import json
+import os
+import re
+import signal
+import sys
+import threading
+from contextlib import suppress
+from pathlib import Path
+
+import httpx
+import psycopg
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from apps.qa.changes import reader
+from apps.qa.changes.reader import ChangesError
+from apps.qa.changes.rules import select_checks
+from app import actions, model_calls, queries
+from app.db import access_timeout, many, one
+from app.errors import Error
+from app.schemas import Plan
+
+JOBS = 3
+LEASE = "15 seconds"
+BACKOFF = "5 seconds"
+CHECK_SECONDS = 5
+TICK = 0.5
+MAX_TOKENS = 3000
+TEXT_LIMIT = 1000
+VALUE_LIMIT = 200
+ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+SOURCES = ("text", "answer", "catalog")
+SUPPORTED = (
+    "Выбранная текстовая модель сохраняется после обновления вкладки.",
+    "Неотправленный текст в поле «Сообщение» сохраняется после обновления вкладки.",
+    "Новое название диалога сохраняется после переименования и обновления вкладки.",
+    "Тёмная тема сохраняется после обновления вкладки.",
+    "Список текстовых моделей совпадает с каталогом API.",
+)
+CHANGE_REASONS = (
+    "commit_missing", "not_commit", "invalid_sha", "invalid_target", "catalog_missing", "catalog_invalid",
+    "catalog_duplicate", "git_failed", "repository_invalid", "repository_not_registered",
+)
+FETCH = threading.Lock()
+
+STRING = {"type": "string"}
+NULLABLE = {"type": ["string", "null"]}
+SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["kind", "question", "options", "scenario_id", "criteria", "data", "additions"],
+    "properties": {
+        "kind": {"type": "string", "enum": ["question", "unsupported", "plan"]},
+        "question": NULLABLE,
+        "options": {"type": "array", "items": STRING},
+        "scenario_id": NULLABLE,
+        "criteria": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["id", "source", "requirement", "precondition", "action", "expected", "scope"],
+            "properties": {
+                "id": STRING, "source": {"type": "string", "enum": list(SOURCES)}, "requirement": STRING,
+                "precondition": STRING, "action": STRING, "expected": STRING, "scope": STRING,
+            },
+        }},
+        "data": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["name", "value"],
+            "properties": {"name": STRING, "value": STRING},
+        }},
+        "additions": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["scenario_id", "reason"],
+            "properties": {"scenario_id": STRING, "reason": STRING},
+        }},
+    },
+}
+PROMPT = """Ты составляешь план проверки чата vibe-chat для QA Studio.
+Верни один объект по схеме.
+Поле kind = "question", если из текста и ответов автора нельзя определить ключевое действие или ожидаемый результат,
+либо текст подходит к нескольким сценариям каталога. Тогда question содержит один вопрос, options содержит от 2 до 6
+вариантов ответа из каталога и описания продукта, остальные массивы пусты, scenario_id = null.
+Поле kind = "unsupported", если проверку нельзя выразить операциями из operations или она оценивает качество ответа
+модели. Тогда question объясняет ограничение, остальные массивы пусты, scenario_id = null.
+Поле kind = "plan", если критерий однозначен. Тогда question = null и options пуст. criteria содержит от 1 до 5 критериев
+с уникальными id из строчных латинских букв, цифр, - и _. source равен text, answer или catalog. data содержит
+синтетические значения для теста, имена из строчных латинских букв, цифр и _. scenario_id равен идентификатору
+сценария каталога с trigger = task или rules, который проверяет задача, либо null для нового сценария.
+additions может содержать только сценарии из candidates с непустым обоснованием reason.
+Убрать обязательную проверку нельзя. Не добавляй сценарии с trigger = separate_task."""
+
+
+def plain(value, limit=TEXT_LIMIT):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or CONTROL.search(value.replace("\n", " ")):
+        raise ChangesError("invalid_response", "неверная строка ответа")
+    return value.strip()
+
+
+def compose(kind, text, options):
+    lines = [text, ""]
+    if kind == "question":
+        lines += ["Варианты ответа:", *(f"- {option}" for option in options)]
+    else:
+        lines += ["Доступные проверки:", *(f"- {option}" for option in SUPPORTED)]
+    return "\n".join(lines)
+
+
+def interpret(answer, changes, candidates, task_id):
+    kind = answer["kind"]
+    if kind != "plan":
+        options = [plain(option, VALUE_LIMIT) for option in answer["options"]]
+        if answer["criteria"] or answer["data"] or answer["additions"] or answer["scenario_id"] is not None \
+                or len(options) > 6 or len(set(options)) != len(options) or (kind == "question" and len(options) < 2):
+            raise ChangesError("invalid_response", "вопрос или объяснение не по правилам")
+        return {"kind": kind, "question": compose(kind, plain(answer["question"]), options)}
+    criteria = answer["criteria"]
+    if answer["question"] is not None or answer["options"] or not 1 <= len(criteria) <= 5:
+        raise ChangesError("invalid_response", "план не по правилам")
+    ids = [item["id"] for item in criteria]
+    if len(set(ids)) != len(ids) or not all(ID.fullmatch(value) for value in ids):
+        raise ChangesError("invalid_response", "неверные идентификаторы критериев")
+    criteria = [{key: item[key] if key in ("id", "source") else plain(item[key]) for key in item} for item in criteria]
+    names = [item["name"] for item in answer["data"]]
+    if len(names) > 10 or len(set(names)) != len(names) or not all(NAME.fullmatch(name) for name in names):
+        raise ChangesError("invalid_response", "неверные имена данных")
+    data = {item["name"]: plain(item["value"], VALUE_LIMIT) for item in answer["data"]}
+    scenarios = {item["scenario_id"]: item for item in changes["catalog"]["scenarios"]}
+    scenario = answer["scenario_id"]
+    if scenario is not None and scenarios.get(scenario, {}).get("trigger") not in ("task", "rules"):
+        raise ChangesError("invalid_response", "сценарий задачи не из каталога")
+    additions = answer["additions"]
+    added = [item["scenario_id"] for item in additions]
+    if len(set(added)) != len(added) or not set(added) <= candidates - {scenario}:
+        raise ChangesError("addition_rejected", "добавлять можно только ещё не обязательные сценарии")
+    try:
+        selection = select_checks(changes, scenario, False, additions)
+    except ChangesError as exc:
+        if exc.code == "addition_rejected":
+            raise
+        raise ChangesError("invalid_response", str(exc)) from None
+    checks, blocks = selection["checks"], selection["blocks_if_missing"]
+    if scenario is None:
+        checks.insert(1, {"scenario_id": task_id, "selection": "required",
+                          "reason": "Новый тест задачи: сценария в каталоге нет.", "has_test": False})
+        blocks.insert(1, task_id)
+    return {"kind": kind, "criteria": criteria, "data": data, "checks": checks, "blocks": blocks,
+            "rules_sha": selection["rules_sha"], "caveat": selection["answer_quality_caveat"]}
+
+
+def dialog(task, plans):
+    entries = []
+    for item in task.history:
+        entry = {"action": item.action, "text": item.text}
+        if item.action == "answer":
+            entry["question"] = item.question
+        else:
+            plan = plans.get(item.plan_version)
+            entry["plan"] = plan and {"version": plan["version"], "criteria": plan["criteria"], "data": plan["data"]}
+        entries.append(entry)
+    return entries
+
+
+def request_data(task, changes, required, candidates, plans):
+    history = changes["history"]
+    return {
+        "task": task.text,
+        "history": dialog(task, plans),
+        "environment": changes["target"]["environment"],
+        "diff": {
+            "known": changes["diff_known"], "reason": changes["diff_reason"], "paths": changes["paths"],
+            "commits": [item["subject"] for item in history["commits"]] if history else None,
+        },
+        "catalog": [{key: item[key] for key in ("scenario_id", "title", "criterion", "trigger", "test_state", "preconditions")}
+                    for item in changes["catalog"]["scenarios"]],
+        "required": required,
+        "candidates": sorted(candidates),
+        "operations": list(SUPPORTED),
+        "product": changes["product"],
+    }
+
+
+def prepare(context, target, test_sha):
+    with FETCH:
+        for sha in (target["commit_sha"], target["base_sha"]):
+            if sha:
+                reader.fetch_commit(context.repositories, context.source, sha)
+    return reader.read_changes(target, test_sha, context.repositories)
+
+
+class Context:
+    def __init__(self, dsn, repositories, source, transport):
+        self.dsn = dsn
+        self.repositories = repositories
+        self.source = source
+        self.transport = transport
+        self.mode = "mock" if isinstance(transport, httpx.MockTransport) else "live"
+
+
+async def connect(dsn):
+    return await psycopg.AsyncConnection.connect(
+        dsn, autocommit=True, row_factory=dict_row, connect_timeout=5,
+        options="-c timezone=UTC -c statement_timeout=2000 -c idle_in_transaction_session_timeout=15000",
+    )
+
+
+async def owned(conn, task_id, lease_no):
+    row = await one(conn, """
+        SELECT lease_no = %s AND lease_until > clock_timestamp() AS live FROM qa.tasks WHERE id = %s FOR UPDATE
+    """, (lease_no, task_id))
+    if not row or not row["live"]:
+        return None
+    task = await queries.task(conn, task_id)
+    if task.status != "planning" or task.step != "plan" or task.cancel:
+        return None
+    return task
+
+
+async def fail(conn, task_id, lease_no, reason, version=None):
+    async with conn.transaction():
+        task = await owned(conn, task_id, lease_no)
+        if task and (version is None or task.version == version) and await model_calls.check_access(conn, task):
+            await model_calls.fail(conn, task, reason)
+
+
+async def begin(conn, context, task_id, lease_no):
+    async with conn.transaction():
+        task = await owned(conn, task_id, lease_no)
+        if not task or not await model_calls.check_access(conn, task):
+            return None, None, None
+        if task.mode != context.mode:
+            await model_calls.fail(conn, task, "model_configuration")
+            return None, None, None
+        if await one(conn, """
+            SELECT 1 FROM qa.model_calls WHERE task_id = %s AND task_version = %s AND purpose = 'plan' AND state = 'ok'
+        """, (task_id, task.version)):
+            await model_calls.fail(conn, task, "result_not_saved")
+            return None, None, None
+        async with access_timeout():
+            target = await one(conn, """
+                SELECT environment, version_no, commit_sha, base_sha, release_ref
+                FROM environments.current() WHERE environment = %s
+            """, (task.target.environment,))
+        catalog = await one(conn, "SELECT catalog_sha FROM qa.catalog")
+        if target is None or catalog is None:
+            await model_calls.fail(conn, task, "environment_unavailable" if target is None else "catalog_missing")
+            return None, None, None
+        if target != task.target.model_dump():
+            await conn.execute("""
+                UPDATE qa.tasks SET target = %s, version = version + 1, updated_at = clock_timestamp() WHERE id = %s
+            """, (Jsonb(target), task_id))
+            await actions.event(conn, None, task_id, "task_changed", task_id, "planning", "Версия среды прочитана заново.")
+        revised = {item.plan_version for item in task.history if item.action == "revise"}
+        plans = await many(conn, """
+            SELECT version, criteria, data FROM qa.plans WHERE task_id = %s AND version = ANY(%s)
+        """, (task_id, sorted(revised)))
+        return await queries.task(conn, task_id), catalog["catalog_sha"], {row["version"]: row for row in plans}
+
+
+def guard(context, lease_no):
+    async def check(conn, task):
+        row = await one(conn, """
+            SELECT lease_no = %s AND lease_until > clock_timestamp() AS live FROM qa.tasks WHERE id = %s
+        """, (lease_no, task.id))
+        return bool(row and row["live"]) and task.mode == context.mode and (task.status, task.step) == ("planning", "plan") \
+            and not task.cancel
+    return check
+
+
+async def save(conn, task_id, result, changes):
+    if result["kind"] != "plan":
+        await conn.execute("""
+            UPDATE qa.tasks SET status = 'needs_input', step = NULL, question = %s, reason = NULL,
+                   version = version + 1, updated_at = clock_timestamp(), lease_until = NULL WHERE id = %s
+        """, (result["question"], task_id))
+        detail = "Нужен ответ автора." if result["kind"] == "question" else "Проверка не поддерживается."
+        await actions.event(conn, None, task_id, "task_changed", task_id, "needs_input", detail)
+        return
+    plan = await one(conn, """
+        INSERT INTO qa.plans (task_id, version, status, target, test_sha, rules_sha, diff_known, criteria, checks,
+                              data, blocks_if_missing, answer_quality_caveat)
+        SELECT %s, coalesce(max(version), 0) + 1, 'proposed', %s, %s, %s, %s, %s, %s, %s, %s, %s
+        FROM qa.plans WHERE task_id = %s RETURNING *
+    """, (task_id, Jsonb(changes["target"]), changes["test_sha"], result["rules_sha"], changes["diff_known"],
+          Jsonb(result["criteria"]), Jsonb(result["checks"]), Jsonb(result["data"]), result["blocks"],
+          result["caveat"], task_id))
+    Plan.model_validate(plan)
+    await actions.event(conn, None, task_id, "plan_changed", f"{task_id}/{plan['version']}", "proposed", "Составлен план.")
+    await conn.execute("""
+        UPDATE qa.tasks SET status = 'awaiting_approval', step = NULL, plan_version = %s, question = NULL,
+               reason = NULL, version = version + 1, updated_at = clock_timestamp(), lease_until = NULL
+        WHERE id = %s
+    """, (plan["version"], task_id))
+    await actions.event(conn, None, task_id, "task_changed", task_id, "awaiting_approval", "Нужно подтверждение.")
+
+
+async def plan_task(conn, context, task_id, lease_no):
+    task, test_sha, plans = await begin(conn, context, task_id, lease_no)
+    if not task:
+        return
+    target = task.target.model_dump()
+    try:
+        changes = await asyncio.to_thread(prepare, context, target, test_sha)
+        base = select_checks(changes, None, False)
+    except ChangesError as exc:
+        await fail(conn, task_id, lease_no, exc.code if exc.code in CHANGE_REASONS else "catalog_invalid", task.version)
+        return
+    required = [item["scenario_id"] for item in base["checks"] if item["selection"] == "required"]
+    candidates = {item["scenario_id"] for item in changes["catalog"]["scenarios"]
+                  if item["trigger"] == "rules" and item["scenario_id"] not in required}
+    data = request_data(task, changes, required, candidates, plans)
+
+    async def apply(conn, task, answer, record):
+        await save(conn, task_id, interpret(answer, changes, candidates, task_id), changes)
+
+    try:
+        await model_calls.call_model(
+            conn, "plan", task_id, task.author.id, PROMPT, SCHEMA, MAX_TOKENS, data=data,
+            validate=lambda value: interpret(value, changes, candidates, task_id), transport=context.transport,
+            version=task.version, guard=guard(context, lease_no), apply=apply,
+        )
+    except Error as exc:
+        if exc.code == "access_unavailable":
+            raise
+        if exc.code not in ("decision_not_allowed", "result_not_saved"):
+            await fail(conn, task_id, lease_no, exc.code, task.version)
+
+
+async def job(context, task_id, lease_no):
+    async with await connect(context.dsn) as conn:
+        backoff = False
+        try:
+            await plan_task(conn, context, task_id, lease_no)
+        except (Error, psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable):
+            backoff = True
+            print(f"Планирование {task_id} отложено: реестр или база недоступны.", file=sys.stderr)
+        except Exception as error:
+            print(f"Ошибка планирования {task_id}: {type(error).__name__}", file=sys.stderr)
+            await fail(conn, task_id, lease_no, "internal_error")
+        finally:
+            if not conn.closed:
+                await conn.execute("""
+                    UPDATE qa.tasks SET lease_until = CASE WHEN %s THEN clock_timestamp() + %s::interval END
+                    WHERE id = %s AND lease_no = %s AND lease_until IS NOT NULL
+                """, (backoff, BACKOFF, task_id, lease_no))
+
+
+async def claim(conn, busy):
+    return await one(conn, f"""
+        UPDATE qa.tasks SET lease_no = nextval('qa.task_leases'), lease_until = clock_timestamp() + interval '{LEASE}'
+        WHERE id = (
+            SELECT id FROM qa.tasks t
+            WHERE kind = 'text' AND status = 'planning' AND step = 'plan' AND NOT id = ANY(%s)
+              AND (lease_until IS NULL OR lease_until < clock_timestamp())
+              AND NOT EXISTS (SELECT FROM qa.cancellations c WHERE c.task_id = t.id)
+            ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+        ) RETURNING id, lease_no
+    """, (list(busy),))
+
+
+async def renew(conn, jobs):
+    if not jobs:
+        return
+    await conn.execute(f"""
+        UPDATE qa.tasks SET lease_until = clock_timestamp() + interval '{LEASE}'
+        WHERE lease_no = ANY(%s) AND lease_until > clock_timestamp() AND status = 'planning'
+    """, ([lease for lease, _ in jobs.values()],))
+
+
+async def check_waiting(conn):
+    pending = await many(conn, """
+        SELECT id FROM qa.tasks t
+        WHERE kind = 'text' AND status IN ('planning', 'needs_input', 'awaiting_approval', 'generating', 'failed')
+          AND NOT EXISTS (SELECT FROM qa.cancellations c WHERE c.task_id = t.id)
+          AND NOT EXISTS (SELECT FROM qa.researches r WHERE r.task_id = t.id AND r.status IN ('waiting', 'running'))
+        ORDER BY created_at, id
+    """)
+    for row in pending:
+        async with conn.transaction():
+            task = await queries.task(conn, row["id"], lock=True)
+            if task.status not in ("ready", "cancelled") and not task.cancel:
+                await model_calls.check_access(conn, task)
+
+
+async def serve(context, stop: asyncio.Event):
+    async with await connect(context.dsn) as conn:
+        if not (await one(conn, "SELECT pg_try_advisory_lock(hashtext('qa.planner')) AS free"))["free"]:
+            raise SystemExit("Обработчик планирования уже работает.")
+        await conn.execute("UPDATE qa.tasks SET lease_until = NULL WHERE lease_until IS NOT NULL")
+        jobs = {}
+        next_check = 0
+        loop = asyncio.get_running_loop()
+        try:
+            while not stop.is_set():
+                try:
+                    if loop.time() >= next_check:
+                        await model_calls.recover_calls(conn)
+                        await check_waiting(conn)
+                        next_check = loop.time() + CHECK_SECONDS
+                    await renew(conn, jobs)
+                    for task_id in [key for key, (_, running) in jobs.items() if running.done()]:
+                        _, running = jobs.pop(task_id)
+                        if not running.cancelled() and running.exception():
+                            error = running.exception()
+                            print(f"Ошибка планирования {task_id}: {type(error).__name__}", file=sys.stderr)
+                    while len(jobs) < JOBS and (row := await claim(conn, jobs)):
+                        jobs[row["id"]] = (row["lease_no"], asyncio.create_task(job(context, row["id"], row["lease_no"])))
+                except (Error, psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable):
+                    print("Реестр или база недоступны. Повтор через секунду.", file=sys.stderr)
+                    next_check = 0
+                try:
+                    await asyncio.wait_for(stop.wait(), TICK)
+                except TimeoutError:
+                    pass
+        finally:
+            for _, running in jobs.values():
+                running.cancel()
+            await asyncio.gather(*(running for _, running in jobs.values()), return_exceptions=True)
+            if not conn.closed:
+                with suppress(Error, psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable):
+                    await model_calls.recover_calls(conn)
+                await conn.execute("SELECT pg_advisory_unlock(hashtext('qa.planner'))")
+
+
+def load_mock(path: Path):
+    try:
+        if path.stat().st_size > 1048576:
+            raise ValueError
+        rules = json.loads(path.read_bytes())["rules"]
+        if not isinstance(rules, list) or not rules:
+            raise ValueError
+        for rule in rules:
+            if set(rule) != {"match", "answers"} or not isinstance(rule["match"], str) or not rule["match"].strip() \
+                    or not isinstance(rule["answers"], list) or not rule["answers"]:
+                raise ValueError
+            for entry in rule["answers"]:
+                if not isinstance(entry, dict) or (set(entry) - {"delay"}) not in ({"answer"}, {"status", "body"}) \
+                        or not isinstance(entry.get("delay", 0), (int, float)):
+                    raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        raise SystemExit("Файл подменённых ответов не найден или не соответствует формату.") from None
+    return rules
+
+
+def mock_transport(rules):
+    used = [0] * len(rules)
+
+    async def handle(request):
+        body = json.loads(request.content)
+        anthropic = "messages" in body
+        data = json.loads(body["messages"][0]["content"] if anthropic else body["input"])
+        latest = (data["history"][-1]["text"] if data["history"] else data["task"]).casefold()
+        index = next((i for i, rule in enumerate(rules) if rule["match"].casefold() in latest), None)
+        if index is None:
+            return httpx.Response(404, json={"error": {"type": "not_found_error", "message": "mock"}})
+        answers = rules[index]["answers"]
+        entry = answers[min(used[index], len(answers) - 1)]
+        used[index] += 1
+        await asyncio.sleep(entry.get("delay", 0))
+        if "answer" not in entry:
+            return httpx.Response(entry["status"], json=entry["body"])
+        text = json.dumps(entry["answer"], ensure_ascii=False)
+        tokens = len(request.content) // 4, len(text) // 4
+        if anthropic:
+            return httpx.Response(200, headers={"request-id": "mock"}, json={
+                "stop_reason": "end_turn", "content": [{"type": "text", "text": text}],
+                "usage": {"input_tokens": tokens[0], "cache_read_input_tokens": 0, "output_tokens": tokens[1]},
+            })
+        return httpx.Response(200, headers={"x-request-id": "mock"}, json={
+            "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}],
+            "usage": {"input_tokens": tokens[0], "input_tokens_details": {"cached_tokens": 0}, "output_tokens": tokens[1]},
+        })
+
+    return httpx.MockTransport(handle)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Обработчик планирования QA Studio", allow_abbrev=False)
+    parser.add_argument("--mock-answers", type=Path, help="файл подменённых ответов модели для режима mock")
+    args = parser.parse_args()
+    dsn = os.environ.pop("DATABASE_URL", "")
+    if not dsn:
+        parser.error("не задана переменная DATABASE_URL")
+    try:
+        repositories = reader.Repositories.from_environment()
+        source = reader.source_from_environment()
+    except ChangesError as exc:
+        parser.error(str(exc))
+    transport = mock_transport(load_mock(args.mock_answers)) if args.mock_answers else None
+    context = Context(dsn, repositories, source, transport)
+
+    async def run():
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            loop.add_signal_handler(number, stop.set)
+        await serve(context, stop)
+
+    try:
+        asyncio.run(run())
+    except psycopg.Error as error:
+        print(f"Ошибка PostgreSQL ({error.sqlstate or 'нет соединения'})", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

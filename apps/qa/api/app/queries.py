@@ -102,6 +102,22 @@ CHAT_QUOTA = """
 """
 
 
+COVERAGE = """
+    SELECT jsonb_build_object('catalog_sha', c.catalog_sha, 'total', cardinality(c.scenario_ids), 'verified', (
+        SELECT count(*) FROM unnest(c.scenario_ids) AS s(id)
+        WHERE EXISTS (SELECT FROM qa.saved_scenarios v WHERE v.scenario_id = s.id AND v.test_sha = c.catalog_sha)
+           OR EXISTS (SELECT FROM qa.tests t JOIN qa.plans p ON p.task_id = t.task_id AND p.version = t.plan_version
+                      WHERE t.status = 'verified' AND t.scenario_id = s.id AND p.test_sha = c.catalog_sha)
+    )) FROM qa.catalog c
+"""
+EXAMPLES = [
+    {"text": "Проверь сохранение модели", "environment": "demo-a"},
+    {"text": "После обновления вкладки должна остаться выбранная текстовая модель.", "environment": "demo-a"},
+    {"text": "Неотправленный текст в поле «Сообщение» должен остаться после обновления вкладки.", "environment": "stage"},
+    {"text": "Проверь, что чат правильно отвечает на вопросы", "environment": "stage"},
+]
+
+
 async def overview(conn, participant_id):
     async with access_timeout():
         row = await one(conn, f"""
@@ -119,6 +135,7 @@ async def overview(conn, participant_id):
                 SELECT scenario_id, title, test_sha, file_sha256, checks FROM qa.saved_scenarios ORDER BY scenario_id
             )
             SELECT (SELECT coalesce(max(event_id), 0) FROM qa.events) AS last_event_id,
+                   ({COVERAGE}) AS coverage,
                    ARRAY(SELECT to_jsonb(v) FROM versions v ORDER BY environment DESC) AS environments,
                    CASE WHEN heartbeat IS NULL OR heartbeat < statement_timestamp() - interval '10 seconds'
                           THEN 'offline'
@@ -135,7 +152,7 @@ async def overview(conn, participant_id):
     return Overview(
         last_event_id=row["last_event_id"], environments=[environment_status(env) for env in row["environments"]],
         runner=row["runner"], queue=row["queue"], stage_holder=row["stage_holder"], saved=row["saved"],
-        examples=[], comparison=None, coverage=None,
+        examples=EXAMPLES, comparison=None, coverage=row["coverage"],
         limits=None if row["paid_allowed"] is None else {
             key: row[key] for key in ("paid_allowed", "resets_at", "tasks", "chat_reply")
         },

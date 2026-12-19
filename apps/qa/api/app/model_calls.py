@@ -66,7 +66,23 @@ async def recover_calls(conn, task_id=None):
                     await fail(conn, task, "outcome_unknown")
 
 
-async def reserve(conn, task_id, participant_id, purpose, model, body, max_tokens, transport, version):
+class Expired(Exception):
+    pass
+
+
+async def allowed(conn, task, guard):
+    return guard is None or await guard(conn, task)
+
+
+async def reserve(conn, task_id, participant_id, purpose, model, body, max_tokens, transport, version, guard=None):
+    try:
+        return await reserve_once(conn, task_id, participant_id, purpose, model, body, max_tokens, transport,
+                                  version, guard)
+    except Expired:
+        return None
+
+
+async def reserve_once(conn, task_id, participant_id, purpose, model, body, max_tokens, transport, version, guard):
     reserved_input = len(json.dumps(body, ensure_ascii=False, allow_nan=False).encode()) + 1024
     async with conn.transaction():
         task = await queries.task(conn, task_id, lock=True)
@@ -74,7 +90,7 @@ async def reserve(conn, task_id, participant_id, purpose, model, body, max_token
             raise Error("forbidden_not_owner")
         if task.kind != "text" or task.mode == "none" or (version is not None and task.version != version):
             raise Error("decision_not_allowed")
-        if not await check_access(conn, task):
+        if not await allowed(conn, task, guard) or not await check_access(conn, task):
             return None
         await actions.check_paid(conn)
         await conn.execute("SELECT pg_advisory_xact_lock(hashtext('qa.model_calls'))")
@@ -117,22 +133,29 @@ async def reserve(conn, task_id, participant_id, purpose, model, body, max_token
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, client_id
         """, (task_id, task.version, participant_id, purpose, model.provider, model.name, providers.PRICE_VERSION,
               model.input_price, model.cached_price, model.output_price, reserved_input, max_tokens))
+        if not await allowed(conn, task, guard):
+            raise Expired
         await conn.execute("SELECT pg_advisory_lock(-%s::bigint)", (call["id"],))
         return call["id"], call["client_id"], task.version, key
 
 
-async def before_send(conn, task_id, version, call_id):
+async def before_send(conn, task_id, version, call_id, guard=None):
     try:
         async with conn.transaction():
             task = await queries.task(conn, task_id, lock=True)
-            if task.version != version or not await check_access(conn, task):
+            if task.version != version or not await allowed(conn, task, guard) or not await check_access(conn, task):
                 await finish(conn, call_id, providers.Result("decision_not_allowed"), "cancelled")
                 return False
             await actions.check_paid(conn)
             sent = await conn.execute("""
                 UPDATE qa.model_calls SET state = 'sent' WHERE id = %s AND state = 'reserved'
             """, (call_id,))
+            if sent.rowcount == 1 and not await allowed(conn, task, guard):
+                raise Expired
             return sent.rowcount == 1
+    except Expired:
+        await finish(conn, call_id, providers.Result("decision_not_allowed"), "cancelled")
+        return False
     except Error as exc:
         await finish(conn, call_id, providers.Result(exc.code), "cancelled")
         raise
@@ -159,23 +182,37 @@ async def wait_response(conn, task_id, version, request):
                 await pending
 
 
+async def settle(conn, task_id, version, call_id, result, state, error, final, guard, apply):
+    async with conn.transaction():
+        task = await queries.task(conn, task_id, lock=True)
+        record = await finish(conn, call_id, result, state)
+        current = (record and task.version == version and await allowed(conn, task, guard)
+                   and await check_access(conn, task))
+        if current and error and final:
+            await fail(conn, task, error)
+        if current and not error and apply:
+            await apply(conn, task, result.answer, record)
+        return record, current
+
+
 async def call_model(conn, purpose, task_id, participant_id, prompt, schema, max_tokens, *,
-                     data, validate=None, transport=None):
+                     data, validate=None, transport=None, version=None, guard=None, apply=None):
     if not conn.autocommit or conn.info.transaction_status != TransactionStatus.IDLE:
         raise Error("model_configuration")
     if purpose not in ("plan", "research", "verify", "explain") or type(max_tokens) is not int or max_tokens <= 0:
         raise Error("validation_error")
     validator = providers.validator(schema)
     await recover_calls(conn, task_id)
-    model, version, correction = providers.PRIMARY, None, None
+    model, correction = providers.PRIMARY, None
     while True:
         body = providers.payload(model, prompt, data, schema, max_tokens, correction)
-        reservation = await reserve(conn, task_id, participant_id, purpose, model, body, max_tokens, transport, version)
+        reservation = await reserve(conn, task_id, participant_id, purpose, model, body, max_tokens, transport,
+                                    version, guard)
         if not reservation:
             raise Error("decision_not_allowed")
         call_id, client_id, version, key = reservation
         try:
-            if not await before_send(conn, task_id, version, call_id):
+            if not await before_send(conn, task_id, version, call_id, guard):
                 raise Error("decision_not_allowed")
             response = await wait_response(conn, task_id, version, providers.send(model, key, client_id, body, transport))
             result = (providers.parse(response, model.provider, key, validator, validate)
@@ -185,12 +222,14 @@ async def call_model(conn, purpose, task_id, participant_id, prompt, schema, max
             fallback = purpose != "explain" and not correction and reason in REJECTED and model != providers.FALLBACK
             error = "invalid_response" if reason in RETRY else "model_unavailable" if reason in REJECTED else reason
             state = "ok" if not reason else "unknown" if reason == "outcome_unknown" else "failed"
-            async with conn.transaction():
-                task = await queries.task(conn, task_id, lock=True)
-                record = await finish(conn, call_id, result, state)
-                current = record and task.version == version and await check_access(conn, task)
-                if current and error and not (retry or fallback):
-                    await fail(conn, task, error)
+            final = not (retry or fallback)
+            try:
+                record, current = await settle(conn, task_id, version, call_id, result, state, error, final, guard, apply)
+            except Exception:
+                if conn.closed or conn.broken or not apply or error:
+                    raise
+                await settle(conn, task_id, version, call_id, result, state, "result_not_saved", True, guard, None)
+                raise Error("result_not_saved") from None
             if not current:
                 raise Error("decision_not_allowed")
             if retry:

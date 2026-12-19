@@ -115,6 +115,8 @@ class Edit(Model):
     text: Text
     actor: Actor
     at: AwareDatetime = Field(strict=False)
+    question: str | None = None
+    plan_version: PositiveInt | None = None
 
 
 class Task(Model):
@@ -180,6 +182,8 @@ class Plan(Checks):
     diff_known: bool
     criteria: list[Criterion] = Field(min_length=1)
     data: dict[str, str]
+    blocks_if_missing: list[Scenario]
+    answer_quality_caveat: str | None
 
 
 class Assertion(Model):
