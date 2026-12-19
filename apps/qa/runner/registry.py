@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import psycopg
+from psycopg.rows import tuple_row
 
 from access import passwords
 from .checks import Blocked, now
@@ -94,8 +95,8 @@ def create_users(conn, directory: Path, environment: str, count: int, lease: Lea
 
 
 def revoke_pending(conn, attempt_id: str | None = None) -> None:
-    with conn.transaction():
-        rows = conn.execute("""
+    with conn.transaction(), conn.cursor(row_factory=tuple_row) as cursor:
+        rows = cursor.execute("""
             SELECT account_id FROM qa.attempt_users
             WHERE revoked_at IS NULL AND (%s::text IS NULL OR attempt_id = %s) FOR UPDATE
         """, (attempt_id, attempt_id)).fetchall()

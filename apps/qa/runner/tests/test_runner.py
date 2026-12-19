@@ -70,8 +70,11 @@ class Inputs(unittest.TestCase):
         base = [catalog.SCENARIOS[key].path for key in catalog.BASE]
         full = [scenario.path for scenario in catalog.SCENARIOS.values()]
         extra = [path for path in full if path not in base]
+        research = sorted(catalog.RESEARCH_FILES)
         cases = (
             (base, True), (full, True), (list(reversed(full)), True),
+            (full + research, True), (base + research, True), (research, False),
+            (full + research[:1], False), (full + research + ["research/other.mjs"], False),
             (base[:1], False), (base + extra[:1], False), (full[:-1], False), (full + full[:1], False),
             (base + ["tests/models-api.spec.ts"], False), (full + ["tests/other.users.ts"], False), ([], False),
         )
@@ -105,6 +108,23 @@ class Inputs(unittest.TestCase):
                                  (item["test_file"], (item["users"],), item["title"], item["criterion"]))
         for key in set(approved) - automated:
             self.assertEqual((approved[key]["test_file"], approved[key]["status"]), (None, "no_test"))
+
+    def test_research_container(self):
+        args = sandbox.research_args("rsh_id", IMAGE, sandbox.ENVIRONMENTS["demo-a"])
+        for flag, expected in (
+            ("--network", "qa-rsh_id"), ("--cap-drop", "ALL"), ("--user", "1001:1001"), ("--pull", "never"),
+            ("--memory", "2g"), ("--pids-limit", "512"), ("--log-driver", "none"), ("--label", f"{sandbox.LABEL}=rsh_id"),
+        ):
+            self.assertEqual(args[args.index(flag) + 1], expected)
+        self.assertTrue({"--read-only", "-i", "--init", "no-new-privileges"} <= set(args))
+        self.assertFalse({"-t", "--tty", "--entrypoint", "-v", "-p", "--privileged", "--env-file"} & set(args))
+        self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--mount"],
+                         [f"type=bind,source={sandbox.ROOT_CA},target=/rootCA.pem,readonly"])
+        self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--env"], [
+            "HOME=/tmp", "TMPDIR=/tmp", "BASE_URL=https://demo-a.test", "PROXY_SERVER=http://proxy:3128",
+            "NODE_EXTRA_CA_CERTS=/rootCA.pem",
+        ])
+        self.assertEqual(args[args.index(IMAGE) + 1:], ["research"])
 
     def test_container(self):
         for key, scenario in catalog.SCENARIOS.items():

@@ -13,6 +13,7 @@ PERMANENT = [
     "tests/auth-session.users.ts", "tests/conversation-isolation.users.ts",
     "tests/model-catalog.users.ts", "tests/model-session-boundary.users.ts",
 ]
+RESEARCH = ["research/protocol.mjs", "research/explore.mjs"]
 ENV = {
     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_AUTHOR_NAME": "QA", "GIT_AUTHOR_EMAIL": "qa@example.invalid",
@@ -64,6 +65,18 @@ class BuildTests(unittest.TestCase):
         code, lines, digests = self.build(BASE + PERMANENT)
         self.assertEqual(code, 0)
         self.assertEqual(lines, [IMAGE] + [f"{digests[name]}  {name}" for name in BASE + PERMANENT])
+
+    def test_research_program(self):
+        code, lines, digests = self.build(BASE + PERMANENT + RESEARCH)
+        self.assertEqual(code, 0)
+        self.assertEqual(lines, [IMAGE] + [f"{digests[name]}  {name}" for name in BASE + PERMANENT + RESEARCH])
+
+    def test_partial_research_rejected(self):
+        for present in RESEARCH:
+            with self.subTest(present):
+                code, lines, _ = self.build(BASE + PERMANENT + [present])
+                self.assertNotEqual(code, 0)
+                self.assertIsNone(lines)
 
     def test_partial_composition_rejected(self):
         for missing in PERMANENT:

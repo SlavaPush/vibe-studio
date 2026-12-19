@@ -311,6 +311,12 @@ def permission_calls():
         ),
         "environments.renew_stage(text)": ("SELECT environments.renew_stage('run_test')", None, {"qa_runner"}),
         "environments.release_stage(text)": ("SELECT environments.release_stage('run_test')", None, {"qa_runner"}),
+        "environments.request_research(text,text)": (
+            "SELECT environments.request_research('tsk_test', 'Участник')", None, {"qa_runner"},
+        ),
+        "environments.take_research(bigint)": ("SELECT environments.take_research(0)", None, {"qa_runner"}),
+        "environments.renew_research(bigint)": ("SELECT environments.renew_research(0)", None, {"qa_runner"}),
+        "environments.release_research(bigint)": ("SELECT environments.release_research(0)", None, {"qa_runner"}),
         "environments.register(text,text,text,text,text,text)": (
             "SELECT environments.register('demo-a', 'https://demo-a.test', %s, %s, 'register', NULL)",
             (sha(), sha()),
@@ -875,6 +881,80 @@ class Environments(RegistryCase):
         self.assertEqual(self.version("demo-a", demo_version), (a, b, "register", None, "admin"))
         current = run("qa_api", "SELECT environment, version_no, url, commit_sha, base_sha FROM environments.current() ORDER BY 1")
         self.assertEqual(current, [("demo-a", demo_version, demo_url, a, b), ("stage", 8, other_url, a, c)])
+
+
+class StageResearch(RegistryCase):
+    def call(self, query, params=None):
+        return run("qa_runner", query, params)[0][0]
+
+    def queue(self):
+        return run("qa_runner", "SELECT kind, object_id, state FROM environments.stage_queue()")
+
+    def lease(self, request):
+        return run("registry_owner", "SELECT state, lease_until > clock_timestamp() FROM environments.stage_requests"
+                                     " WHERE request_no = %s", (request,))[0]
+
+    def tearDown(self):
+        run("registry_owner", "UPDATE environments.stage_requests SET state = 'released', lease_until = NULL"
+                              " WHERE state <> 'released'")
+
+    def test_order_with_runs(self):
+        self.assertTrue(self.call("SELECT environments.take_stage('run_first', 'Участник')"))
+        research = self.call("SELECT environments.request_research('tsk_one', 'Автор')")
+        self.assertFalse(self.call("SELECT environments.take_research(%s)", (research,)))
+        self.assertFalse(self.call("SELECT environments.take_stage('run_second', 'Участник')"))
+        run("qa_runner", "SELECT environments.release_stage('run_first')")
+        self.assertFalse(self.call("SELECT environments.take_stage('run_second', 'Участник')"))
+        self.assertTrue(self.call("SELECT environments.take_research(%s)", (research,)))
+        self.assertFalse(self.call("SELECT environments.take_research(%s)", (research,)))
+        self.assertEqual(self.queue(), [("research", "tsk_one", "held"), ("run", "run_second", "waiting")])
+        self.assertTrue(self.call("SELECT environments.renew_research(%s)", (research,)))
+        self.assertTrue(self.call("SELECT environments.release_research(%s)", (research,)))
+        self.assertFalse(self.call("SELECT environments.release_research(%s)", (research,)))
+        self.assertTrue(self.call("SELECT environments.take_stage('run_second', 'Участник')"))
+
+    def test_single_request_and_owner(self):
+        first = self.call("SELECT environments.request_research('tsk_two', 'Автор')")
+        self.assertSqlstate("55006", "qa_runner", "SELECT environments.request_research('tsk_two', 'Автор')")
+        other = self.call("SELECT environments.request_research('tsk_three', 'Автор')")
+        self.assertFalse(self.call("SELECT environments.take_research(%s)", (other,)))
+        self.assertTrue(self.call("SELECT environments.take_research(%s)", (first,)))
+        self.assertFalse(self.call("SELECT environments.renew_research(%s)", (other,)))
+        self.assertFalse(self.call("SELECT environments.take_stage('run_waiting', 'Участник')"))
+        waiting = run("registry_owner", "SELECT request_no FROM environments.stage_requests"
+                                        " WHERE kind = 'run' AND object_id = 'run_waiting'")[0][0]
+        self.assertFalse(self.call("SELECT environments.release_research(%s)", (waiting,)))
+        self.assertEqual(self.queue()[-1], ("run", "run_waiting", "waiting"))
+        self.assertEqual(self.lease(first), ("held", True))
+        self.assertTrue(self.call("SELECT environments.release_research(%s)", (other,)))
+        self.assertEqual(self.lease(first), ("held", True))
+        self.assertTrue(self.call("SELECT environments.release_research(%s)", (first,)))
+        again = self.call("SELECT environments.request_research('tsk_two', 'Автор')")
+        self.assertNotEqual(again, first)
+        self.assertFalse(self.call("SELECT environments.renew_research(%s)", (first,)))
+        self.assertFalse(self.call("SELECT environments.take_research(%s)", (again,)))
+        run("qa_runner", "SELECT environments.release_stage('run_waiting')")
+        self.assertTrue(self.call("SELECT environments.take_research(%s)", (again,)))
+
+    def test_expired_lease_not_renewed_or_taken(self):
+        request = self.call("SELECT environments.request_research('tsk_four', 'Автор')")
+        self.assertTrue(self.call("SELECT environments.take_research(%s)", (request,)))
+        run("registry_owner", "UPDATE environments.stage_requests SET lease_until = clock_timestamp()"
+                              " WHERE request_no = %s", (request,))
+        self.assertFalse(self.call("SELECT environments.renew_research(%s)", (request,)))
+        self.assertFalse(self.call("SELECT environments.take_research(%s)", (request,)))
+        self.assertFalse(self.call("SELECT environments.take_stage('run_late', 'Участник')"))
+        self.assertEqual(self.lease(request), ("held", False))
+
+    def test_invalid_arguments(self):
+        for query in ("SELECT environments.request_research(NULL, 'Автор')",
+                      "SELECT environments.request_research('run_one', 'Автор')",
+                      "SELECT environments.request_research('tsk_one', '')",
+                      "SELECT environments.request_research('tsk_one', NULL)",
+                      "SELECT environments.take_research(NULL)"):
+            with self.subTest(query):
+                self.assertSqlstate("22023", "qa_runner", query)
+        self.assertEqual(self.queue(), [])
 
 
 class Journal(RegistryCase):

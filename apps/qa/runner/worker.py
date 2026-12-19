@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import psycopg
 from psycopg.rows import dict_row, tuple_row
 
-from . import attempt, queue, registry, results, sandbox
+from . import attempt, queue, registry, research, results, sandbox
 from .catalog import SCENARIOS
 from .checks import Blocked
 
@@ -36,7 +36,7 @@ def recover(conn, browser, shutdown):
     while not shutdown.is_set():
         try:
             queue.check_pending(conn)
-            if attempt.recover(browser):
+            if attempt.recover(browser) or research.recover(browser):
                 raise Blocked("не удалось очистить ресурсы исполнителя")
             queue.check_pending(conn, recovering=True)
             results.maintain(conn, attempt.ATTEMPTS)
@@ -70,6 +70,7 @@ def process(conn, browser, shutdown, pool):
         try:
             if now >= next_check:
                 queue.check_pending(conn)
+                research.recover(conn)
                 next_check = now + 5
             if now >= next_heartbeat:
                 conn.execute("UPDATE qa.runner SET heartbeat = clock_timestamp()")
