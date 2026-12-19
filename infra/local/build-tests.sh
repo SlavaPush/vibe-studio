@@ -23,6 +23,13 @@ docker build --iidfile "$source_dir/image.id" --pull=false --build-arg "TEST_SHA
   cd "$source_dir"
   docker image inspect --format '{{.Id}}' "$(cat image.id)"
   shasum -a 256 tests/smoke.spec.ts tests/login.users.ts
+  permanent=(tests/auth-session.users.ts tests/conversation-isolation.users.ts tests/model-catalog.users.ts tests/model-session-boundary.users.ts)
+  for path in "${permanent[@]}"; do
+    if [[ -e $path ]]; then
+      shasum -a 256 "${permanent[@]}"
+      break
+    fi
+  done
 ) > "$source_dir/manifest"
 set -C
 cat "$source_dir/manifest" > "images/$test_sha"

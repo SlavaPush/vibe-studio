@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -19,6 +20,12 @@ TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[3]
 CHAT_SHA = secrets.token_hex(20)
 LABEL = "codex.qa-2-7"
+HISTORICAL = "2c04549"
+GIT_ENV = {
+    "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_AUTHOR_NAME": "QA", "GIT_AUTHOR_EMAIL": "qa@example.invalid",
+    "GIT_COMMITTER_NAME": "QA", "GIT_COMMITTER_EMAIL": "qa@example.invalid",
+}
 docker = sandbox.docker
 
 
@@ -61,31 +68,50 @@ class DockerCase(unittest.TestCase):
     @classmethod
     def build_image(cls):
         repo = Path(os.environ.get("VIBE_CHAT_E2E_DIR", ROOT.parent / "vibe-chat-e2e"))
-        cls.sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        (cls.root / "images").mkdir()
+        working = cls.root / "working"
+        names = subprocess.check_output(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=repo,
+        ).decode().split("\0")
+        for name in filter(None, names):
+            if (repo / name).is_file():
+                (working / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(repo / name, working / name)
+        commands = (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "Рабочая копия"])
+        for command in commands:
+            subprocess.run(["git", *command], cwd=working, env=GIT_ENV, check=True)
+        cls.sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=working, text=True).strip()
+        cls.image = cls.build(working, cls.sha)
+        cls.old_sha = subprocess.check_output(["git", "rev-parse", f"{HISTORICAL}^{{commit}}"], cwd=repo, text=True).strip()
+        archive = cls.root / "historical.tar"
+        subprocess.run(["git", "archive", "-o", archive, cls.old_sha], cwd=repo, check=True)
+        historical = cls.root / "historical"
+        with tarfile.open(archive) as tar:
+            tar.extractall(historical, filter="data")
+        cls.old_image = cls.build(historical, cls.old_sha)
+
+    @classmethod
+    def build(cls, source, sha):
         base = "vibe-chat-e2e:b51462dc932afd69cdea45f36126672e963abea4"
         docker("image", "inspect", "--format", "{{.Id}}", base)
-        archive = cls.root / "source.tar"
-        subprocess.run(["git", "archive", "-o", archive, cls.sha], cwd=repo, check=True)
-        source = cls.root / "src"
-        with tarfile.open(archive) as tar:
-            tar.extractall(source, filter="data")
         recipe = f"""FROM {base}
 COPY entrypoint.sh playwright.config.ts playwright.users.config.ts ./
 COPY tests ./tests
-ENV TEST_SHA={cls.sha}
+ENV TEST_SHA={sha}
 """
-        name = f"{cls.network}:{cls.sha}"
+        name = f"{cls.network}:{sha}"
         subprocess.run([
             "docker", "build", "--iidfile", cls.root / "image.id", "--network=none", "--pull=false", "--quiet", "-t", name, "-f", "-", source,
         ], input=recipe, text=True, check=True, stdout=subprocess.DEVNULL)
         cls.addClassCleanup(docker, "image", "rm", name)
         iid = (cls.root / "image.id").read_text().strip()
-        cls.image = docker("image", "inspect", "--format", "{{.Id}}", iid)
-        (cls.root / "images").mkdir()
-        lines = [cls.image]
+        image = docker("image", "inspect", "--format", "{{.Id}}", iid)
+        lines = [image]
         for scenario in catalog.SCENARIOS.values():
-            lines.append(hashlib.sha256((source / scenario.path).read_bytes()).hexdigest() + "  " + scenario.path)
-        (cls.root / "images" / cls.sha).write_text("\n".join(lines))
+            if (source / scenario.path).is_file():
+                lines.append(hashlib.sha256((source / scenario.path).read_bytes()).hexdigest() + "  " + scenario.path)
+        (cls.root / "images" / sha).write_text("\n".join(lines))
+        return image
 
     @classmethod
     def start(cls, *args):
@@ -156,10 +182,10 @@ ENV TEST_SHA={cls.sha}
                     raise RuntimeError(record)
                 time.sleep(0.1)
 
-    def run_one(self, scenario="smoke", count=0, environment="stage"):
+    def run_one(self, scenario="smoke", count=0, environment="stage", test_sha=None):
         target, _ = registry.current(self.conn, environment)
         result, path = attempt.run_attempt(
-            self.conn, target=target, scenario_id=scenario, user_count=count, test_sha=self.sha,
+            self.conn, target=target, scenario_id=scenario, user_count=count, test_sha=test_sha or self.sha,
         )
         self.assertEqual(json.loads((path / "attempt.json").read_bytes()), result)
         self.assertEqual(result["cleanup_errors"], [])
@@ -179,11 +205,29 @@ class Containers(DockerCase):
                       "DELETE FROM qa.sessions", "DELETE FROM qa.accepted_actions", "DELETE FROM qa.profiles"):
             with self.subTest(query), self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 self.conn.execute(query)
-        for _ in range(2):
-            catalog.publish_catalog(self.conn, self.sha, sandbox.find_image(self.sha)[1])
-        saved = self.conn.execute("SELECT scenario_id, checks FROM qa.saved_scenarios ORDER BY scenario_id").fetchall()
-        self.assertEqual([(key, [c["scenario_id"] for c in checks]) for key, checks in saved],
-                         [("login", ["smoke", "login"]), ("smoke", ["smoke"])])
+        for sha, keys in ((self.sha, set(catalog.SCENARIOS)), (self.sha, set(catalog.SCENARIOS)),
+                          (self.old_sha, set(catalog.BASE)), (self.sha, set(catalog.SCENARIOS))):
+            files = sandbox.find_image(sha)[1]
+            catalog.publish_catalog(self.conn, sha, files)
+            saved = self.conn.execute("""
+                SELECT scenario_id, title, test_sha, path, file_sha256, checks, criteria FROM qa.saved_scenarios
+            """).fetchall()
+            self.assertEqual({row[0] for row in saved}, keys)
+            for key, title, test_sha, path, digest, checks_, criteria in saved:
+                scenario = catalog.SCENARIOS[key]
+                self.assertEqual((title, test_sha, path, digest), (scenario.title, sha, scenario.path, files[scenario.path]))
+                self.assertEqual([(c["scenario_id"], c["selection"], c["has_test"]) for c in checks_],
+                                 [("smoke", "required", True)] + ([] if key == "smoke" else [(key, "required", True)]))
+                self.assertEqual(criteria[0]["expected"], scenario.expected)
+
+    def test_new_scenario_on_historical_image(self):
+        for key in set(catalog.SCENARIOS) - set(catalog.BASE):
+            with self.subTest(key), patch.object(sandbox, "start_proxy") as start:
+                result, _ = self.run_one(key, catalog.SCENARIOS[key].users[0], test_sha=self.old_sha)
+                start.assert_not_called()
+                self.assertEqual(result["result"], "blocked")
+                self.assertIn("в образе тестов нет файла выбранного сценария", [r["reason"] for r in result["reasons"]])
+                self.assertNotIn("file_sha256", result)
 
     def test_version_mismatch_and_unavailable(self):
         for observation, expected in (({"commit": db.sha(), "instance": "changed"}, "stale"),
