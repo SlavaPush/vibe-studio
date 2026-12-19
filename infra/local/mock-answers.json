@@ -1,0 +1,1158 @@
+{
+ "rules": [
+  {
+   "match": "правильно отвечает",
+   "answers": [
+    {
+     "answer": {
+      "kind": "unsupported",
+      "question": "QA Studio не оценивает качество ответов чата. Выберите наблюдаемое действие.",
+      "options": [],
+      "scenario_id": null,
+      "criteria": [],
+      "data": [],
+      "additions": []
+     }
+    }
+   ]
+  },
+  {
+   "match": "Проверь сохранение модели",
+   "answers": [
+    {
+     "answer": {
+      "kind": "question",
+      "question": "После какого действия проверять выбранную модель?",
+      "options": [
+       "После обновления вкладки",
+       "После выхода и входа другим пользователем"
+      ],
+      "scenario_id": null,
+      "criteria": [],
+      "data": [],
+      "additions": []
+     }
+    }
+   ]
+  },
+  {
+   "match": "Первый вариант: после обновления вкладки",
+   "answers": [
+    {
+     "answer": {
+      "kind": "plan",
+      "question": null,
+      "options": [],
+      "scenario_id": "model-reload",
+      "criteria": [
+       {
+        "id": "c1",
+        "source": "answer",
+        "requirement": "Выбранная текстовая модель сохраняется после обновления вкладки.",
+        "precondition": "Выполнен вход тестового пользователя, каталог моделей загружен.",
+        "action": "Выбрать текстовую модель, отличную от «Авто», и обновить вкладку.",
+        "expected": "После восстановления сеанса и загрузки каталога выбрана та же модель.",
+        "scope": "Тот же пользователь и та же вкладка."
+       },
+       {
+        "id": "c2",
+        "source": "answer",
+        "requirement": "После обновления вкладки сеанс восстановлен.",
+        "precondition": "Выполнен вход тестового пользователя, каталог моделей загружен.",
+        "action": "Обновить вкладку.",
+        "expected": "Экран входа не показан.",
+        "scope": "Тот же пользователь и та же вкладка."
+       }
+      ],
+      "data": [
+       {
+        "name": "initial",
+        "value": "Авто"
+       },
+       {
+        "name": "model",
+        "value": "Claude Haiku 5.5"
+       }
+      ],
+      "additions": []
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "research",
+   "match": "выбранная текстовая модель сохраняется",
+   "answers": [
+    {
+     "answer": {
+      "operations": [
+       {
+        "action": "open",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "text",
+        "target": {
+         "role": "combobox",
+         "name": "Модели",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Авто",
+        "criterion": "c1"
+       },
+       {
+        "action": "select",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": "Claude Haiku 5.5",
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "text",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Claude Haiku 5.5",
+        "criterion": "c1"
+       },
+       {
+        "action": "reload",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "text",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Claude Haiku 5.5",
+        "criterion": "c1"
+       },
+       {
+        "action": "hidden",
+        "target": {
+         "role": "heading",
+         "name": "Вход в vibe-chat",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": "c2"
+       }
+      ]
+     }
+    },
+    {
+     "answer": {
+      "operations": [
+       {
+        "action": "text",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Авто",
+        "criterion": "c1"
+       },
+       {
+        "action": "select",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": "Claude Haiku 5.5",
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "text",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Claude Haiku 5.5",
+        "criterion": "c1"
+       },
+       {
+        "action": "reload",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "text",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Claude Haiku 5.5",
+        "criterion": "c1"
+       },
+       {
+        "action": "hidden",
+        "target": {
+         "role": "heading",
+         "name": "Вход в vibe-chat",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": "c2"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "verify",
+   "match": "выбранная текстовая модель сохраняется",
+   "answers": [
+    {
+     "answer": {
+      "accepted": true,
+      "reason": "Тест выполняет ключевое действие и проверяет ожидаемое значение после него.",
+      "criteria": [
+       {
+        "id": "c1",
+        "checked": true,
+        "reason": "Проверено после действия."
+       },
+       {
+        "id": "c2",
+        "checked": true,
+        "reason": "Проверено после действия."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "match": "Проверь, что неотправленный текст остаётся в поле «Сообщение» после обновления страницы",
+   "answers": [
+    {
+     "answer": {
+      "kind": "plan",
+      "question": null,
+      "options": [],
+      "scenario_id": null,
+      "criteria": [
+       {
+        "id": "draft",
+        "source": "text",
+        "requirement": "Неотправленный текст остаётся в поле «Сообщение» после обновления страницы.",
+        "precondition": "Выполнен вход тестового пользователя, каталог моделей загружен.",
+        "action": "Ввести «Черновик QA-3.8» в «Сообщение» и обновить вкладку, не отправляя текст.",
+        "expected": "Поле «Сообщение» содержит «Черновик QA-3.8».",
+        "scope": "Тот же пользователь и та же вкладка."
+       }
+      ],
+      "data": [
+       {
+        "name": "draft",
+        "value": "Черновик QA-3.8"
+       }
+      ],
+      "additions": []
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "research",
+   "match": "неотправленный текст остаётся",
+   "answers": [
+    {
+     "answer": {
+      "operations": [
+       {
+        "action": "open",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "fill",
+        "target": {
+         "role": "textbox",
+         "name": "Сообщение",
+         "scope": []
+        },
+        "value": "Черновик QA-3.8",
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "value",
+        "target": {
+         "role": "textbox",
+         "name": "Сообщение",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Черновик QA-3.8",
+        "criterion": "draft"
+       },
+       {
+        "action": "reload",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "value",
+        "target": {
+         "role": "textbox",
+         "name": "Сообщение",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Черновик QA-3.8",
+        "criterion": "draft"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "verify",
+   "match": "неотправленный текст остаётся",
+   "answers": [
+    {
+     "answer": {
+      "accepted": true,
+      "reason": "Тест выполняет ключевое действие и проверяет ожидаемое значение после него.",
+      "criteria": [
+       {
+        "id": "draft",
+        "checked": true,
+        "reason": "Проверено после действия."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "match": "Проверь, что переименованный диалог сохраняет новое название после обновления страницы",
+   "answers": [
+    {
+     "answer": {
+      "kind": "plan",
+      "question": null,
+      "options": [],
+      "scenario_id": null,
+      "criteria": [
+       {
+        "id": "rename",
+        "source": "text",
+        "requirement": "Переименованный диалог сохраняет новое название после обновления страницы.",
+        "precondition": "Выполнен вход тестового пользователя, каталог моделей загружен.",
+        "action": "Создать диалог, переименовать его в «Проверка QA-3.8» и обновить вкладку.",
+        "expected": "В области «Диалоги» видна кнопка «Проверка QA-3.8».",
+        "scope": "Тот же пользователь и та же вкладка."
+       }
+      ],
+      "data": [
+       {
+        "name": "title",
+        "value": "Проверка QA-3.8"
+       }
+      ],
+      "additions": []
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "research",
+   "match": "сохраняет новое название",
+   "answers": [
+    {
+     "answer": {
+      "operations": [
+       {
+        "action": "open",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "click",
+        "target": {
+         "role": "button",
+         "name": "Новый диалог",
+         "scope": [
+          {
+           "role": "navigation",
+           "name": "Диалоги"
+          }
+         ]
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "visible",
+        "target": {
+         "role": "button",
+         "name": "Новый диалог",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": "rename"
+       }
+      ]
+     }
+    },
+    {
+     "answer": {
+      "operations": [
+       {
+        "action": "visible",
+        "target": {
+         "role": "button",
+         "name": "Новый диалог",
+         "scope": [
+          {
+           "role": "navigation",
+           "name": "Диалоги"
+          },
+          {
+           "role": "list",
+           "name": null
+          }
+         ]
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": "rename"
+       },
+       {
+        "action": "click",
+        "target": {
+         "role": "button",
+         "name": "Переименовать диалог «Новый диалог»",
+         "scope": [
+          {
+           "role": "navigation",
+           "name": "Диалоги"
+          },
+          {
+           "role": "list",
+           "name": null
+          }
+         ]
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "fill",
+        "target": {
+         "role": "textbox",
+         "name": "Название диалога",
+         "scope": []
+        },
+        "value": "Проверка QA-3.8",
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "press",
+        "target": {
+         "role": "textbox",
+         "name": "Название диалога",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": "Enter",
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "visible",
+        "target": {
+         "role": "button",
+         "name": "Проверка QA-3.8",
+         "scope": [
+          {
+           "role": "navigation",
+           "name": "Диалоги"
+          },
+          {
+           "role": "list",
+           "name": null
+          }
+         ]
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": "rename"
+       },
+       {
+        "action": "reload",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "visible",
+        "target": {
+         "role": "button",
+         "name": "Проверка QA-3.8",
+         "scope": [
+          {
+           "role": "navigation",
+           "name": "Диалоги"
+          },
+          {
+           "role": "list",
+           "name": null
+          }
+         ]
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": "rename"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "verify",
+   "match": "сохраняет новое название",
+   "answers": [
+    {
+     "answer": {
+      "accepted": true,
+      "reason": "Тест выполняет ключевое действие и проверяет ожидаемое значение после него.",
+      "criteria": [
+       {
+        "id": "rename",
+        "checked": true,
+        "reason": "Проверено после действия."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "match": "Проверь, что тёмная тема остаётся включённой после обновления страницы",
+   "answers": [
+    {
+     "answer": {
+      "kind": "plan",
+      "question": null,
+      "options": [],
+      "scenario_id": null,
+      "criteria": [
+       {
+        "id": "theme",
+        "source": "text",
+        "requirement": "Тёмная тема остаётся включённой после обновления страницы.",
+        "precondition": "Выполнен вход тестового пользователя, каталог моделей загружен.",
+        "action": "Включить тёмную тему и обновить вкладку.",
+        "expected": "Переключатель «Тёмная тема» выбран.",
+        "scope": "Тот же пользователь и та же вкладка."
+       }
+      ],
+      "data": [],
+      "additions": []
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "research",
+   "match": "тёмная тема остаётся включённой",
+   "answers": [
+    {
+     "answer": {
+      "operations": [
+       {
+        "action": "open",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "checked",
+        "target": {
+         "role": "radio",
+         "name": "Тёмная тема",
+         "scope": [
+          {
+           "role": "radiogroup",
+           "name": "Тема оформления"
+          }
+         ]
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": false,
+        "criterion": "theme"
+       },
+       {
+        "action": "click",
+        "target": {
+         "role": "radio",
+         "name": "Тёмная тема",
+         "scope": [
+          {
+           "role": "radiogroup",
+           "name": "Тема оформления"
+          }
+         ]
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "checked",
+        "target": {
+         "role": "radio",
+         "name": "Тёмная тема",
+         "scope": [
+          {
+           "role": "radiogroup",
+           "name": "Тема оформления"
+          }
+         ]
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": true,
+        "criterion": "theme"
+       },
+       {
+        "action": "reload",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "checked",
+        "target": {
+         "role": "radio",
+         "name": "Тёмная тема",
+         "scope": [
+          {
+           "role": "radiogroup",
+           "name": "Тема оформления"
+          }
+         ]
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": true,
+        "criterion": "theme"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "verify",
+   "match": "тёмная тема остаётся включённой",
+   "answers": [
+    {
+     "answer": {
+      "accepted": true,
+      "reason": "Тест выполняет ключевое действие и проверяет ожидаемое значение после него.",
+      "criteria": [
+       {
+        "id": "theme",
+        "checked": true,
+        "reason": "Проверено после действия."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "match": "Проверь, что группа «Текстовые модели» совпадает с каталогом API",
+   "answers": [
+    {
+     "answer": {
+      "kind": "plan",
+      "question": null,
+      "options": [],
+      "scenario_id": "model-catalog",
+      "criteria": [
+       {
+        "id": "catalog",
+        "source": "text",
+        "requirement": "Группа «Текстовые модели» совпадает с каталогом GET /api/models.",
+        "precondition": "Выполнен вход тестового пользователя, каталог моделей загружен.",
+        "action": "Открыть список «Модель».",
+        "expected": "Варианты группы совпадают с моделями kind = text и selectable = true.",
+        "scope": "Тот же пользователь и та же вкладка."
+       }
+      ],
+      "data": [
+       {
+        "name": "initial",
+        "value": "Авто"
+       }
+      ],
+      "additions": []
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "research",
+   "match": "совпадает с каталогом get /api/models",
+   "answers": [
+    {
+     "answer": {
+      "operations": [
+       {
+        "action": "open",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "text",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Авто",
+        "criterion": "catalog"
+       },
+       {
+        "action": "click",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "optionsEqualCatalog",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": [
+          {
+           "role": "main",
+           "name": null
+          }
+         ]
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": "catalog"
+       },
+       {
+        "action": "text",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Авто",
+        "criterion": "catalog"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "verify",
+   "match": "совпадает с каталогом get /api/models",
+   "answers": [
+    {
+     "answer": {
+      "accepted": true,
+      "reason": "Тест выполняет ключевое действие и проверяет ожидаемое значение после него.",
+      "criteria": [
+       {
+        "id": "catalog",
+        "checked": true,
+        "reason": "Проверено после действия."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "match": "Проверь, что выбор «Авто» сохраняется после обновления вкладки",
+   "answers": [
+    {
+     "answer": {
+      "kind": "plan",
+      "question": null,
+      "options": [],
+      "scenario_id": "model-reload",
+      "criteria": [
+       {
+        "id": "auto",
+        "source": "text",
+        "requirement": "Выбор «Авто» сохраняется после обновления вкладки.",
+        "precondition": "Выполнен вход тестового пользователя, каталог моделей загружен.",
+        "action": "Выбрать «Авто» и обновить вкладку.",
+        "expected": "В «Модель» выбрано «Авто».",
+        "scope": "Тот же пользователь и та же вкладка."
+       }
+      ],
+      "data": [
+       {
+        "name": "initial",
+        "value": "Авто"
+       }
+      ],
+      "additions": []
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "research",
+   "match": "выбор «авто» сохраняется",
+   "answers": [
+    {
+     "answer": {
+      "operations": [
+       {
+        "action": "open",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "text",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Авто",
+        "criterion": "auto"
+       },
+       {
+        "action": "select",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": "Авто",
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "text",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Авто",
+        "criterion": "auto"
+       },
+       {
+        "action": "reload",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "text",
+        "target": {
+         "role": "combobox",
+         "name": "Модель",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Авто",
+        "criterion": "auto"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "verify",
+   "match": "выбор «авто» сохраняется",
+   "answers": [
+    {
+     "answer": {
+      "accepted": true,
+      "reason": "Тест выполняет ключевое действие и проверяет ожидаемое значение после него.",
+      "criteria": [
+       {
+        "id": "auto",
+        "checked": true,
+        "reason": "Проверено после действия."
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "match": "Проверь, что черновик сохраняется после обновления страницы, вариант с отказом сверки",
+   "answers": [
+    {
+     "answer": {
+      "kind": "plan",
+      "question": null,
+      "options": [],
+      "scenario_id": null,
+      "criteria": [
+       {
+        "id": "negdraft",
+        "source": "text",
+        "requirement": "Черновик с отказом сверки сохраняется после обновления страницы.",
+        "precondition": "Выполнен вход тестового пользователя, каталог моделей загружен.",
+        "action": "Ввести «Черновик отказа» в «Сообщение» и обновить вкладку.",
+        "expected": "Поле «Сообщение» содержит «Черновик отказа».",
+        "scope": "Тот же пользователь и та же вкладка."
+       }
+      ],
+      "data": [
+       {
+        "name": "draft",
+        "value": "Черновик отказа"
+       }
+      ],
+      "additions": []
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "research",
+   "match": "черновик с отказом сверки",
+   "answers": [
+    {
+     "answer": {
+      "operations": [
+       {
+        "action": "open",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "fill",
+        "target": {
+         "role": "textbox",
+         "name": "Сообщение",
+         "scope": []
+        },
+        "value": "Черновик отказа",
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "value",
+        "target": {
+         "role": "textbox",
+         "name": "Сообщение",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Черновик отказа",
+        "criterion": "negdraft"
+       },
+       {
+        "action": "reload",
+        "target": null,
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": null,
+        "criterion": null
+       },
+       {
+        "action": "value",
+        "target": {
+         "role": "textbox",
+         "name": "Сообщение",
+         "scope": []
+        },
+        "value": null,
+        "option": null,
+        "key": null,
+        "expected": "Черновик отказа",
+        "criterion": "negdraft"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "purpose": "verify",
+   "match": "черновик с отказом сверки",
+   "answers": [
+    {
+     "answer": {
+      "accepted": false,
+      "reason": "Тест не проверяет ожидаемый результат критерия.",
+      "criteria": [
+       {
+        "id": "negdraft",
+        "checked": false,
+        "reason": "Нет проверки ожидаемого значения."
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

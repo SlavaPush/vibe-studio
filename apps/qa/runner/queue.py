@@ -18,6 +18,7 @@ class Work:
     test_sha: str
     scenario: str
     remaining: list[str]
+    generated: dict | None = None
 
 
 def event(conn, run, detail, *, attempt=None, status=None, kind="run_changed"):
@@ -133,13 +134,34 @@ def start_attempt(conn, run, scenarios):
     event(conn, run, f"Начат {scenario}.", attempt=attempt_id, status="running")
     lease = registry.Lease(run["id"], attempt_id, row["lease_no"], run["image"],
                            run["file_sha256"] if scenario == run["selected"] else None)
-    return Work(lease, run["target"], run["test_sha"], scenario, remaining)
+    generated = None
+    if scenario == run["selected"] and run["generated_content"] is not None:
+        generated = {"path": run["generated_path"], "content": bytes(run["generated_content"])}
+    return Work(lease, run["target"], run["test_sha"], scenario, remaining, generated)
+
+
+def scenarios_for(run):
+    generated = run["generated_content"] is not None
+    scenarios, missing = [], []
+    for check in run["checks"]:
+        if check["selection"] != "required":
+            continue
+        scenario = check["scenario_id"]
+        if scenario == run["selected"] and generated or check["has_test"] and scenario in SCENARIOS:
+            scenarios.append(scenario)
+        else:
+            missing.append(scenario)
+    blocking = [scenario for scenario in missing if scenario in run["blocks_if_missing"]]
+    if run["selected"] not in scenarios or "smoke" not in scenarios or blocking:
+        return None, missing
+    return scenarios, missing
 
 
 def claim(conn):
     with conn.transaction():
         rows = conn.execute("""
-            SELECT r.*, t.scenario_id AS selected, p.checks
+            SELECT r.*, t.scenario_id AS selected, t.content AS generated_content, t.path AS generated_path,
+                   p.checks, p.blocks_if_missing
             FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
             JOIN qa.plans p ON p.task_id = r.task_id AND p.version = r.plan_version
             WHERE r.status IN ('queued', 'waiting_environment')
@@ -165,12 +187,14 @@ def claim(conn):
                 WHERE id = %s
             """, (run["id"],))
             event(conn, run, "Начат запуск.", status="running")
-            required = [c for c in run["checks"] if c["selection"] == "required"]
-            scenarios = [c["scenario_id"] for c in required]
-            if (run["selected"] not in scenarios or "smoke" not in scenarios
-                    or any(not c["has_test"] or c["scenario_id"] not in SCENARIOS for c in required)):
-                finish(conn, run, "blocked", ["missing"])
+            scenarios, missing = scenarios_for(run)
+            if scenarios is None:
+                finish(conn, run, "blocked", ["missing", *(f"Нет теста: {scenario}." for scenario in missing)])
                 continue
+            if missing:
+                skipped = [f"Нет теста, проверка не обязательна: {scenario}." for scenario in missing]
+                conn.execute("UPDATE qa.runs SET reasons = reasons || %s::text[] WHERE id = %s", (skipped, run["id"]))
+                event(conn, run, " ".join(skipped), status="running")
             return start_attempt(conn, run, scenarios)
 
 
@@ -223,7 +247,8 @@ def complete(conn, work, data, *, stopping=False):
         if not work.lease.lock(conn) or not renew_stage(conn, work):
             raise LostLease
         run = conn.execute("""
-            SELECT r.*, t.scenario_id AS selected FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
+            SELECT r.*, t.scenario_id AS selected, t.content AS generated_content, t.path AS generated_path
+            FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
             WHERE r.id = %s
         """, (work.lease.run_id,)).fetchone()
         if reason := cancellation(conn, run):
@@ -238,11 +263,16 @@ def complete(conn, work, data, *, stopping=False):
                    playwright = coalesce(playwright, %s), chromium = coalesce(chromium, %s) WHERE id = %s
         """, (Jsonb(observations), image, data["playwright"], data["chromium"], run["id"]))
         end_attempt(conn, run, result, reasons, data)
-        if result == "passed" and work.remaining:
-            run["image"] = run["image"] or image
-            return start_attempt(conn, run, work.remaining)
         if result == "failed":
             reasons.append("retry_missing")
+        assertion = result == "failed" and (data.get("details") or {}).get("category") == "assertion"
+        if (result == "passed" or assertion) and work.remaining:
+            if result == "failed":
+                conn.execute("UPDATE qa.runs SET reasons = reasons || %s::text[] WHERE id = %s", (reasons, run["id"]))
+            run["image"] = run["image"] or image
+            return start_attempt(conn, run, work.remaining)
         conclusion = {"stale": "stale", "passed": "pass"}.get(result, "blocked")
+        if conclusion == "pass" and "retry_missing" in run["reasons"]:
+            conclusion = "blocked"
         finish(conn, run, conclusion, reasons)
     return None

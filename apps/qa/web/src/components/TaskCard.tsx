@@ -474,6 +474,7 @@ function RunRepeat({ run, overview, onDone, onRefresh }: { run: Run; overview: O
 
 interface RunItemProps {
   run: Run
+  first: boolean
   repeats: Run[]
   me: Actor
   overview: Overview
@@ -482,7 +483,7 @@ interface RunItemProps {
   onReport: (report: Report) => void
 }
 
-function RunItem({ run, repeats, me, overview, tick, onChanged, onReport }: RunItemProps) {
+function RunItem({ run, first, repeats, me, overview, tick, onChanged, onReport }: RunItemProps) {
   const waiting = waitingReason(run, overview)
   const cancelling = run.cancel !== null && run.status !== 'cancelled'
   const heading = useRef<HTMLHeadingElement>(null)
@@ -498,6 +499,7 @@ function RunItem({ run, repeats, me, overview, tick, onChanged, onReport }: RunI
           {run.target.environment}, версия {run.target.version_no}, ожидаемый SHA{' '}
           <span className="font-mono">{shortSha(run.target.commit_sha)}</span>
         </Field>
+        {first && <Field name="Связь с задачей">Первый запуск, создан при переходе задачи в «готово»</Field>}
         {run.source_run_id && <Field name="Повтор запуска">{run.source_run_id}</Field>}
         {repeats.length > 0 && <Field name="Повторы этого запуска">{repeats.map((item) => item.id).join(', ')}</Field>}
         <Field name="Создан">{formatTime(run.created_at)}</Field>
@@ -723,6 +725,7 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
               <RunItem
                 key={run.id}
                 run={run}
+                first={task.kind === 'text' && run.id === task.first_run_id}
                 repeats={runs.filter((item) => item.source_run_id === run.id)}
                 me={me}
                 overview={overview}

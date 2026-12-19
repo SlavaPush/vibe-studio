@@ -26,7 +26,7 @@ def control(db, monkeypatch, tmp_path):
 
 
 def execute(control, monkeypatch, work, report, *, change=None, exit_code=0, credentials=()):
-    def perform(conn, data, directory, lease, users):
+    def perform(conn, data, directory, lease, users, generated=None):
         users.extend(credentials)
         data["versions"] = [{"time": checks.now(), "phase": phase, "instance": "one", "commit": STAGE_SHA}
                             for phase in ("before", "after")]
@@ -62,6 +62,19 @@ def lookup(user, base, kind):
 def advance(db, control):
     db.execute("UPDATE qa.attempts SET finished_at = now() - interval '20 seconds', started_at = now() - interval '21 seconds'")
     results.maintain(control, attempt.ATTEMPTS)
+
+
+def test_regression_continues_after_assertion_failure(control, user, db, monkeypatch):
+    add_scenario(db, "login")
+    base = endpoint(user, "login")
+    login = execute(control, monkeypatch, queue.claim(control), failed_report(), exit_code=1)
+    assert login is not None and login.scenario == "login"
+    assert "retry_missing" in user.request("GET", base)["reasons"]
+    execute(control, monkeypatch, login, playwright_report(commit=STAGE_SHA))
+    run = user.request("GET", base)
+    assert run["conclusion"] == "blocked" and run["reasons"].count("retry_missing") == 1
+    report = user.request("GET", base + "/report")
+    assert [(item["scenario_id"], item["result"]) for item in report["attempts"]] == [("smoke", "failed"), ("login", "passed")]
 
 
 def test_attempts_and_scenarios(control, user, db, monkeypatch):

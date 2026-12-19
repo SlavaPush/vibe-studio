@@ -289,6 +289,11 @@ async def cancel_task(conn, task, reason, user=None):
         INSERT INTO qa.cancellations (task_id, actor, reason) VALUES (%s, %s, %s)
     """, (task_id, Jsonb(user.actor.model_dump()) if user else None, reason))
     await event(conn, user, task_id, "cancel_requested", task_id, task.status, reason)
+    await finish_cancel(conn, task, reason, user, 2)
+
+
+async def finish_cancel(conn, task, reason, user=None, increment=1):
+    task_id = task.id
     plan = await one(conn, """
         UPDATE qa.plans SET status = 'superseded'
         WHERE task_id = %s AND version = %s AND status IN ('proposed', 'approved') RETURNING version
@@ -296,9 +301,9 @@ async def cancel_task(conn, task, reason, user=None):
     if plan:
         await event(conn, user, task_id, "plan_changed", f"{task_id}/{task.plan_version}", "superseded", "Задача отменена.")
     await conn.execute("""
-        UPDATE qa.tasks SET version = version + 2, status = 'cancelled', reason = %s,
+        UPDATE qa.tasks SET version = version + %s, status = 'cancelled', reason = %s,
                updated_at = clock_timestamp(), step = NULL, question = NULL WHERE id = %s
-    """, (reason, task_id))
+    """, (increment, reason, task_id))
     await event(conn, user, task_id, "task_changed", task_id, "cancelled", reason)
 
 

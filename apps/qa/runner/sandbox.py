@@ -98,7 +98,9 @@ def proxy_args(attempt_id: str, image_id: str, environment: Environment) -> list
     ]
 
 
-def test_args(attempt_id: str, image_id: str, environment: Environment, scenario: Scenario) -> list[str]:
+def test_args(attempt_id: str, image_id: str, environment: Environment, scenario: Scenario,
+              generated: Path | None = None) -> list[str]:
+    mount = ["--mount", f"type=bind,source={generated},target=/e2e/{scenario.path},readonly"] if generated else []
     return [
         "create", "-i",
         "--name", f"qa-{attempt_id}-test",
@@ -113,6 +115,7 @@ def test_args(attempt_id: str, image_id: str, environment: Environment, scenario
         "--env", "NODE_EXTRA_CA_CERTS=/rootCA.pem",
         "--mount", f"type=bind,source={ROOT_CA},target=/rootCA.pem,readonly",
         "--mount", f"type=volume,source=qa-{attempt_id},target=/e2e/results,volume-nocopy",
+        *mount,
         image_id,
         *(["-c", "playwright.users.config.ts"] if scenario.users != (0,) else []),
         re.escape(scenario.path) + "$",

@@ -71,9 +71,11 @@ class Inputs(unittest.TestCase):
         full = [scenario.path for scenario in catalog.SCENARIOS.values()]
         extra = [path for path in full if path not in base]
         research = sorted(catalog.RESEARCH_FILES)
+        generated = sorted(catalog.GENERATED_FILES)
         cases = (
             (base, True), (full, True), (list(reversed(full)), True),
             (full + research, True), (base + research, True), (research, False),
+            (full + research + generated, True), (full + research + generated[:1], False), (generated, False),
             (full + research[:1], False), (full + research + ["research/other.mjs"], False),
             (base[:1], False), (base + extra[:1], False), (full[:-1], False), (full + full[:1], False),
             (base + ["tests/models-api.spec.ts"], False), (full + ["tests/other.users.ts"], False), ([], False),

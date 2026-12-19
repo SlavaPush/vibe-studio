@@ -114,7 +114,7 @@ def cancellation(conn, task_id: str) -> str | None:
     return reason
 
 
-def begin(conn, task_id: str) -> Research:
+def begin(conn, task_id: str, proposal_id: int | None = None) -> Research:
     if not isinstance(task_id, str) or not task_id.startswith("tsk_") or len(task_id) > 68:
         raise Blocked("неверный идентификатор задачи")
     if not conn.autocommit or conn.info.user != "qa_runner":
@@ -141,13 +141,18 @@ def begin(conn, task_id: str) -> Research:
         if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
             raise Blocked("неверные данные плана")
         criteria = frozenset(c.get("id") for c in plan["criteria"] if isinstance(c, dict) and isinstance(c.get("id"), str))
+        if proposal_id is not None and not one(conn, """
+            SELECT 1 FROM qa.proposals WHERE id = %s AND task_id = %s AND plan_version = %s
+        """, (proposal_id, task_id, task["plan_version"])):
+            raise Blocked("предложение операций не относится к текущему плану")
         research_id = "rsh_" + secrets.token_hex(12)
         try:
             with conn.transaction():
                 lease_no = one(conn, """
-                    INSERT INTO qa.researches (id, task_id, plan_version, environment, target)
-                    VALUES (%s, %s, %s, %s, %s) RETURNING lease_no
-                """, (research_id, task_id, task["plan_version"], target["environment"], Jsonb(target)))["lease_no"]
+                    INSERT INTO qa.researches (id, task_id, plan_version, environment, target, proposal_id)
+                    VALUES (%s, %s, %s, %s, %s, %s) RETURNING lease_no
+                """, (research_id, task_id, task["plan_version"], target["environment"], Jsonb(target),
+                      proposal_id))["lease_no"]
         except psycopg.errors.UniqueViolation:
             raise Blocked("у задачи уже есть незавершённое исследование") from None
         request = None
@@ -176,21 +181,26 @@ def renew(conn, research: Research) -> None:
         raise Cancelled(reason)
 
 
+def poll_stage(conn, research: Research, take: bool = True) -> bool:
+    with conn.transaction():
+        reason = cancellation(conn, research.task_id)
+        if reason is None:
+            if not research.lock(conn):
+                raise Lost
+            conn.execute("UPDATE qa.researches SET lease_until = clock_timestamp() + interval '15 seconds' "
+                         "WHERE id = %s", (research.id,))
+            if take and research.request is not None and not research.held:
+                research.held = scalar(conn, "SELECT environments.take_research(%s)", (research.request,))
+    if reason:
+        raise Cancelled(reason)
+    return research.request is None or research.held
+
+
 def wait_stage(conn, research: Research, stop: threading.Event) -> None:
     while True:
         if stop.is_set():
             raise Finished("interrupted", "исследование прервано до получения stage")
-        with conn.transaction():
-            reason = cancellation(conn, research.task_id)
-            if reason is None:
-                if not research.lock(conn):
-                    raise Lost
-                conn.execute("UPDATE qa.researches SET lease_until = clock_timestamp() + interval '15 seconds' "
-                             "WHERE id = %s", (research.id,))
-                research.held = scalar(conn, "SELECT environments.take_research(%s)", (research.request,))
-        if reason:
-            raise Cancelled(reason)
-        if research.held:
+        if poll_stage(conn, research):
             return
         stop.wait(STAGE_POLL)
 
@@ -395,8 +405,13 @@ def finish(conn, research: Research, status: str, outcome: str | None, reasons: 
 
 def run(conn, task_id: str, operations: list, clarify, *, lock=contextlib.nullcontext,
         stop: threading.Event | None = None) -> dict:
+    return execute(conn, begin(conn, task_id), operations, clarify, lock=lock, stop=stop)
+
+
+def execute(conn, research: Research, operations: list, clarify, *, lock=contextlib.nullcontext,
+            stop: threading.Event | None = None) -> dict:
     stop = stop or sandbox.stop
-    research = begin(conn, task_id)
+    task_id = research.task_id
     environment = sandbox.ENVIRONMENTS[research.environment]
     record = {
         "research_id": research.id, "task_id": task_id, "plan_version": research.plan_version,

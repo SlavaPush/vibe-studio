@@ -212,14 +212,16 @@ def scenario_results(checks, attempts, finished):
 
 async def report(conn, run_id):
     row = await one(conn, """
-        SELECT t.scenario_id, p.checks, r.status, r.task_id, r.source_run_id,
+        SELECT t.scenario_id, p.checks, r.status, r.task_id, r.source_run_id, k.kind,
                round(extract(epoch FROM r.started_at - r.created_at) * 1000)::bigint AS queue_ms,
                round(extract(epoch FROM r.finished_at - r.started_at) * 1000)::bigint AS execution_ms
         FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
-        JOIN qa.plans p ON p.task_id = r.task_id AND p.version = r.plan_version WHERE r.id = %s
+        JOIN qa.plans p ON p.task_id = r.task_id AND p.version = r.plan_version
+        JOIN qa.tasks k ON k.id = r.task_id WHERE r.id = %s
     """, (run_id,))
     if not row:
         raise Error("not_found")
+    unmeasured = None if row["kind"] == "text" and not row["source_run_id"] else 0
     attempts = await many(conn, """
         SELECT id, run_id, scenario_id, number, status, result, started_at, finished_at, duration_ms,
                assertion_id, expected, actual, category, reasons, steps, omission
@@ -247,7 +249,8 @@ async def report(conn, run_id):
         run_id=run_id, attempts=attempts, results=results, files=files, explanation=None,
         usage={"calls": calls, "cost_usd": None if None in costs else sum(costs),
                "chat": [] if row["scenario_id"] == "chat-reply" else None},
-        timing={"queue_ms": row["queue_ms"], "generation_ms": 0, "execution_ms": row["execution_ms"], "human_wait_ms": 0},
+        timing={"queue_ms": row["queue_ms"], "generation_ms": unmeasured, "execution_ms": row["execution_ms"],
+                "human_wait_ms": unmeasured},
     )
 
 
