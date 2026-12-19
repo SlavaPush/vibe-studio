@@ -1,5 +1,7 @@
+import json
 from datetime import datetime
 
+from apps.qa.runner import files
 from app.db import access_timeout, many, one
 from app.errors import Error
 from app.schemas import EnvironmentStatus, Overview, Report, Run, Task
@@ -11,6 +13,32 @@ TASKS = """
            t.first_run_id, t.history, c.actor, c.at, c.reason AS cancel_reason
     FROM qa.tasks t LEFT JOIN qa.cancellations c ON c.task_id = t.id
 """
+TEST_COLUMNS = """
+    id, task_id, plan_version, scenario_id, created_at, status, path, file_sha256, assertions, observations,
+    structure_ok, review_ok, review_reason, checked_at
+"""
+REDACTED = "Скрыто: значение не прошло проверку безопасности."
+
+
+def unsafe(value):
+    try:
+        files.scan(json.dumps(value, ensure_ascii=False, default=str).encode())
+    except files.Refused:
+        return True
+    return False
+
+
+def public_test(row):
+    row["assertions"] = [item | {"condition": REDACTED} if unsafe(item.get("condition")) else item
+                         for item in row["assertions"]]
+    row["observations"] = [item | {"expected": None, "observed": None}
+                           if unsafe([item.get("expected"), item.get("observed")]) else item
+                           for item in row["observations"]]
+    if row["review_reason"] and unsafe(row["review_reason"]):
+        row["review_reason"] = REDACTED
+    return row
+
+
 RUNS = """
     SELECT r.id, r.task_id, r.test_id, r.plan_version, r.source_run_id,
            jsonb_build_object('id', r.initiator_id, 'display_name', r.initiator_name) AS initiator,

@@ -193,6 +193,19 @@ class Assertion(Model):
     condition: str
 
 
+Value = str | bool | list[str] | None
+
+
+class Discrepancy(Model):
+    step: PositiveInt
+    assertion_id: str
+    criterion_id: str | None
+    expected_source: Literal["plan", "criterion", "api"] | None
+    expected: Value
+    observed: Value
+    truncated: bool
+
+
 class Test(Model):
     id: TestId
     task_id: TaskId
@@ -203,6 +216,7 @@ class Test(Model):
     path: str
     file_sha256: Digest
     assertions: list[Assertion]
+    observations: list[Discrepancy]
     structure_ok: bool | None
     review_ok: bool | None
     review_reason: str | None

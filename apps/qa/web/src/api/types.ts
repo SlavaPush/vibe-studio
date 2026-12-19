@@ -410,4 +410,41 @@ export interface Plan {
   answer_quality_caveat: string | null
 }
 
+export type TestStatus = 'generated' | 'verified' | 'rejected'
+export type ObservedValue = string | boolean | string[] | null
+
+export interface TestAssertion {
+  assertion_id: string
+  criterion_id: string
+  step: number
+  condition: string
+}
+
+export interface TestObservation {
+  step: number
+  assertion_id: string
+  criterion_id: string | null
+  expected_source: 'plan' | 'criterion' | 'api' | null
+  expected: ObservedValue
+  observed: ObservedValue
+  truncated: boolean
+}
+
+export interface TestRecord {
+  id: string
+  task_id: string
+  plan_version: number
+  scenario_id: string
+  created_at: string
+  status: TestStatus
+  path: string
+  file_sha256: string
+  assertions: TestAssertion[]
+  observations: TestObservation[]
+  structure_ok: boolean | null
+  review_ok: boolean | null
+  review_reason: string | null
+  checked_at: string | null
+}
+
 export type Keyed<T> = T & { idempotency_key: string }

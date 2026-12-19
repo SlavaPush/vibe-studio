@@ -12,6 +12,7 @@ import type {
   SessionRequest,
   Task,
   TaskDecision,
+  TestRecord,
 } from '@/api/types'
 
 export const NETWORK_MESSAGE = 'API QA Studio недоступен. Проверьте соединение и повторите.'
@@ -148,7 +149,20 @@ export async function downloadFile(runId: string, fileId: string): Promise<{ blo
   }
 }
 
-export const createTask = (body: Keyed<CreateTask>) => postJson<Task>('/api/tasks', body)
+export const listTests = (taskId: string) => getJson<TestRecord[]>(`/api/tasks/${id(taskId)}/tests`)
+
+export const testFileUrl = (testId: string) => `/api/tests/${id(testId)}/file`
+
+export async function getTestFile(testId: string): Promise<{ bytes: ArrayBuffer; name: string | null }> {
+  const response = await request(testFileUrl(testId))
+  try {
+    return { bytes: await response.arrayBuffer(), name: attachmentName(response.headers.get('Content-Disposition')) }
+  } catch {
+    throw networkError()
+  }
+}
+
+export const createTask =(body: Keyed<CreateTask>) => postJson<Task>('/api/tasks', body)
 
 export const decideTask = (taskId: string, body: Keyed<TaskDecision>) =>
   postJson<Task>(`/api/tasks/${id(taskId)}/decisions`, body)

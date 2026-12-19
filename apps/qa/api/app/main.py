@@ -173,14 +173,32 @@ def create_app():
     async def tests(id: schemas.TaskId) -> list[schemas.Test]:
         async with app.state.pool.connection() as conn:
             await queries.task(conn, id)
-            return await many(conn, "SELECT * FROM qa.tests WHERE task_id = %s ORDER BY created_at, id", (id,))
+            rows = await many(conn, f"""
+                SELECT {queries.TEST_COLUMNS} FROM qa.tests WHERE task_id = %s ORDER BY created_at, id
+            """, (id,))
+        return [queries.public_test(row) for row in rows]
 
     @app.get("/api/tests/{id}/file")
     async def test_file(id: schemas.TestId):
         async with app.state.pool.connection() as conn:
-            if not await one(conn, "SELECT id FROM qa.tests WHERE id = %s", (id,)):
-                raise Error("not_found")
-        raise Error("file_withheld")
+            test = await one(conn, "SELECT path, file_sha256, content FROM qa.tests WHERE id = %s", (id,))
+        if not test:
+            raise Error("not_found")
+        data = test["content"]
+        try:
+            if data is None or files.digest(data) != test["file_sha256"]:
+                raise files.Refused("unsafe")
+            data.decode("utf-8")
+            files.scan(data)
+        except (files.Refused, UnicodeDecodeError):
+            raise Error("file_withheld") from None
+        name = test["path"].rpartition("/")[2]
+        return Response(data, media_type="text/plain; charset=utf-8", headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        })
 
     @app.get("/api/runs")
     async def runs(task_id: schemas.TaskId | None = None, commit_sha: schemas.Sha | None = None) -> list[schemas.Run]:

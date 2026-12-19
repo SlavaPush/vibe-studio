@@ -578,8 +578,10 @@ def test_migration_from_research_with_data(postgres):
             psql("-c", "SET ROLE qa_owner", "-f", "/qa/migrate.sql")
         rows = psql("-A", "-t", "-c", "SELECT blocks_if_missing, answer_quality_caveat IS NULL FROM qa.plans; "
                                       "SELECT name FROM qa.migrations ORDER BY name DESC LIMIT 1; "
-                                      "SELECT count(*) FROM qa.runs").split()
-        assert rows == ["{smoke,login}|t", "0006_planning", "1"]
+                                      "SELECT count(*) FROM qa.runs; "
+                                      "SELECT status, observations, content IS NULL, structure_ok IS NULL FROM qa.tests; "
+                                      "SELECT count(*) FROM qa.verifications").split()
+        assert rows == ["{smoke,login}|t", "0007_tests", "1", "verified|[]|t|t", "0"]
     finally:
         with registry.connect("postgres") as admin:
             admin.execute(f"DROP DATABASE {database} WITH (FORCE)")
