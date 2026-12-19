@@ -119,6 +119,25 @@ def test_args(attempt_id: str, image_id: str, environment: Environment, scenario
     ]
 
 
+def research_args(research_id: str, image_id: str, environment: Environment) -> list[str]:
+    return [
+        "create", "-i",
+        "--name", f"qa-{research_id}-test",
+        *limits(research_id, "2g", "2", 512),
+        "--security-opt", f"seccomp={HERE / 'seccomp.json'}",
+        "--log-driver", "none",
+        "--network", f"qa-{research_id}",
+        "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m",
+        "--env", "HOME=/tmp", "--env", "TMPDIR=/tmp",
+        "--env", f"BASE_URL=https://{environment.host}",
+        "--env", f"PROXY_SERVER=http://proxy:{PROXY_PORT}",
+        "--env", "NODE_EXTRA_CA_CERTS=/rootCA.pem",
+        "--mount", f"type=bind,source={ROOT_CA},target=/rootCA.pem,readonly",
+        image_id,
+        "research",
+    ]
+
+
 def check_stop() -> None:
     if stop.is_set():
         raise Blocked("запуск прерван")

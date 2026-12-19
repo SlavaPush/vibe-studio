@@ -1,5 +1,6 @@
 #!/usr/bin/env -S uv run --no-project --quiet --python 3.12 --with psycopg[binary]>=3.3.6 python -B
 import argparse
+import json
 import os
 import signal
 import sys
@@ -9,10 +10,31 @@ from pathlib import Path
 import psycopg
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from apps.qa.runner import registry, sandbox, worker
+from apps.qa.runner import protocol, registry, research, sandbox, worker
 from apps.qa.runner.attempt import run_attempt
 from apps.qa.runner.catalog import SCENARIOS, publish_catalog
 from apps.qa.runner.checks import Blocked
+
+
+def load_operations(path: Path) -> tuple[list, list]:
+    try:
+        if path.stat().st_size > 65536:
+            raise ValueError
+        data = json.loads(path.read_bytes())
+        if not isinstance(data, dict) or not set(data) <= {"operations", "clarifications"} or "operations" not in data:
+            raise ValueError
+        operations, clarifications = data["operations"], data.get("clarifications", [])
+        if not isinstance(operations, list) or not isinstance(clarifications, list) or len(clarifications) > 2:
+            raise ValueError
+        for sequence in (operations, *clarifications):
+            if not isinstance(sequence, list) or not sequence:
+                raise ValueError
+            for op in sequence:
+                if protocol.validate_message({"type": "operation", "id": 1, "op": op}):
+                    raise ValueError
+        return operations, list(clarifications)
+    except (OSError, ValueError, RecursionError):
+        raise Blocked("файл операций не найден или не соответствует протоколу") from None
 
 
 def main() -> int:
@@ -22,6 +44,9 @@ def main() -> int:
     commands.add_parser("recover", help="удалить оставшиеся объекты и отозвать пользователей")
     catalog = commands.add_parser("catalog", allow_abbrev=False, help="записать каталог в базу QA")
     catalog.add_argument("--test-sha", required=True)
+    explore = commands.add_parser("research", allow_abbrev=False, help="исследовать интерфейс для задачи")
+    explore.add_argument("--task", required=True)
+    explore.add_argument("--operations", required=True, type=Path)
     for environment in sandbox.ENVIRONMENTS:
         command = commands.add_parser(environment, allow_abbrev=False, help="выполнить одну попытку")
         command.add_argument("--test-sha", required=True)
@@ -54,6 +79,20 @@ def main() -> int:
                 publish_catalog(conn, args.test_sha, files)
                 print("Каталог обновлён")
                 return 0
+            if args.action == "research":
+                operations, clarifications = load_operations(args.operations)
+
+                def clarify(info):
+                    return clarifications.pop(0) if clarifications else None
+
+                done = research.run(conn, args.task, operations, clarify, lock=lambda: worker.exclusive(conn))
+                print(f"Исследование {done['id']}: {done['outcome'] or done['status']}")
+                for reason in done["reasons"]:
+                    print(f"  {reason}")
+                record = done["result"]
+                print(f"Операций: {len(record.get('operations', []))}, расхождений: {len(record.get('discrepancies', []))},"
+                      f" уточнений: {len(record.get('clarifications', []))}")
+                return 0 if done["outcome"] == "done" else 1
             target, _ = registry.current(conn, args.action)
             if args.chat_sha is not None and target["commit_sha"] != args.chat_sha:
                 raise Blocked("ожидаемый SHA не совпадает с реестром")

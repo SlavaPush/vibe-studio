@@ -58,6 +58,7 @@ COMPOSITIONS = (
     frozenset(SCENARIOS[key].path for key in BASE),
     frozenset(scenario.path for scenario in SCENARIOS.values()),
 )
+RESEARCH_FILES = frozenset(("research/protocol.mjs", "research/explore.mjs"))
 
 
 def manifest(test_sha: str) -> tuple[str, dict]:
@@ -73,7 +74,9 @@ def manifest(test_sha: str) -> tuple[str, dict]:
             if path in files:
                 raise ValueError
             files[path] = digest
-        if not re.fullmatch("sha256:[0-9a-f]{64}", image_id) or set(files) not in COMPOSITIONS:
+        research = set(files) & RESEARCH_FILES
+        if (not re.fullmatch("sha256:[0-9a-f]{64}", image_id) or set(files) - research not in COMPOSITIONS
+                or research not in (set(), RESEARCH_FILES)):
             raise ValueError
         return image_id, files
     except (ValueError, OSError) as error:

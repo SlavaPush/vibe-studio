@@ -46,6 +46,7 @@ def port(container, number):
 class DockerCase(unittest.TestCase):
     login_delay = 0
     broken_heading = False
+    server_script = "environments.mjs"
     @classmethod
     def setUpClass(cls):
         cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory(dir=TESTS)))
@@ -94,9 +95,11 @@ class DockerCase(unittest.TestCase):
     def build(cls, source, sha):
         base = "vibe-chat-e2e:b51462dc932afd69cdea45f36126672e963abea4"
         docker("image", "inspect", "--format", "{{.Id}}", base)
+        research = sorted(path for path in catalog.RESEARCH_FILES if (source / path).is_file())
         recipe = f"""FROM {base}
 COPY entrypoint.sh playwright.config.ts playwright.users.config.ts ./
 COPY tests ./tests
+{f"COPY {' '.join(research)} ./research/" if research else ""}
 ENV TEST_SHA={sha}
 """
         name = f"{cls.network}:{sha}"
@@ -107,9 +110,9 @@ ENV TEST_SHA={sha}
         iid = (cls.root / "image.id").read_text().strip()
         image = docker("image", "inspect", "--format", "{{.Id}}", iid)
         lines = [image]
-        for scenario in catalog.SCENARIOS.values():
-            if (source / scenario.path).is_file():
-                lines.append(hashlib.sha256((source / scenario.path).read_bytes()).hexdigest() + "  " + scenario.path)
+        for path in [scenario.path for scenario in catalog.SCENARIOS.values()] + research:
+            if (source / path).is_file():
+                lines.append(hashlib.sha256((source / path).read_bytes()).hexdigest() + "  " + path)
         (cls.root / "images" / sha).write_text("\n".join(lines))
         return image
 
@@ -162,7 +165,7 @@ ENV TEST_SHA={sha}
             "--network-alias", "stage.test", "--network-alias", "demo-a.test",
             "-p", "127.0.0.1::8443", "-p", "127.0.0.1::8444",
             "-v", f"{key}:/key.pem:ro", "-v", f"{sandbox.ROOT_CA}:/cert.pem:ro",
-            "-v", f"{TESTS}/environments.mjs:/server.mjs:ro",
+            "-v", f"{TESTS}/{cls.server_script}:/server.mjs:ro",
             "-e", f"CHAT_SHA={CHAT_SHA}", "-e", f"LOGIN_DELAY={cls.login_delay}",
             "-e", f"BROKEN_HEADING={int(cls.broken_heading)}", "node:24-alpine", "node", "/server.mjs",
         )

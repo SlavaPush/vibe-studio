@@ -213,7 +213,7 @@ def test_expiry_and_registry_timeout(user, db):
 
 def test_permissions_and_migration(db):
     assert db.execute("SELECT name FROM qa.migrations ORDER BY name").fetchall() == [
-        ("0001_qa",), ("0002_queue",), ("0003_results",), ("0004_model_calls",),
+        ("0001_qa",), ("0002_queue",), ("0003_results",), ("0004_model_calls",), ("0005_research",),
     ]
     assert db.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_owner'").fetchone() == (False,)
     assert db.execute("""
@@ -249,6 +249,11 @@ def test_permissions_and_migration(db):
         ("qa_api", "UPDATE qa.model_calls SET state = 'ok'"), ("qa_api", "DELETE FROM qa.model_calls"),
         ("qa_runner", "UPDATE qa.model_calls SET input_price = 1"), ("qa_runner", "DELETE FROM qa.model_calls"),
         ("qa_runner", "UPDATE qa.model_calls SET reconciled_at = now()"),
+        ("qa_api", "SELECT * FROM qa.researches"), ("qa_api", "DELETE FROM qa.researches"),
+        ("qa_api", "SELECT environments.request_research('tsk_test', 'Участник')"),
+        ("qa_runner", "DELETE FROM qa.researches"), ("qa_runner", "UPDATE qa.researches SET target = '{}'"),
+        ("qa_runner", "UPDATE qa.researches SET plan_version = 2"),
+        ("qa_runner", "UPDATE qa.researches SET task_id = 'tsk_x'"),
     ):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             registry.run(role, query)
