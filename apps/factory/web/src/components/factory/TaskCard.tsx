@@ -29,6 +29,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { openTaskEvents, type StreamState } from '@/lib/events'
+import { focusSection, focusWhenUnavailable } from '@/lib/factory-state'
 import {
   CHECKLIST_LABELS,
   CHECK_STATUS_LABELS,
@@ -56,6 +57,7 @@ interface TaskCardProps {
   lastEventId?: number
   releases?: ReleaseCandidate[]
   queue?: ReleaseQueueState | null
+  onOpenQueue?: () => void
   readOnly?: boolean
 }
 
@@ -102,6 +104,7 @@ export function TaskCard({
   lastEventId = 0,
   releases = NO_RELEASES,
   queue,
+  onOpenQueue,
   readOnly = false,
 }: TaskCardProps) {
   const [tab, setTab] = useState('spec')
@@ -162,8 +165,7 @@ export function TaskCard({
 
   const showTab = (value: string) => {
     changeTab(value)
-    document.getElementById('task-tabs')?.focus()
-    document.getElementById('task-tabs')?.scrollIntoView?.({ block: 'start' })
+    focusSection('task-tabs-heading')
   }
 
   return (
@@ -182,14 +184,14 @@ export function TaskCard({
       </div>
       <div className="board detail">
         <div className="column">
-          <section className={`panel attention${owner || spec || stopped ? '' : ' quiet'}`}>
+          <section id="task-decision" tabIndex={-1} className={`panel attention${owner || spec || stopped ? '' : ' quiet'}`}>
             {owner ? (
               <>
                 <h2 className="flag"><Icon name="pending" />Нужно решение владельца</h2>
                 <h3>PR{task.pr_number && ` №${task.pr_number}`} ждёт одобрения на GitHub</h3>
-                <p>Для слияния {task.contour === 'server' && 'серверных '}изменений владелец должен одобрить версию <code>{task.head_sha?.slice(0, 7)}</code>.</p>
+                <p>Для слияния {task.contour === 'server' && 'серверных '}изменений владелец репозитория должен одобрить версию <code>{task.head_sha?.slice(0, 7)}</code>.</p>
                 <p>{reviewAccess(participant, task, readOnly)}</p>
-                <button className="textlink" type="button" onClick={() => document.getElementById('task-reviews')?.focus()}>
+                <button ref={focusWhenUnavailable('task-decision')} className="textlink" type="button" onClick={() => focusSection('task-reviews-heading')}>
                   Как проходит проверка PR<Icon name="arrow" />
                 </button>
               </>
@@ -197,12 +199,9 @@ export function TaskCard({
               <>
                 <h2 className="flag"><Icon name="pending" />Нужно решение заказчика</h2>
                 <h3>Требования готовы к утверждению</h3>
-                <p>Требования утверждает заказчик {task.owner_name} в Factory. После утверждения начнётся разработка.</p>
-                {!readOnly && canAct(participant, task, 'approve_spec').allowed
-                  ? <button type="button" className="btn solid" disabled={decision.pending} onClick={() => start('approve_spec')}>
-                      {DECISION_LABELS.approve_spec}
-                    </button>
-                  : <p>Вам доступен только просмотр.</p>}
+                <button ref={focusWhenUnavailable('task-decision')} type="button" className="textlink" onClick={() => showTab('spec')}>
+                  К требованиям<Icon name="arrow" />
+                </button>
               </>
             ) : (
               <>
@@ -211,12 +210,18 @@ export function TaskCard({
                 </h2>
                 {awaitingRelease && (
                   <>
-                    {candidate && <h3>{RELEASE_STATUS_LABELS[candidate.status]} · <code>{candidate.commit_sha.slice(0, 7)}</code></h3>}
+                    {candidate
+                      ? <h3>{candidate.blocked_reason && (activeRelease || candidate.status === 'pending') ? 'Остановлен' : RELEASE_STATUS_LABELS[candidate.status]} · <code>{candidate.commit_sha.slice(0, 7)}</code></h3>
+                      : <p>Сведений о выпуске пока нет.</p>}
                     {queue && !queue.configured && <p>Выпуск не настроен. {queue.configuration_error}</p>}
                     {candidate?.blocked_reason && <p>{candidate.blocked_reason}</p>}
                     {queue?.release_blocked_by && <p>Очередь заблокирована. {queue.blocked_reason}</p>}
+                    {candidate?.status === 'pending' && !candidate.blocked_reason && queue?.configured &&
+                      !queue.release_blocked_by && queue.active_release_id && !activeRelease && (
+                        <p>Сейчас Factory выполняет другой выпуск. Дождитесь своей очереди.</p>
+                      )}
                     {queue?.published_sha && <p>Вне Factory опубликована версия <code>{queue.published_sha.slice(0, 7)}</code>.</p>}
-                    <a href="#releases" className="textlink">Очередь и история выпусков<Icon name="arrow" /></a>
+                    <a id="task-releases" href="#releases" className="textlink" onClick={onOpenQueue}>Очередь и история выпусков<Icon name="arrow" /></a>
                   </>
                 )}
                 {task.status === 'queued' && <p>Задача принята и ждёт свободного слота.</p>}
@@ -239,6 +244,7 @@ export function TaskCard({
                 {stopped && !release && !readOnly && roleCanRetry && (
                   <>
                     <Button
+                      ref={focusWhenUnavailable('task-decision')}
                       type="button"
                       className="mt-3"
                       disabled={!retry.allowed || decision.pending}
@@ -266,9 +272,9 @@ export function TaskCard({
           </section>
           {changes && <ChangesSummary task={task} onOpen={() => showTab('diff')} />}
           {checks && <ChecksSummary task={task} onOpen={() => showTab('checks')} />}
-          <section className="panel pad" id="task-tabs" tabIndex={-1}>
+          <section className="panel pad" id="task-tabs">
             <div className="sectionhead mb-3">
-              <h2>{tab === 'spec' ? 'Требования' : 'Подробности задачи'}</h2>
+              <h2 id="task-tabs-heading" tabIndex={-1}>{tab === 'spec' ? 'Требования' : 'Подробности задачи'}</h2>
               {tab === 'spec' && task.spec && <span className="summary">Версия {task.spec.version}</span>}
             </div>
             <Tabs value={tab} onValueChange={changeTab}>
@@ -295,6 +301,26 @@ export function TaskCard({
 
               <TabsContent value="spec" className={panelClass}>
                 <SpecPanel task={task} />
+                {spec && (
+                  <div className="mt-4 grid gap-3 border-t pt-4 text-sm">
+                    <p id="spec-decision">Заказчик в Factory — {task.owner_name}. После утверждения требований начнётся разработка.</p>
+                    {!readOnly && canAct(participant, task, 'approve_spec').allowed
+                      ? <button
+                          ref={focusWhenUnavailable('task-tabs-heading')}
+                          type="button"
+                          className="btn solid"
+                          aria-describedby="spec-decision"
+                          disabled={decision.pending}
+                          onClick={() => {
+                            focusSection('task-decision')
+                            start('approve_spec')
+                          }}
+                        >
+                          {DECISION_LABELS.approve_spec}
+                        </button>
+                      : <p>Вам доступен только просмотр.</p>}
+                  </div>
+                )}
               </TabsContent>
 
               <TabsContent value="events" className={`grid gap-3 ${panelClass}`}>
@@ -343,11 +369,9 @@ export function TaskCard({
           </section>
           <div className="panel pad"><TaskDescription text={task.text} /></div>
           {(task.pr_url || checks || task.owner_review) && (
-            <section id="task-reviews" tabIndex={-1} className="panel pad grid gap-4">
-              <h2>Проверка PR</h2>
-              {owner && (
-                <p>Агент проверяет изменения. Затем владелец репозитория принимает решение на GitHub для текущей редакции PR.</p>
-              )}
+            <section id="task-reviews" className="panel pad grid gap-4">
+              <h2 id="task-reviews-heading" tabIndex={-1}>Проверка PR</h2>
+              {owner && <p>Решение по текущей редакции PR принимает владелец репозитория на GitHub.</p>}
               <PullRequestPanel task={task} />
               {task.pr_review && <ReviewPanel review={task.pr_review} current={task.pr_review.head_sha === task.head_sha} />}
               {task.owner_review && <OwnerReviewPanel task={task} />}
@@ -402,6 +426,7 @@ export function TaskCard({
                 }
                 disabled={!cancel.allowed || decision.pending}
                 describedBy={cancel.allowed ? undefined : 'cancel-reason'}
+                focusOnConfirm="task-decision"
                 onConfirm={() => start('cancel')}
               />
               {!cancel.allowed && <p id="cancel-reason" className="hint">{cancel.reason}</p>}
@@ -605,35 +630,25 @@ function OwnerReviewPanel({ task }: { task: Task }) {
     return <p className="muted">Отзыв владельца относится к другой редакции PR <code>{owner.head_sha.slice(0, 7)}</code>.</p>
   }
   if (owner.state === 'requested' && !needsOwner(task)) return null
-  const link = task.pr_url && (
+  const link = task.pr_url ? (
     <a href={task.pr_url} target="_blank" rel="noreferrer" className="underline">
       PR #{task.pr_number}
     </a>
-  )
+  ) : 'PR'
+  const requested = owner.state === 'requested'
+  const rejected = owner.state === 'changes_requested'
   return (
     <section aria-labelledby="task-owner-heading" className="grid gap-1 text-sm">
       <h3 id="task-owner-heading" className="font-medium">
         Одобрение владельца
       </h3>
-      {owner.state === 'requested' && (
-        <p role="status">
-          Ждёт одобрения владельца на GitHub: {link}. PR серверного контура сливается только после одобрения.
-        </p>
-      )}
-      {owner.state === 'approved' && (
-        <p>
-          Владелец {owner.login} одобрил {link} для head{' '}
-          <code className="font-mono">{owner.head_sha.slice(0, 7)}</code>.
-        </p>
-      )}
-      {owner.state === 'changes_requested' && (
-        <>
-          <p className="text-destructive">
-            Владелец {owner.login} отклонил {link}, PR закрыт.
-          </p>
-          <p>Комментарий владельца: {owner.comment || 'не указан'}</p>
-        </>
-      )}
+      <p role="status" className={rejected ? 'text-destructive' : undefined}>
+        {link}.{' '}
+        {requested ? 'Ждёт одобрения владельца на GitHub. Слияние возможно только после одобрения.'
+          : rejected ? <>Владелец {owner.login} отклонил изменения. PR закрыт.</>
+          : <>Владелец {owner.login} одобрил версию <code className="font-mono">{owner.head_sha.slice(0, 7)}</code>.</>}
+      </p>
+      {rejected && <p>Комментарий владельца: {owner.comment || 'не указан'}</p>}
     </section>
   )
 }

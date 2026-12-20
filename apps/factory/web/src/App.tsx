@@ -51,7 +51,7 @@ import { Button } from '@/components/ui/button'
 import { AboutDialog } from '@/components/factory/AboutDialog'
 import { connectFactoryEvents, type FactoryEvents, type StreamState } from '@/lib/events'
 import { formatDateTime } from '@/lib/labels'
-import { initialFactoryState, factoryReducer, qaUrl, taskUrl } from '@/lib/factory-state'
+import { initialFactoryState, factoryReducer, focusSection, qaUrl, taskUrl } from '@/lib/factory-state'
 import { nextPulse, type TaskPulse } from '@/lib/pipeline'
 import { clearAwaitedDecisions } from '@/lib/use-decision'
 
@@ -96,6 +96,8 @@ function App() {
   const [logoutError, setLogoutError] = useState<string | null>(null)
   const [hash, setHash] = useState(window.location.hash)
   const origin = useRef<HTMLElement | null>(null)
+  const lastTask = useRef<string | undefined>(undefined)
+  const queueOrigin = useRef<string | null>(null)
   const [pulses, setPulses] = useState<Record<string, TaskPulse>>({})
   const generation = useRef(0)
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
@@ -104,7 +106,9 @@ function App() {
   const stream = useRef<FactoryEvents | null>(null)
 
   const detail = hash.startsWith('#/tasks/')
-  const task = detail ? state.tasks.find((item) => taskUrl(item.id) === hash) : undefined
+  const spec = detail && hash.endsWith('/spec')
+  const taskPath = spec ? hash.slice(0, -'/spec'.length) : hash
+  const task = detail ? state.tasks.find((item) => taskUrl(item.id) === taskPath) : undefined
   const loaded = state.updatedAt !== null
 
   useEffect(() => {
@@ -116,17 +120,34 @@ function App() {
   useLayoutEffect(() => {
     if (!loaded) return
     if (detail) {
+      lastTask.current = task?.id
       origin.current ??= document.getElementById('overview-heading')
+      const fromQueue = queueOrigin.current === hash && document.getElementById('task-releases')
+      queueOrigin.current = null
+      if (fromQueue) {
+        document.getElementById('root')?.scrollIntoView?.()
+        fromQueue.focus()
+        return
+      }
+      if (spec && task?.id) {
+        focusSection('task-tabs-heading')
+        return
+      }
       document.getElementById('task-heading')?.focus({ preventScroll: true })
       document.getElementById('root')?.scrollIntoView?.()
     } else if (hash === '#releases') {
-      document.getElementById('releases')?.focus()
+      if (origin.current && document.getElementById('releases')?.contains(origin.current)) {
+        origin.current.focus()
+      } else {
+        focusSection('releases-heading')
+      }
     } else if (origin.current) {
-      if (origin.current.isConnected) origin.current.focus()
-      else document.getElementById('overview-heading')?.focus({ preventScroll: true })
+      const target = origin.current.isConnected ? origin.current : document.getElementById(`task-link-${lastTask.current}`)
+      if (target) target.focus()
+      else focusSection('overview-heading')
       origin.current = null
     }
-  }, [detail, hash, loaded, task?.id])
+  }, [detail, hash, loaded, spec, task?.id])
 
   useEffect(() => {
     if (!checking) return
@@ -159,6 +180,8 @@ function App() {
     dispatch({ type: 'reset' })
     setPulses({})
     origin.current = null
+    lastTask.current = undefined
+    queueOrigin.current = null
     if (window.location.hash) {
       window.location.replace('#/')
       setHash('#/')
@@ -465,6 +488,7 @@ function App() {
               onClickCapture={(event) => {
                 if (event.target instanceof Element && event.currentTarget.contains(event.target)) {
                   origin.current = event.target.closest('a,button')
+                  queueOrigin.current = null
                 }
               }}
             >
@@ -506,7 +530,7 @@ function App() {
                 <div className="breadcrumb"><a href="#/"><Icon name="back" />Все задачи</a></div>
                 {task ? (
                   <TaskCard
-                    key={task.id}
+                    key={hash}
                     task={task}
                     participant={participant}
                     run={run}
@@ -516,6 +540,7 @@ function App() {
                     releases={state.releases.filter((release) => release.task_id === task.id)}
                     readOnly={readOnly}
                     queue={state.queue}
+                    onOpenQueue={() => { queueOrigin.current = hash }}
                   />
                 ) : (
                   <h1 id="task-heading" tabIndex={-1}>Задача не найдена</h1>

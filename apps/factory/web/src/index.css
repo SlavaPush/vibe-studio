@@ -321,7 +321,8 @@ aside .textlink + .textlink { margin-top: .3rem }
 .history-link { color: var(--brand); font-size: .85rem; font-weight: 550 }
 .history-link:hover { text-decoration: underline }
 #releases { margin-top: calc(2 * var(--gap)); scroll-margin: var(--gap) }
-#task-tabs,#task-reviews { scroll-margin: var(--gap) }
+#task-tabs-heading,#task-reviews-heading,#releases-heading { scroll-margin-top: calc(var(--gap) + var(--pad)) }
+#task-decision,#overview-heading,.release-status { scroll-margin-top: var(--gap) }
 #task-reviews a,.facts a { color: var(--brand); text-underline-offset: .2rem }
 .facts dl div > dt { min-width: 35% }
 .cancel button { color: var(--red); background: var(--paper); border-color: var(--line); margin-top: 1.4rem; min-height: 2.65rem; font-weight: 590 }
@@ -343,12 +344,12 @@ aside .textlink + .textlink { margin-top: .3rem }
 [data-slot="tabs-trigger"][data-state="inactive"] { color: var(--muted-foreground) }
 [data-slot="badge"] { max-width: 100%; height: auto; white-space: normal }
 [data-slot="badge"][data-variant="destructive"] { color: var(--red); background: var(--red-bg) }
-:where(a,button,summary,input,select,textarea,pre):focus-visible {
+:where(a,button,summary,input,select,textarea,pre,h1[tabindex],h2[tabindex],#task-decision,.release-status):focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 3px;
   border-radius: .35rem;
 }
-:where(#task-heading,#overview-heading,#content):focus { outline: none }
+:where(#content):focus { outline: none }
 @media (pointer: coarse) {
   .theme button { width: 2.75rem; height: 2.75rem }
 }

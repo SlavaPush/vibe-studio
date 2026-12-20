@@ -33,6 +33,12 @@ const FIX_SHA = /^[0-9a-f]{40}$/
 const REASON_LIMIT = 500
 const RELEASE_SLOW = 'Решение записано, обновляем выпуск…'
 
+function pendingReleases(releases: ReleaseCandidate[], queue: ReleaseQueueState | null) {
+  const active = queue?.active_release_id
+  return releases.filter((release) => QUEUE_STATUSES.includes(release.status))
+    .sort((a, b) => Number(b.id === active) - Number(a.id === active))
+}
+
 interface ReleaseQueueProps {
   releases: ReleaseCandidate[]
   tasks: Task[]
@@ -117,20 +123,22 @@ function ReleaseItem({
     void decision.submit(action === 'rollback' && text ? { ...body, reason: text } : body)
   }
   const active = queue?.active_release_id === release.id
+  const halted = action === 'resume_releases' && !!release.blocked_reason
+  const statusId = `release-status-${release.id}`
 
   return (
     <li className="grid gap-2 rounded-md border p-3 text-sm">
-      <div className="flex flex-wrap items-center gap-2">
+      <div id={statusId} tabIndex={-1} className="release-status flex flex-wrap items-center gap-2">
         <span className="font-medium">{release.id}</span>
         <Badge variant={release.status === 'failed' ? 'destructive' : 'secondary'}>
-          {RELEASE_STATUS_LABELS[release.status]}
+          {halted ? 'Остановлен' : RELEASE_STATUS_LABELS[release.status]}
         </Badge>
         {release.kind === 'rollback' && <Badge variant="outline">Откат</Badge>}
         {release.origin !== 'task' && release.kind === 'release' && (
           <Badge variant="outline">{RELEASE_ORIGIN_LABELS[release.origin]}</Badge>
         )}
         {release.is_published && <Badge variant="outline">Опубликован сейчас</Badge>}
-        {active && <Badge variant="outline">Выполняется</Badge>}
+        {active && !halted && <Badge variant="outline">Выполняется</Badge>}
         {task ? (
           <button
             type="button"
@@ -238,9 +246,12 @@ function ReleaseItem({
               description={
                 action === 'rollback'
                   ? `В очередь встанет кандидат отката на версию ${release.expected_previous_sha}.`
-                  : 'Фабрика сверит Render и опубликованную версию и освободит очередь. Если деплой ещё идёт, решение будет отклонено.'
+                  : release.status === 'pending'
+                    ? 'Factory вернёт выпуск в очередь.'
+                    : 'Фабрика сверит Render и опубликованную версию и освободит очередь. Если деплой ещё идёт, решение будет отклонено.'
               }
               disabled={decision.pending || queued}
+              focusOnConfirm={statusId}
               onConfirm={start}
             />
           </div>
@@ -370,7 +381,7 @@ const REVERT_LABELS: Record<NonNullable<ReleaseCandidate['revert']>['status'], s
 }
 
 export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefresh, onOpenTask, readOnly }: ReleaseQueueProps) {
-  const pending = releases.filter((release) => QUEUE_STATUSES.includes(release.status))
+  const pending = pendingReleases(releases, queue)
   const history = releases.filter((release) => !QUEUE_STATUSES.includes(release.status))
   const isAdmin = participant.role === 'admin'
   const item = (release: ReleaseCandidate) => (
@@ -392,7 +403,7 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
     <Card>
       <CardHeader>
         <CardTitle>
-          <h2 className="text-lg">Выпуски vibe-chat</h2>
+          <h2 id="releases-heading" tabIndex={-1} className="text-lg">Выпуски vibe-chat</h2>
         </CardTitle>
       </CardHeader>
       <CardContent className="grid gap-4">
@@ -444,11 +455,10 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
 }
 
 export function ReleaseSummary({ releases, tasks, queue, updatedAt }: Pick<ReleaseQueueProps, 'releases' | 'tasks' | 'queue'> & { updatedAt: string }) {
-  const pending = releases.filter((item) => QUEUE_STATUSES.includes(item.status))
+  const pending = pendingReleases(releases, queue)
   const active = pending.find((item) => item.id === queue?.active_release_id)
   const published = releases.find((item) => item.is_published)
   const blocked = releases.find((item) => item.id === queue?.release_blocked_by)
-  const ordered = active ? [active, ...pending.filter((item) => item !== active)] : pending
 
   return (
     <aside className="panel context" aria-labelledby="queue-heading">
@@ -467,9 +477,9 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt }: Pick<Relea
         </p>
       )}
       {queue?.active_release_id && !active && <p className="hint">Обновляем сведения об активном выпуске.</p>}
-      {ordered.length === 0 && !queue?.active_release_id && <p className="muted">Очередь пуста.</p>}
+      {pending.length === 0 && !queue?.active_release_id && <p className="muted">Очередь пуста.</p>}
       <ol className="queue">
-        {ordered.map((release) => {
+        {pending.map((release) => {
           const task = tasks.find((item) => item.id === release.task_id)
           const started = release.deploy?.started_at ?? release.created_at
           const running = release === active && !release.blocked_reason
