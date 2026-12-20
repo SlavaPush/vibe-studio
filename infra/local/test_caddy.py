@@ -178,7 +178,7 @@ class Caddy(unittest.TestCase):
             connection.close()
 
     def test_name_and_host_must_match(self):
-        for sni, host in (("qa.test", "stage.test"), ("stage.test", "qa.test"), ("qa.test", "office.test")):
+        for sni, host in (("qa.test", "stage.test"), ("stage.test", "qa.test"), ("qa.test", "factory.test")):
             with self.subTest(sni=sni, host=host):
                 response, _ = self.request("GET", "/api/me", sni=sni, host=host)
                 self.assertEqual(response.status, 421)

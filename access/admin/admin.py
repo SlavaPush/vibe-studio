@@ -184,7 +184,7 @@ def show_password(password, login):
 def command_list(args):
     with connect() as conn:
         rows = call(conn, "list")
-    table(["логин", "имя", "состояние", "создана", "chat stage", "chat demo-a", "office", "qa"], rows)
+    table(["логин", "имя", "состояние", "создана", "chat stage", "chat demo-a", "factory", "qa"], rows)
 
 
 def command_create(args):

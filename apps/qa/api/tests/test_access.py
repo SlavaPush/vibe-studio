@@ -265,7 +265,7 @@ def test_permissions_and_migration(db):
     ):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             registry.run(role, query)
-    for role in ("office", "chat_stage", "chat_demo_a", "registry_admin"):
+    for role in ("factory", "chat_stage", "chat_demo_a", "registry_admin"):
         assert db.execute("""
             SELECT has_any_column_privilege(%s, 'qa.model_calls', 'SELECT,INSERT,UPDATE,REFERENCES')
         """, (role,)).fetchone() == (False,)

@@ -1,0 +1,19 @@
+[Unit]
+Description=vibe-factory API
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+User=factory
+Group=factory
+WorkingDirectory=/home/factory/vibe-studio/apps/factory/api
+EnvironmentFile=/home/factory/factory/.env
+EnvironmentFile=/home/factory/factory/vps.env
+ExecStart=/home/factory/.local/bin/uv run --no-sync uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8001 --timeout-graceful-shutdown 10
+TimeoutStopSec=30
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -16,13 +16,13 @@ ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = json.loads((ROOT / "access" / "contracts" / "password-examples.json").read_text(encoding="utf-8"))
 HASH = EXAMPLES["verify"][0]["hash"]
 OTHER_HASH = EXAMPLES["verify"][1]["hash"]
-APP_ROLES = ("chat_stage", "chat_demo_a", "office", "qa_api", "qa_runner", "registry_admin")
+APP_ROLES = ("chat_stage", "chat_demo_a", "factory", "qa_api", "qa_runner", "registry_admin")
 PASSWORDS = {role: secrets.token_hex(16) for role in ("postgres", "registry_owner", *APP_ROLES)}
 RESTRICT_KEY = secrets.token_hex(16)
 APP_OF = {
     "chat_stage": ("chat", "stage"),
     "chat_demo_a": ("chat", "demo-a"),
-    "office": ("office", None),
+    "factory": ("factory", None),
     "qa_api": ("qa", None),
 }
 USED_LOGINS = set()
@@ -79,7 +79,7 @@ def prepare(admin_password=None):
 
 def grant_logins():
     with connect("postgres") as conn:
-        for role in ("registry_owner", "office", "qa_api", "qa_runner"):
+        for role in ("registry_owner", "factory", "qa_api", "qa_runner"):
             conn.execute(
                 sql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(role), sql.Literal(PASSWORDS[role]))
             )
@@ -234,7 +234,7 @@ class Preparation(RegistryCase):
                 "registry_admin": True,
                 "chat_stage": True,
                 "chat_demo_a": True,
-                "office": False,
+                "factory": False,
                 "qa_api": False,
                 "qa_runner": False,
             },
@@ -246,7 +246,7 @@ class Preparation(RegistryCase):
             [
                 ("chat_demo_a", "chat", "demo-a"),
                 ("chat_stage", "chat", "stage"),
-                ("office", "office", None),
+                ("factory", "factory", None),
                 ("qa_api", "qa", None),
                 ("qa_runner", "qa_runner", None),
                 ("registry_admin", "admin", None),
@@ -270,7 +270,7 @@ class Preparation(RegistryCase):
 
 
 CHAT = {"chat_stage", "chat_demo_a"}
-READERS = CHAT | {"office", "qa_api"}
+READERS = CHAT | {"factory", "qa_api"}
 ADMIN = {"registry_admin"}
 INTERNAL = {
     "access.caller(text[])",
@@ -303,7 +303,7 @@ def permission_calls():
         "access.admin_log(text,boolean,integer)": ("SELECT * FROM access.admin_log(NULL, true, 1)", None, ADMIN),
         "access.admin_set_paid(boolean)": ("SELECT access.admin_set_paid(true)", None, ADMIN),
         "environments.current()": (
-            "SELECT * FROM environments.current()", None, {"office", "qa_api", "qa_runner", "registry_admin"},
+            "SELECT * FROM environments.current()", None, {"factory", "qa_api", "qa_runner", "registry_admin"},
         ),
         "environments.stage_queue()": ("SELECT * FROM environments.stage_queue()", None, {"qa_api", "qa_runner"}),
         "environments.take_stage(text,text)": (
@@ -320,12 +320,12 @@ def permission_calls():
         "environments.register(text,text,text,text,text,text)": (
             "SELECT environments.register('demo-a', 'https://demo-a.test', %s, %s, 'register', NULL)",
             (sha(), sha()),
-            {"office", "registry_admin"},
+            {"factory", "registry_admin"},
         ),
     }
 
 
-EXPECTED_ERRORS = {("environments.register(text,text,text,text,text,text)", "office"): "22023"}
+EXPECTED_ERRORS = {("environments.register(text,text,text,text,text,text)", "factory"): "22023"}
 
 
 def call_in_rollback(role, query, params):
@@ -424,7 +424,7 @@ class Visibility(RegistryCase):
 
     def test_test_record_of_other_environment(self):
         login, account_id = create_test_record("demo-a")
-        for role in ("chat_stage", "office", "qa_api"):
+        for role in ("chat_stage", "factory", "qa_api"):
             with self.subTest(role):
                 self.assertEqual(run(role, "SELECT * FROM access.login_lookup(%s)", (login,)), [])
                 self.assertEqual(run(role, "SELECT * FROM access.account_status(%s)", (account_id,)), [])
@@ -552,9 +552,9 @@ class Constraints(RegistryCase):
         login, account_id = create_participant()
         rejected = [
             ("chat", "stage", "login_denied", account_id, "denied", "unknown_login"),
-            ("office", None, "login_denied", None, "denied", "wrong_password"),
-            ("office", None, "login", account_id, "ok", "changed"),
-            ("office", "stage", "login", account_id, "ok", None),
+            ("factory", None, "login_denied", None, "denied", "wrong_password"),
+            ("factory", None, "login", account_id, "ok", "changed"),
+            ("factory", "stage", "login", account_id, "ok", None),
             ("chat", None, "login", account_id, "ok", None),
             ("admin", None, "paid_stop", account_id, "ok", None),
             ("qa_runner", "stage", "reset", account_id, "ok", None),
@@ -695,18 +695,18 @@ class Transitions(RegistryCase):
 class LoginFinish(RegistryCase):
     def test_success(self):
         login, account_id = create_participant(display_name="Мария")
-        self.assertEqual(run("office", "SELECT * FROM access.login_lookup(%s)", (login,)), [(account_id, HASH, 1)])
+        self.assertEqual(run("factory", "SELECT * FROM access.login_lookup(%s)", (login,)), [(account_id, HASH, 1)])
         last = last_event_id()
         self.assertEqual(
-            finish("office", account_id, 1, True),
+            finish("factory", account_id, 1, True),
             [(account_id, "active", 1, 0, False, None, None, None, "Мария")],
         )
-        self.assertEqual(events_after(last), [("office", None, "login", account_id, "ok", None)])
+        self.assertEqual(events_after(last), [("factory", None, "login", account_id, "ok", None)])
 
     def test_unknown(self):
         self.assertEqual(run("chat_stage", "SELECT * FROM access.login_lookup('')"), [])
         self.assertDenied("chat_stage", (None, None, False), None, "unknown_login")
-        self.assertDenied("office", (uuid.uuid4(), 1, True), None, "unknown_login")
+        self.assertDenied("factory", (uuid.uuid4(), 1, True), None, "unknown_login")
 
     def test_denials(self):
         login, account_id = create_participant()
@@ -749,7 +749,7 @@ class Admin(RegistryCase):
         first, first_id = create_participant(new_login("aaa"), "Первый")
         second, second_id = create_participant(new_login("zzz"))
         test_login, test_id = create_test_record("stage")
-        for role in ("chat_stage", "office"):
+        for role in ("chat_stage", "factory"):
             finish(role, first_id, 1, True)
         finish("qa_api", first_id, 1, False)
         finish("chat_stage", test_id, 1, True)
@@ -768,7 +768,7 @@ class Admin(RegistryCase):
         )
         created = run("registry_owner", "SELECT created_at FROM access.accounts WHERE id = %s", (first_id,))[0][0]
         self.assertEqual(
-            listed[first], (first, "Первый", "active", created, last_login["chat"], None, last_login["office"], None)
+            listed[first], (first, "Первый", "active", created, last_login["chat"], None, last_login["factory"], None)
         )
         self.assertEqual(listed[second][1:3], (second, "revoked"))
         self.assertEqual(listed[second][4:], (None, None, None, None))
@@ -831,7 +831,7 @@ class Environments(RegistryCase):
         url, other_url, demo_url = "https://stage.test", "https://stage2.test:8443", "https://demo-a.test"
         a, b, c, d = sha(), sha(), sha(), sha()
         self.assertEqual(self.count("stage"), 0)
-        self.assertInvalid("office", "stage", url, a, change="release", release_ref="rel_first")
+        self.assertInvalid("factory", "stage", url, a, change="release", release_ref="rel_first")
 
         self.assertEqual(register("registry_admin", "stage", url, a), 1)
         self.assertEqual(self.version("stage", 1), (a, None, "register", None, "admin"))
@@ -854,27 +854,27 @@ class Environments(RegistryCase):
         self.assertInvalid("registry_admin", "stage", url, a.upper())
         self.assertInvalid("registry_admin", "prod", url, a)
 
-        self.assertEqual(register("office", "stage", url, d, change="release", release_ref="rel_one"), 6)
-        self.assertEqual(self.version("stage", 6), (d, c, "release", "rel_one", "office"))
-        self.assertEqual(register("office", "stage", url, d, change="release", release_ref="rel_one"), 6)
+        self.assertEqual(register("factory", "stage", url, d, change="release", release_ref="rel_one"), 6)
+        self.assertEqual(self.version("stage", 6), (d, c, "release", "rel_one", "factory"))
+        self.assertEqual(register("factory", "stage", url, d, change="release", release_ref="rel_one"), 6)
         self.assertEqual(self.count("stage"), 6)
-        self.assertInvalid("office", "stage", other_url, d, change="release", release_ref="rel_one")
-        self.assertInvalid("office", "stage", url, a, change="release", release_ref="rel_one")
-        self.assertInvalid("office", "stage", url, d, change="rollback", release_ref="rel_one")
+        self.assertInvalid("factory", "stage", other_url, d, change="release", release_ref="rel_one")
+        self.assertInvalid("factory", "stage", url, a, change="release", release_ref="rel_one")
+        self.assertInvalid("factory", "stage", url, d, change="rollback", release_ref="rel_one")
 
-        self.assertInvalid("office", "stage", other_url, a, change="release", release_ref="rel_two")
-        self.assertInvalid("office", "demo-a", demo_url, a, b, change="release", release_ref="rel_two")
-        self.assertInvalid("office", "stage", url, a, b, change="release", release_ref="rel_two")
-        self.assertInvalid("office", "stage", url, a, change="register", release_ref="rel_two")
-        self.assertInvalid("office", "stage", url, a, change="release")
-        self.assertInvalid("office", "stage", url, a, change="release", release_ref="two")
+        self.assertInvalid("factory", "stage", other_url, a, change="release", release_ref="rel_two")
+        self.assertInvalid("factory", "demo-a", demo_url, a, b, change="release", release_ref="rel_two")
+        self.assertInvalid("factory", "stage", url, a, b, change="release", release_ref="rel_two")
+        self.assertInvalid("factory", "stage", url, a, change="register", release_ref="rel_two")
+        self.assertInvalid("factory", "stage", url, a, change="release")
+        self.assertInvalid("factory", "stage", url, a, change="release", release_ref="two")
         self.assertEqual(self.count("stage"), 6)
 
-        self.assertEqual(register("office", "stage", url, c, change="rollback", release_ref="rel_two"), 7)
-        self.assertEqual(self.version("stage", 7), (c, d, "rollback", "rel_two", "office"))
+        self.assertEqual(register("factory", "stage", url, c, change="rollback", release_ref="rel_two"), 7)
+        self.assertEqual(self.version("stage", 7), (c, d, "rollback", "rel_two", "factory"))
         self.assertEqual(register("registry_admin", "stage", other_url, a), 8)
         self.assertEqual(self.version("stage", 8)[:2], (a, c))
-        self.assertEqual(register("office", "stage", url, d, change="release", release_ref="rel_one"), 6)
+        self.assertEqual(register("factory", "stage", url, d, change="release", release_ref="rel_one"), 6)
         self.assertEqual(self.count("stage"), 8)
 
         demo_version = register("registry_admin", "demo-a", demo_url, a, b)
@@ -968,9 +968,9 @@ class Journal(RegistryCase):
         finish("chat_stage", account_id, 1, True)
         run("chat_stage", "SELECT access.record_logout(%s)", (account_id,))
         reset(login)
-        finish("office", account_id, 1, True)
+        finish("factory", account_id, 1, True)
         set_state(login, "suspend")
-        finish("office", account_id, 2, True)
+        finish("factory", account_id, 2, True)
         set_state(login, "resume")
         set_state(login, "revoke")
         finish("qa_api", account_id, 3, True)
@@ -1018,7 +1018,7 @@ class Journal(RegistryCase):
         )
         for row in rows:
             app, environment, event, event_account, result, reason = row
-            self.assertIn(app, {"chat", "office", "qa", "qa_runner", "admin"})
+            self.assertIn(app, {"chat", "factory", "qa", "qa_runner", "admin"})
             self.assertIn(environment, {None, "stage", "demo-a"})
             self.assertIn(result, {"ok", "denied"})
             if reason == "unknown_login":

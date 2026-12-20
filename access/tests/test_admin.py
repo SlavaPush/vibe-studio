@@ -130,16 +130,16 @@ class Create(AdminCase):
         [(found_id, found_hash, version)] = run("chat_stage", "SELECT * FROM access.login_lookup(%s)", (login,))
         self.assertTrue(passwords.verify_password(password, found_hash))
         self.assertEqual(version, 1)
-        self.assertEqual(finish("office", found_id, 1, True)[0][-1], login)
+        self.assertEqual(finish("factory", found_id, 1, True)[0][-1], login)
 
     def test_name_and_redirect(self):
         login = registry.new_login()
         done = self.admin("create", login, "--name", "Мария Иванова", "--allow-redirect")
         self.assertRegex(done.stdout, rf"\A{PASSWORD_LINE}\n\Z")
         self.assertNotIn(done.stdout.strip(), done.stderr)
-        [(found_id, found_hash, _)] = run("office", "SELECT * FROM access.login_lookup(%s)", (login,))
+        [(found_id, found_hash, _)] = run("factory", "SELECT * FROM access.login_lookup(%s)", (login,))
         self.assertTrue(passwords.verify_password(done.stdout.strip(), found_hash))
-        self.assertEqual(finish("office", found_id, 1, True)[0][-1], "Мария Иванова")
+        self.assertEqual(finish("factory", found_id, 1, True)[0][-1], "Мария Иванова")
 
     def test_refusals(self):
         taken, _ = registry.create_participant()
@@ -282,21 +282,21 @@ class ListAndLog(AdminCase):
         test_login, test_id = create_test_record("stage")
         run("registry_owner", "UPDATE access.accounts SET created_at = '2025-06-01 08:00:00+00' WHERE id = %s", (first_id,))
         expected = []
-        for number, role in enumerate(("chat_stage", "chat_demo_a", "office", "qa_api"), 1):
+        for number, role in enumerate(("chat_stage", "chat_demo_a", "factory", "qa_api"), 1):
             for at in (f"2026-01-01 10:0{number}:0{number}+00", "2025-12-31 09:00:00+00"):
                 last = last_event_id()
                 finish(role, first_id, 1, True)
                 set_event_time(last, at)
             expected.append(f"2026-01-01 10:0{number}:0{number}")
         last = last_event_id()
-        finish("office", first_id, 1, False)
+        finish("factory", first_id, 1, False)
         set_event_time(last, "2027-01-01 00:00:00+00")
         finish("qa_api", second_id, 1, False)
         finish("chat_stage", test_id, 1, True)
         registry.set_state(second, "suspend")
         done = self.admin("list")
         self.assertEqual(done.stdout.splitlines()[0].split(), [
-            "логин", "имя", "состояние", "создана", "chat", "stage", "chat", "demo-a", "office", "qa",
+            "логин", "имя", "состояние", "создана", "chat", "stage", "chat", "demo-a", "factory", "qa",
         ])
         listed = {row[0]: row for row in rows_of(done.stdout)}
         self.assertNotIn(test_login, listed)
@@ -308,14 +308,14 @@ class ListAndLog(AdminCase):
     def test_log(self):
         login, participant = registry.create_participant()
         finish("chat_stage", participant, 1, True)
-        finish("office", participant, 1, False)
+        finish("factory", participant, 1, False)
         run("chat_stage", "SELECT access.record_logout(%s)", (participant,))
         rows = rows_of(self.admin("log", login).stdout)
         self.assertEqual(
             [row[2:] for row in rows],
             [
                 ["chat", "stage", "logout", login, "ok", "—"],
-                ["office", "—", "login_denied", login, "denied", "wrong_password"],
+                ["factory", "—", "login_denied", login, "denied", "wrong_password"],
                 ["chat", "stage", "login", login, "ok", "—"],
                 ["admin", "—", "create", login, "ok", "—"],
             ],

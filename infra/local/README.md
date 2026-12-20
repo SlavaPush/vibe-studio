@@ -44,7 +44,7 @@
 5. Один раз добавить имена в `/etc/hosts`. Команда запросит пароль администратора Mac.
 
    ```fish
-   echo '127.0.0.1 stage.test demo-a.test office.test qa.test' | sudo tee -a /etc/hosts
+   echo '127.0.0.1 stage.test demo-a.test factory.test qa.test' | sudo tee -a /etc/hosts
    ```
 
 6. Создать сертификаты. Скрипт кладёт в `certs/caddy` сертификат и ключ имён `stage.test`, `demo-a.test` и `qa.test`, а в `certs/rootCA.pem` открытый корневой сертификат `mkcert`. Закрытый ключ корневого сертификата остаётся в каталоге `mkcert -CAROOT` и в стенд не копируется. Git каталог `certs` не отслеживает.
@@ -127,7 +127,7 @@ docker compose exec postgres psql -U chat_demo_a -d vibe -c 'SELECT count(*) FRO
 | `registry_owner` | нет | Владеет обеими схемами, их таблицами и функциями. Миграции выполняются под ней |
 | `registry_admin` | есть, пароль `REGISTRY_ADMIN_PASSWORD` | [Админка](../../access/admin/README.md) |
 | `chat_stage`, `chat_demo_a` | есть | Чаты |
-| `office` | нет | Офис, вход появится в `QA-5.3` |
+| `factory` | нет | Фабрика, вход появится в `QA-5.3` |
 | `qa_api` | есть, пароль `QA_API_PASSWORD` | [API QA Studio](#api-и-панель-qa-studio) |
 | `qa_runner` | есть при непустом `QA_RUNNER_PASSWORD` | [Исполнитель QA](#запуск-тестов-в-изоляции) |
 

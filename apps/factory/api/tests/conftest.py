@@ -1,0 +1,1004 @@
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import psycopg
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.access_codes import access_code_hash
+from app.config import Settings
+from app.db import Database
+from app.main import create_app
+from app.models_gateway import ModelCall, ModelsGateway, ProviderReply
+from app.roles import SUPERVISOR_API
+from app.runner import Checkpoints, Runner
+from app.sandbox import COMPAT_COMMANDS, E2EResult, SandboxCancelled, suite_steps
+from app.schemas import ApiError, CheckReport, CheckResult, ReleaseCandidate, ReleaseKind
+from app.tasks import IntakeOutcome, TaskStore
+
+PG_URL = os.environ.get("FACTORY_TEST_POSTGRES_URL")
+BASE_URL = "https://testserver"
+CONTRACT = Path(__file__).resolve().parents[2] / "contracts" / "api.md"
+CHAT_API = Path(__file__).resolve().parents[3] / "chat" / "api"
+CHAT_SCHEMA = CHAT_API / "app" / "schema.sql"
+CODE_VECTORS = CHAT_API / "tests" / "data" / "access_code_vectors.json"
+SQLITE_CODES_TABLE = (
+    "CREATE TABLE access_codes (id TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE, code_hash TEXT NOT NULL UNIQUE, "
+    "revoked_at TEXT, used_at TEXT, factory_role TEXT CHECK (factory_role IN ('participant', 'admin')), "
+    "factory_used_at TEXT)"
+)
+UI_TASK = "Добавить под каждым ответом ассистента кнопку копирования текста ответа в буфер обмена."
+
+
+ORIGIN_FILES = {
+    "apps/chat/web/src/App.tsx": "export function App() {\n  return null\n}\n",
+    "apps/chat/web/src/App.test.tsx": "import { test } from 'vitest'\n\ntest('app', () => {})\n",
+    "apps/chat/web/src/test/setup.ts": "export {}\n",
+    "apps/chat/web/package.json": '{"name": "web"}\n',
+    "apps/chat/web/package-lock.json": '{"name": "web", "lockfileVersion": 3}\n',
+    "apps/chat/web/index.html": "<title>vibe-chat</title>\n",
+    "apps/chat/api/main.py": "app = None\n",
+    "apps/chat/api/pyproject.toml": '[project]\nname = "vibe-chat-api"\ndependencies = []\n',
+    "apps/chat/api/uv.lock": "version = 1\n",
+    "apps/chat/api/tests/conftest.py": "import pytest\n",
+    "apps/chat/contracts/api.md": "# API\n",
+    "apps/factory/policies/paths.yaml": "deny: []\n",
+    "apps/factory/web/src/Panel.test.tsx": "export {}\n",
+    ".github/workflows/ci.yml": "name: CI\n",
+    "README.md": "# vibe-studio\n",
+}
+
+
+def git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "commit.gpgsign=false", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+class Origin:
+    def __init__(self, root: Path) -> None:
+        self.work = root / "origin-src"
+        self.bare = root / "origin.git"
+        self.work.mkdir()
+        git(self.work, "init", "-q", "-b", "main")
+        for rel, content in ORIGIN_FILES.items():
+            self.write(rel, content)
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-q", "-m", "init")
+        git(root, "clone", "-q", "--bare", str(self.work), str(self.bare))
+        self.url = self.bare.as_uri()
+
+    def write(self, rel: str, content: str) -> None:
+        path = self.work / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def push(self, rel: str, content: str) -> str:
+        self.write(rel, content)
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-q", "-m", f"update {rel}")
+        git(self.work, "push", "-q", str(self.bare), "main")
+        return self.main()
+
+    def main(self) -> str:
+        return git(self.bare, "rev-parse", "main")
+
+
+def contract_error_codes() -> dict[str, int]:
+    text = CONTRACT.read_text(encoding="utf-8")
+    return {code: int(status) for status, code in re.findall(r"^\| (\d{3}) \| `(\w+)` \|", text, re.MULTILINE)}
+
+
+CONTRACT_CODES = contract_error_codes()
+
+
+MODEL_TITLE = "Кнопка копирования ответа ассистента"
+
+
+def classification(
+    related: bool = True, change_class: str = "frontend_ui", reason: str = "ok", title: str = MODEL_TITLE
+) -> str:
+    return json.dumps(
+        {"related_to_vibe_chat": related, "change_class": change_class, "reason": reason, "title": title},
+        ensure_ascii=False,
+    )
+
+
+class FakeAnthropic:
+    def __init__(self) -> None:
+        self.answer = classification()
+        self.stop_reason = "end_turn"
+        self.error: Exception | None = None
+        self.delay = 0.0
+        self.calls: list[dict[str, Any]] = []
+        self.messages = SimpleNamespace(create=self._create)
+
+    def _create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        if self.delay:
+            time.sleep(self.delay)
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(
+            stop_reason=self.stop_reason,
+            content=[SimpleNamespace(type="text", text=self.answer)],
+            usage=SimpleNamespace(input_tokens=120, output_tokens=30),
+        )
+
+
+class FakeOpenAI:
+    def __init__(self) -> None:
+        self.flagged = False
+        self.moderation_error: Exception | None = None
+        self.moderation_delay = 0.0
+        self.answer = classification()
+        self.status = "completed"
+        self.incomplete_details: Any = None
+        self.error: Exception | None = None
+        self.delay = 0.0
+        self.moderation_calls: list[dict[str, Any]] = []
+        self.calls: list[dict[str, Any]] = []
+        self.moderations = SimpleNamespace(create=self._moderate)
+        self.responses = SimpleNamespace(create=self._respond)
+
+    def _moderate(self, **kwargs: Any) -> Any:
+        self.moderation_calls.append(kwargs)
+        if self.moderation_delay:
+            time.sleep(self.moderation_delay)
+        if self.moderation_error is not None:
+            raise self.moderation_error
+        return SimpleNamespace(results=[SimpleNamespace(flagged=self.flagged)])
+
+    def _respond(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        if self.delay:
+            time.sleep(self.delay)
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(
+            status=self.status,
+            incomplete_details=self.incomplete_details,
+            output_text=self.answer,
+            usage=SimpleNamespace(input_tokens=200, output_tokens=40),
+        )
+
+
+QA_FILE = re.compile(r"apps/chat/web/e2e/factory/tsk_[0-9a-f]+\.pw\.ts|apps/chat/api/tests/factory/test_tsk_[0-9a-f]+\.py")
+QA_TEST = 'import { test, expect } from "@playwright/test";\n\ntest("feature", async ({ page }) => {\n  await page.goto("/");\n});\n'
+QA_PYTEST = "def test_feature(client):\n    assert client.get('/api/version').status_code == 200\n"
+SPEC_ANSWER = {
+    "summary": "Под ответом ассистента появляется кнопка копирования.",
+    "acceptance_criteria": ["Кнопка копирования видна под ответом.", "Нажатие копирует текст ответа."],
+    "plan": ["apps/chat/web/src/App.tsx: добавить кнопку копирования под ответом ассистента."],
+    "needs_research": False,
+    "research_questions": [],
+}
+
+
+def spec_answer(call: ModelCall, server_change: bool = True) -> dict[str, Any]:
+    if call.system == SUPERVISOR_API:
+        return SPEC_ANSWER | {"server_change": server_change}
+    return SPEC_ANSWER
+
+
+def developer_answer(content: str, path: str = "apps/chat/web/src/App.tsx", done: bool = True) -> dict[str, Any]:
+    return {
+        "actions": [{"kind": "write_file", "path": path, "content": content, "step": None}],
+        "done": done,
+        "summary": "Кнопка копирования ответа",
+    }
+
+
+CHECKLIST_ITEMS = (
+    "paths", "network", "external_navigation", "inputs", "system_messages", "sent_text", "third_party_code", "models"
+)
+
+
+def pr_review_answer(verdict: str = "approve", changes: list[str] | None = None, summary: str = "") -> dict[str, Any]:
+    return {
+        "owner_summary": summary,
+        "verdict": verdict,
+        "checklist": [
+            {"item": item, "ok": verdict == "approve" or item != "network", "note": "проверено"}
+            for item in CHECKLIST_ITEMS
+        ],
+        "reasons": "Изменение выполняет критерии приёмки." if verdict == "approve" else "Добавлен внешний запрос.",
+        "required_changes": changes if changes is not None else ([] if verdict == "approve" else ["Убрать fetch."]),
+    }
+
+
+def qa_answer(call: ModelCall, criteria: list[int] | None = None, findings: list | None = None) -> dict[str, Any]:
+    path = QA_FILE.search(call.user).group(0)
+    content = QA_PYTEST if path.endswith(".py") else QA_TEST
+    return {
+        "actions": [{"kind": "write_file", "path": path, "content": content, "step": None}],
+        "done": True,
+        "summary": "Тест кнопки копирования",
+        "criteria_covered": [1] if criteria is None else criteria,
+        "findings": findings or [],
+    }
+
+
+class ScriptedGateway(ModelsGateway):
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings, anthropic_client=FakeAnthropic(), openai_client=FakeOpenAI())
+        self.calls: list[ModelCall] = []
+        self.lock = threading.Lock()
+        self.versions = 0
+        self.handlers: dict[str, Callable[[ModelCall], Any]] = {
+            "supervisor": spec_answer,
+            "researcher": lambda call: {"urls": []},
+            "developer": self.next_version,
+            "qa": qa_answer,
+            "critic": lambda call: {"verdict": "pass", "findings": []},
+            "pr_reviewer": lambda call: pr_review_answer(),
+        }
+
+    def next_version(self, call: ModelCall) -> dict[str, Any]:
+        with self.lock:
+            self.versions += 1
+            number = self.versions
+        return developer_answer(f"export function App() {{\n  return 'v{number}'\n}}\n")
+
+    def call_provider(self, call: ModelCall) -> ProviderReply:
+        with self.lock:
+            self.calls.append(call)
+        answer = self.handlers[call.role.value](call)
+        if isinstance(answer, ProviderReply):
+            return answer
+        return ProviderReply(json.dumps(answer, ensure_ascii=False), 100, 20, True)
+
+    def role_calls(self, role: str, task_id: str | None = None) -> list[ModelCall]:
+        with self.lock:
+            return [
+                call for call in self.calls
+                if call.role.value == role and (task_id is None or call.task_id == task_id)
+            ]
+
+
+SUITE_COMMANDS = {
+    "lint": "npm run lint",
+    "test": "npm run test",
+    "build": "npm run build",
+    "e2e": "playwright test --config /factory-e2e/playwright.config.ts",
+    "api-test": "python -m pytest -p no:cacheprovider",
+}
+
+
+class FakeLock:
+    def __init__(self, rel: str, command: str) -> None:
+        self.rel = rel
+        self.command = command
+        self.calls: list[str] = []
+        self.exit_code = 0
+        self.content: str | None = None
+
+    def __call__(self, task_id: str, root: Path) -> CheckResult:
+        self.calls.append(task_id)
+        if self.exit_code == 0:
+            target = root / self.rel if self.rel.startswith("apps/") else root / "api" / self.rel
+            target.write_text(self.content or target.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        return CheckResult(command=self.command, exit_code=self.exit_code, duration_ms=1, artifact_urls=[])
+
+
+class FakeSuite:
+    def __init__(self, store: TaskStore, workspace: Any = None) -> None:
+        self.store = store
+        self.workspace = workspace
+        self.lock_node = FakeLock("apps/chat/web/package-lock.json", "npm install --package-lock-only")
+        self.python = SimpleNamespace(lock=FakeLock("uv.lock", "uv lock"))
+        self.steps: list[list[str]] = []
+        self.calls: list[tuple[str, str, str, bool]] = []
+        self.reuses: list[bool] = []
+        self.exits: Callable[[str, str, str, bool], dict[str, int]] = lambda task_id, app, qa, e2e: {}
+        self.e2e: Callable[[str, str, str], E2EResult] = self.default_e2e
+        self.others: Callable[[str, str, str], list[dict[str, str]]] = lambda task_id, app_sha, test_file: []
+        self.on_suite: Callable[[str, str, str, bool], None] | None = None
+        self.cancelled: set[str] = set()
+        self.stale_removed = 0
+        self.lock = threading.Lock()
+
+    def remove_stale(self) -> None:
+        self.stale_removed += 1
+
+    def default_e2e(self, task_id: str, app_sha: str, test_file: str) -> E2EResult:
+        if app_sha == self.store.get_task(task_id).base_sha:
+            return E2EResult("failed", line=4, message="expect(locator).toBeVisible() failed")
+        return E2EResult("passed")
+
+    def check_cancelled(self, task_id: str) -> None:
+        if task_id in self.cancelled:
+            raise SandboxCancelled("cancelled")
+
+    def run_suite(
+        self, task_id: str, app_sha: str, qa_sha: str, *, require_e2e: bool = False, diff_base: str | None = None,
+        change_class: Any = None, reuse: bool = True,
+    ) -> CheckReport:
+        self.check_cancelled(task_id)
+        with self.lock:
+            self.calls.append((task_id, app_sha, qa_sha, require_e2e))
+            self.reuses.append(reuse)
+        if self.on_suite is not None:
+            self.on_suite(task_id, app_sha, qa_sha, require_e2e)
+        exits = self.exits(task_id, app_sha, qa_sha, require_e2e)
+        task = self.store.get_task(task_id)
+        changed: list[str] = []
+        if self.workspace is not None:
+            changed = self.workspace.changed_between(diff_base or task.base_sha or app_sha, app_sha)
+        steps = suite_steps(changed, change_class, require_e2e and change_class != "backend_api")
+        self.steps.append(steps)
+        report = CheckReport(
+            task_id=task_id,
+            commit_sha=app_sha,
+            spec_hash=task.spec.spec_hash if task.spec else None,
+            suite_hash="sha256:fake",
+            checks=[
+                CheckResult(command=command, exit_code=exits.get(step, 0), duration_ms=1, artifact_urls=[])
+                for step in steps
+                for command in ([SUITE_COMMANDS[step]] if step in SUITE_COMMANDS else COMPAT_COMMANDS)
+            ],
+        )
+        self.store.add_check_report(report)
+        return report
+
+    def e2e_result(self, task_id: str, report: CheckReport, test_file: str) -> E2EResult:
+        return self.e2e(task_id, report.commit_sha, test_file)
+
+    def other_failures(self, task_id: str, report: CheckReport, test_file: str) -> list[dict[str, str]]:
+        return self.others(task_id, report.commit_sha, test_file)
+
+    def run_step(self, task_id: str, step: str, role: Any) -> CheckResult:
+        self.check_cancelled(task_id)
+        return CheckResult(command=SUITE_COMMANDS.get(step, step), exit_code=0, duration_ms=1, artifact_urls=[])
+
+    def cancel_task(self, task_id: str) -> None:
+        self.cancelled.add(task_id)
+
+    def reset_task(self, task_id: str) -> None:
+        self.cancelled.discard(task_id)
+
+    def has_containers(self, task_id: str) -> bool:
+        return False
+
+
+def wait_for(predicate: Callable[[], Any], timeout: float = 30.0, message: str = "condition") -> Any:
+    deadline = time.monotonic() + timeout
+    while True:
+        value = predicate()
+        if value:
+            return value
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timeout waiting for {message}")
+        time.sleep(0.02)
+
+
+def check_error_body(response: Any) -> None:
+    if response.status_code >= 400:
+        response.read()
+        error = ApiError.model_validate(response.json())
+        assert error.code in CONTRACT_CODES, error.code
+        assert error.operation_id.startswith("op_")
+        if response.status_code == 429:
+            assert int(response.headers["Retry-After"]) >= 1
+
+
+def sqlite_codes_url(tmp_path: Path) -> str:
+    path = tmp_path / "codes.sqlite"
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(SQLITE_CODES_TABLE)
+        conn.commit()
+    finally:
+        conn.close()
+    return f"sqlite:///{path}"
+
+
+class Factory:
+    def __init__(self, database_url: str, tmp_path: Path, codes_url: str | None = None) -> None:
+        self.anthropic = FakeAnthropic()
+        self.openai = FakeOpenAI()
+        self.labels: set[str] = set()
+        codes_url = codes_url or sqlite_codes_url(tmp_path)
+        self.codes = Database(codes_url)
+        self.settings = Settings(
+            database_url=database_url,
+            codes_database_url=codes_url,
+            codes_check_seconds=0,
+            allowed_hosts=("testserver",),
+            allowed_origins=(BASE_URL,),
+            artifacts_dir=tmp_path / "artifacts",
+            sse_ping_seconds=15.0,
+            sse_poll_seconds=0.2,
+        )
+        self.apps: list[FastAPI] = []
+        self.app = self.new_app()
+
+    def new_app(
+        self,
+        *,
+        workspace: bool = False,
+        runner: bool = False,
+        gateway: ModelsGateway | None = None,
+        **overrides: Any,
+    ) -> FastAPI:
+        settings = replace(self.settings, **overrides)
+        if gateway is None:
+            gateway = ModelsGateway(settings, anthropic_client=self.anthropic, openai_client=self.openai)
+        app = create_app(settings, gateway=gateway, workspace=workspace, runner=runner)
+        self.apps.append(app)
+        return app
+
+    @property
+    def store(self) -> TaskStore:
+        return self.app.state.store
+
+    def client(self, app: FastAPI | None = None, **kwargs: Any) -> TestClient:
+        client = TestClient(app or self.app, base_url=BASE_URL, headers={"Origin": BASE_URL}, **kwargs)
+        client.event_hooks["response"] = [check_error_body]
+        return client
+
+    def add_code(self, label: str, role: str | None = "participant") -> str:
+        code = "-".join(uuid.uuid4().hex[index:index + 4] for index in range(0, 12, 4))
+        with self.codes.transaction() as conn:
+            conn.execute(
+                "INSERT INTO access_codes (id, label, code_hash, factory_role) VALUES (:id, :label, :hash, :role)",
+                {"id": str(uuid.uuid4()), "label": label, "hash": access_code_hash(code), "role": role},
+            )
+        self.labels.add(label)
+        return code
+
+    def code_row(self, label: str) -> dict[str, Any]:
+        with self.codes.connection() as conn:
+            return conn.fetchone(
+                "SELECT CAST(id AS TEXT) AS id, label, factory_role, used_at, factory_used_at, revoked_at "
+                "FROM access_codes WHERE label = :label",
+                {"label": label},
+            )
+
+    def update_code(self, label: str, assignments: str) -> None:
+        with self.codes.transaction() as conn:
+            conn.execute(f"UPDATE access_codes SET {assignments} WHERE label = :label", {"label": label})
+
+    def login(self, name: str = "Мария", *, admin: bool = False, app: FastAPI | None = None) -> tuple[TestClient, dict]:
+        label = name
+        while label in self.labels:
+            label = f"{name} {uuid.uuid4().hex[:4]}"
+        code = self.add_code(label, "admin" if admin else "participant")
+        client = self.client(app)
+        response = client.post("/api/factory-session", json={"access_code": code})
+        assert response.status_code == 200, response.text
+        return client, response.json()
+
+    def post_task(self, client: TestClient, text: str = UI_TASK) -> Any:
+        return client.post("/api/tasks", json={"text": text})
+
+    def queued_task(self, owner_id: str, text: str = UI_TASK) -> str:
+        task = self.store.create_task(owner_id, text, IntakeOutcome(True, None))
+        return task.id
+
+    def add_candidate(self, task_id: str, **overrides: Any) -> ReleaseCandidate:
+        fields: dict[str, Any] = {
+            "task_id": task_id,
+            "kind": ReleaseKind.release,
+            "commit_sha": "c" * 40,
+            "expected_previous_sha": "a" * 40,
+            "spec_hash": "sha256:spec",
+            "suite_hash": "sha256:suite",
+            "ci_run_ids": ["101"],
+            "pr_url": "https://github.com/SlavaPush/vibe-studio/pull/1",
+        } | overrides
+        with self.store.db.locked_transaction() as conn:
+            return self.store.create_candidate(conn, **fields)
+
+    def set_task(self, task_id: str, **fields: Any) -> None:
+        assignments = ", ".join(f"{name} = :{name}" for name in fields)
+        with self.store.db.transaction() as conn:
+            conn.execute(f"UPDATE tasks SET {assignments} WHERE id = :id", fields | {"id": task_id})
+
+    def workspace_app(self, origin: "Origin", tmp_path: Path) -> FastAPI:
+        return self.new_app(workspace=True, target_repo_url=origin.url, workspace_dir=tmp_path / "workspace")
+
+    def graph_app(
+        self,
+        origin: "Origin",
+        tmp_path: Path,
+        *,
+        gateway: ScriptedGateway | None = None,
+        suite: Any = None,
+        **overrides: Any,
+    ) -> FastAPI:
+        app = self.new_app(
+            workspace=True, target_repo_url=origin.url, workspace_dir=tmp_path / "workspace", **overrides
+        )
+        settings = app.state.settings
+        app.state.gateway = gateway or ScriptedGateway(settings)
+        app.state.suite = suite or FakeSuite(app.state.store, app.state.workspace)
+        app.state.runner = Runner(
+            settings,
+            app.state.store,
+            app.state.workspace,
+            app.state.suite,
+            app.state.gateway,
+            Checkpoints(settings.database_url),
+        )
+        app.state.runner.recover()
+        return app
+
+    def stop_app(self, app: FastAPI, timeout: float = 10) -> None:
+        app.state.runner.shutdown(timeout=timeout)
+        app.state.workspace.shutdown()
+
+    def start_tasks(self, app: FastAPI, owner_id: str, count: int = 1) -> list[str]:
+        store: TaskStore = app.state.store
+        ids = [
+            store.create_task(owner_id, UI_TASK, IntakeOutcome(True, None, title=MODEL_TITLE)).id
+            for _ in range(count)
+        ]
+        store.promote_queue()
+        app.state.workspace.wait_idle()
+        return ids
+
+    def close(self) -> None:
+        for app in self.apps:
+            if getattr(app.state, "release", None) is not None:
+                app.state.release.shutdown(timeout=10)
+            if app.state.runner is not None:
+                app.state.runner.shutdown(timeout=10)
+            if app.state.workspace is not None:
+                app.state.workspace.shutdown()
+            app.state.sessions.codes.close()
+            app.state.store.db.close()
+        self.codes.close()
+
+
+REPO_PATH = "/repos/SlavaPush/vibe-studio"
+CI_JOBS = ("chat-api", "chat-web", "chat-containers")
+
+
+class FakeGitHub:
+    def __init__(self, bare: Path, token: str) -> None:
+        self.bare = bare
+        self.token = token
+        self.prs: dict[int, dict[str, Any]] = {}
+        self.runs: list[dict[str, Any]] = []
+        self.jobs: dict[int, list[dict[str, Any]]] = {}
+        self.suites: dict[int, int] = {}
+        self.requests: list[httpx.Request] = []
+        self.down = False
+        self.lose_create = False
+        self.lose_merge = False
+        self.hang_merge = False
+        self.garble_merge = False
+        self.status: dict[tuple[str, str], int] = {}
+        self.jwts: list[str] = []
+        self.lock = threading.Lock()
+        self.merged_by = "vibe-factory[bot]"
+        self.commit_prs: dict[str, list[dict[str, Any]]] = {}
+        self.activity: list[dict[str, Any]] = []
+        self.reviews: dict[int, list[dict[str, Any]]] = {}
+
+    def review(self, number: int, login: str, state: str, sha: str, body: str = "") -> None:
+        items = self.reviews.setdefault(number, [])
+        items.append(
+            {
+                "id": 9000 + len(items), "user": {"login": login}, "state": state, "commit_id": sha, "body": body,
+                "submitted_at": f"2026-10-25T12:{len(items):02d}:00Z",
+            }
+        )
+
+    def pushed(self, before: str, after: str, login: str = "SlavaPush") -> None:
+        self.activity.insert(
+            0, {"before": before, "after": after, "ref": "refs/heads/main", "activity_type": "push",
+                "actor": {"login": login}},
+        )
+
+    def mutations(self) -> list[tuple[str, str]]:
+        return [
+            (request.method, request.url.path) for request in self.requests
+            if request.method in ("POST", "PATCH", "PUT") and request.url.path.startswith(REPO_PATH)
+        ]
+
+    def merges(self) -> int:
+        return sum(1 for method, path in self.mutations() if method == "PUT" and path.endswith("/merge"))
+
+    def git(self, *args: str) -> str:
+        return git(self.bare, *args)
+
+    def squash(self, pr: dict[str, Any], sha: str) -> str:
+        tree = self.git("rev-parse", f"{sha}^{{tree}}")
+        parent = self.ref("main")
+        merged = self.git("commit-tree", tree, "-p", parent, "-m", f"{pr['title']} (#{pr['number']})")
+        self.git("update-ref", "refs/heads/main", merged, parent)
+        pr.update(
+            state="closed", merged=True, merge_commit_sha=merged, merged_at="2026-10-24T12:00:00Z",
+            merged_by={"login": self.merged_by},
+        )
+        return merged
+
+    def compare(self, base: str, head: str) -> dict[str, Any]:
+        base, head = self.git("rev-parse", base), self.git("rev-parse", head)
+        ahead = int(self.git("rev-list", "--count", f"{base}..{head}"))
+        behind = int(self.git("rev-list", "--count", f"{head}..{base}"))
+        status = "identical" if base == head else "ahead" if not behind else "behind" if not ahead else "diverged"
+        listed = self.git("rev-list", "--reverse", "--parents", f"{base}..{head}") if ahead else ""
+        commits = [
+            {"sha": line.split()[0], "parents": [{"sha": parent} for parent in line.split()[1:]]}
+            for line in listed.splitlines()
+        ]
+        return {
+            "status": status, "ahead_by": ahead, "behind_by": behind, "total_commits": ahead, "commits": commits,
+        }
+
+    def ref(self, branch: str) -> str | None:
+        result = subprocess.run(
+            ["git", "rev-parse", "--verify", "-q", f"refs/heads/{branch}"], cwd=self.bare, capture_output=True, text=True
+        )
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    def pr(self, number: int) -> dict[str, Any]:
+        pr = self.prs[number]
+        if pr["state"] == "open":
+            pr["head"]["sha"] = self.ref(pr["head"]["ref"])
+        return pr
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        with self.lock:
+            self.requests.append(request)
+        if self.down:
+            raise httpx.ConnectError("connection refused", request=request)
+        method, path = request.method, request.url.path
+        for (status_method, prefix), code in self.status.items():
+            if method == status_method and path.startswith(prefix):
+                return httpx.Response(code, json={"message": "error"})
+        if path.startswith("/app/installations/"):
+            self.jwts.append(request.headers["Authorization"].removeprefix("Bearer "))
+            return httpx.Response(201, json={"token": self.token, "expires_at": "2099-01-01T00:00:00Z"})
+        rel = path.removeprefix(REPO_PATH)
+        body = json.loads(request.content) if request.content else {}
+        if rel == "/pulls" and method == "GET":
+            head = request.url.params["head"].split(":", 1)[1]
+            state = request.url.params["state"]
+            found = [
+                self.pr(number) for number, pr in self.prs.items()
+                if pr["head"]["ref"] == head and state in ("all", pr["state"])
+            ]
+            return httpx.Response(200, json=found)
+        if rel == "/pulls" and method == "POST":
+            number = len(self.prs) + 1
+            pr = {
+                "number": number,
+                "html_url": f"https://github.com/SlavaPush/vibe-studio/pull/{number}",
+                "state": "open",
+                "head": {"ref": body["head"]},
+                "base": {"ref": body["base"]},
+                "title": body["title"],
+                "body": body["body"],
+                "merged": False,
+                "merge_commit_sha": None,
+            }
+            self.prs[number] = pr
+            if self.lose_create:
+                raise httpx.ReadTimeout("timed out", request=request)
+            return httpx.Response(201, json=self.pr(number))
+        match = re.fullmatch(r"/pulls/(\d+)/merge", rel)
+        if match and method == "PUT":
+            number = int(match.group(1))
+            pr = self.pr(number)
+            if pr["state"] != "open":
+                return httpx.Response(405, json={"message": "Pull Request is not mergeable"})
+            if pr["head"]["sha"] != body["sha"]:
+                return httpx.Response(409, json={"message": "Head branch was modified"})
+            pr["merge_title"] = body["commit_title"]
+            pr["merge_method"] = body["merge_method"]
+            if self.hang_merge:
+                raise httpx.ReadTimeout("timed out", request=request)
+            if self.garble_merge:
+                return httpx.Response(200, content=b"<html>proxy error</html>")
+            merged = self.squash(pr, body["sha"])
+            if self.lose_merge:
+                raise httpx.ReadTimeout("timed out", request=request)
+            return httpx.Response(200, json={"sha": merged, "merged": True, "message": "Pull Request successfully merged"})
+        match = re.fullmatch(r"/commits/([0-9a-f]+)", rel)
+        if match:
+            try:
+                return httpx.Response(200, json={"sha": self.git("rev-parse", "--verify", f"{match.group(1)}^{{commit}}")})
+            except subprocess.CalledProcessError:
+                return httpx.Response(404, json={"message": "Not Found"})
+        match = re.fullmatch(r"/commits/([0-9a-f]{40})/pulls", rel)
+        if match:
+            sha = match.group(1)
+            found = self.commit_prs.get(sha) or [pr for pr in self.prs.values() if pr.get("merge_commit_sha") == sha]
+            return httpx.Response(200, json=found)
+        if rel == "/activity":
+            start = int(request.url.params.get("after", 0))
+            size = int(request.url.params["per_page"])
+            page = self.activity[start:start + size]
+            headers = {}
+            if start + size < len(self.activity):
+                link = f"https://api.github.com{REPO_PATH}/activity?per_page={size}&after={start + size}"
+                headers["Link"] = f'<{link}>; rel="next"'
+            return httpx.Response(200, json=page, headers=headers)
+        match = re.fullmatch(r"/compare/([0-9a-f]+)\.\.\.(\w+)", rel)
+        if match:
+            try:
+                return httpx.Response(200, json=self.compare(match.group(1), match.group(2)))
+            except subprocess.CalledProcessError:
+                return httpx.Response(404, json={"message": "Not Found"})
+        match = re.fullmatch(r"/pulls/(\d+)/reviews", rel)
+        if match:
+            items = self.reviews.get(int(match.group(1)), [])
+            page = int(request.url.params.get("page", 1))
+            size = int(request.url.params["per_page"])
+            headers = {}
+            if page * size < len(items):
+                link = f"https://api.github.com{REPO_PATH}{rel}?per_page={size}&page={page + 1}"
+                headers["Link"] = f'<{link}>; rel="next"'
+            return httpx.Response(200, json=items[(page - 1) * size:page * size], headers=headers)
+        match = re.fullmatch(r"/pulls/(\d+)", rel)
+        if match:
+            number = int(match.group(1))
+            if number not in self.prs:
+                return httpx.Response(404, json={"message": "Not Found"})
+            pr = self.pr(number)
+            if method == "PATCH":
+                pr.update({key: body[key] for key in ("state", "body") if key in body})
+            return httpx.Response(200, json=pr)
+        match = re.fullmatch(r"/git/ref/heads/(.+)", rel)
+        if match:
+            sha = self.ref(match.group(1))
+            if sha is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json={"object": {"sha": sha}})
+        if rel == "/actions/runs":
+            sha = request.url.params["head_sha"]
+            return httpx.Response(200, json={"workflow_runs": [run for run in self.runs if run["head_sha"] == sha]})
+        match = re.fullmatch(r"/actions/runs/(\d+)/jobs", rel)
+        if match:
+            return httpx.Response(200, json={"jobs": self.jobs.get(int(match.group(1)), [])})
+        match = re.fullmatch(r"/check-suites/(\d+)", rel)
+        if match:
+            return httpx.Response(200, json={"app": {"id": self.suites.get(int(match.group(1)), 15368)}})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    def add_run(
+        self,
+        workflow: str,
+        event: str,
+        sha: str,
+        pr_numbers: list[int],
+        jobs: dict[str, str | None],
+        *,
+        run_number: int = 1,
+        run_attempt: int = 1,
+        app_id: int = 15368,
+        head_branch: str | None = None,
+    ) -> int:
+        run_id = 1000 + len(self.runs)
+        self.runs.append(
+            {
+                "id": run_id,
+                "path": f".github/workflows/{workflow}",
+                "event": event,
+                "head_sha": sha,
+                "head_branch": head_branch,
+                "run_number": run_number,
+                "run_attempt": run_attempt,
+                "status": "completed" if all(jobs.values()) else "in_progress",
+                "check_suite_id": 5000 + run_id,
+                "pull_requests": [{"number": number} for number in pr_numbers],
+                "html_url": f"https://github.com/SlavaPush/vibe-studio/actions/runs/{run_id}",
+            }
+        )
+        self.suites[5000 + run_id] = app_id
+        self.jobs[run_id] = [
+            {
+                "name": name,
+                "status": "completed" if conclusion else "in_progress",
+                "conclusion": conclusion,
+                "html_url": f"https://github.com/SlavaPush/vibe-studio/actions/runs/{run_id}/job/{index}",
+            }
+            for index, (name, conclusion) in enumerate(jobs.items())
+        ]
+        return run_id
+
+    def add_pr_runs(self, sha: str, number: int, conclusion: str | None = "success", **overrides: str | None) -> None:
+        jobs = {name: overrides.get(name.replace("-", "_"), conclusion) for name in CI_JOBS}
+        self.add_run("ci.yml", "pull_request", sha, [number], jobs)
+        self.add_run(
+            "factory-paths.yml", "pull_request_target", sha, [number],
+            {"factory-paths": overrides.get("factory_paths", conclusion)},
+        )
+
+    def add_push_runs(self, sha: str, conclusion: str | None = "success", **overrides: str | None) -> int:
+        jobs = {name: overrides.get(name.replace("-", "_"), conclusion) for name in CI_JOBS}
+        return self.add_run("ci.yml", "push", sha, [], jobs, head_branch="main")
+
+
+class FakeService:
+    def __init__(self, version: str) -> None:
+        self.version = version
+        self.broken: set[str] = set()
+        self.down = False
+        self.on_version: Callable[[], Any] | None = None
+        self.on_request: Callable[[httpx.Request], Any] | None = None
+        self.requests: list[httpx.Request] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.on_request is not None:
+            self.on_request(request)
+        if request.url.path == "/api/version" and self.on_version is not None:
+            hook, self.on_version = self.on_version, None
+            hook()
+        if self.down:
+            raise httpx.ConnectError("connection refused", request=request)
+        healthy = self.version not in self.broken
+        if request.url.path == "/healthz":
+            return httpx.Response(200 if healthy else 503, json={"status": "ok" if healthy else "error"})
+        if request.url.path == "/api/version":
+            return httpx.Response(200, json={"version": self.version})
+        page = f'<html><head><meta name="app-version" content="{self.version}" /></head></html>'
+        return httpx.Response(200, text=page)
+
+
+RENDER_PATH = "/v1/services/srv-test"
+
+
+class FakeRender:
+    def __init__(self, service: FakeService, live_sha: str) -> None:
+        self.service = service
+        self.deploys: list[dict[str, Any]] = []
+        self.requests: list[httpx.Request] = []
+        self.down = False
+        self.lose_post = False
+        self.hide_new = False
+        self.post_status: int | None = None
+        self.moment = time.time() - 3600
+        self.add(live_sha, "live", trigger="api", past=True)
+
+    def stamp(self, past: bool = False) -> str:
+        self.moment = self.moment + 1 if past else max(self.moment + 1, time.time())
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(self.moment)) + ".000000Z"
+
+    def add(self, sha: str, status: str, trigger: str = "api", past: bool = False) -> dict[str, Any]:
+        deploy = {
+            "id": f"dep-{len(self.deploys) + 1}", "commit": {"id": sha, "message": "commit"}, "status": status,
+            "trigger": trigger, "createdAt": self.stamp(past), "updatedAt": None, "finishedAt": None,
+        }
+        self.deploys.insert(0, deploy)
+        if status == "live":
+            self.set(deploy["id"], "live")
+        return deploy
+
+    def find(self, deploy_id: str) -> dict[str, Any]:
+        return next(deploy for deploy in self.deploys if deploy["id"] == deploy_id)
+
+    def set(self, deploy_id: str, status: str) -> None:
+        deploy = self.find(deploy_id)
+        if status == "live":
+            for other in self.deploys:
+                if other["status"] == "live" and other is not deploy:
+                    other["status"] = "deactivated"
+            self.service.version = deploy["commit"]["id"][:7]
+        deploy["status"] = status
+
+    def posts(self) -> list[tuple[str, dict[str, Any]]]:
+        return [
+            (request.url.path.removeprefix(RENDER_PATH), json.loads(request.content))
+            for request in self.requests if request.method == "POST"
+        ]
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        assert request.headers["Authorization"] == "Bearer render-test-key"
+        if self.down:
+            raise httpx.ConnectError("connection refused", request=request)
+        rel = request.url.path.removeprefix(RENDER_PATH)
+        if request.method == "POST":
+            if self.post_status is not None:
+                return httpx.Response(self.post_status, json={"message": "error"})
+            body = json.loads(request.content)
+            if rel == "/rollback":
+                target = self.find(body["deployId"])
+                deploy = self.add(target["commit"]["id"], "update_in_progress", trigger="rollback")
+            else:
+                deploy = self.add(body["commitId"], "build_in_progress")
+            deploy["hidden"] = self.hide_new
+            if self.lose_post:
+                raise httpx.ReadTimeout("timed out", request=request)
+            return httpx.Response(201, json={key: value for key, value in deploy.items() if key != "hidden"})
+        if rel == "/deploys":
+            listed = [
+                {"deploy": {key: value for key, value in deploy.items() if key != "hidden"}, "cursor": deploy["id"]}
+                for deploy in self.deploys if not deploy.get("hidden")
+            ]
+            return httpx.Response(200, json=listed[: int(request.url.params.get("limit", 20))])
+        deploy_id = rel.removeprefix("/deploys/")
+        found = [deploy for deploy in self.deploys if deploy["id"] == deploy_id]
+        if not found:
+            return httpx.Response(404, json={"message": "not found"})
+        return httpx.Response(200, json={key: value for key, value in found[0].items() if key != "hidden"})
+
+
+@pytest.fixture(scope="session")
+def app_key(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    path = tmp_path_factory.mktemp("github-app") / "app.pem"
+    path.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    return SimpleNamespace(path=path, public=key.public_key())
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "pg: тест прогоняется и на PostgreSQL")
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    if "database_url" in metafunc.fixturenames:
+        params = ["sqlite", "postgres"] if metafunc.definition.get_closest_marker("pg") else ["sqlite"]
+        metafunc.parametrize("database_url", params, indirect=True)
+
+
+@pytest.fixture
+def database_url(request: pytest.FixtureRequest, tmp_path: Path):
+    if request.param == "sqlite":
+        yield f"sqlite:///{tmp_path / 'factory.sqlite'}"
+        return
+    if not PG_URL:
+        pytest.skip("FACTORY_TEST_POSTGRES_URL не задан")
+    schema = f"t_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(PG_URL, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+    separator = "&" if "?" in PG_URL else "?"
+    yield f"{PG_URL}{separator}options=-csearch_path%3D{schema}"
+    with psycopg.connect(PG_URL, autocommit=True) as conn:
+        conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+@pytest.fixture
+def codes_url(database_url: str, tmp_path: Path):
+    if database_url.startswith("sqlite:///"):
+        yield sqlite_codes_url(tmp_path)
+        return
+    schema = f"c_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(PG_URL, autocommit=True) as conn:
+        conn.execute(f"CREATE SCHEMA {schema}")
+        conn.execute(f"SET search_path = {schema}")
+        conn.execute(CHAT_SCHEMA.read_text(encoding="utf-8"))
+    separator = "&" if "?" in PG_URL else "?"
+    yield f"{PG_URL}{separator}options=-csearch_path%3D{schema}"
+    with psycopg.connect(PG_URL, autocommit=True) as conn:
+        conn.execute(f"DROP SCHEMA {schema} CASCADE")
+
+
+@pytest.fixture
+def factory(database_url: str, codes_url: str, tmp_path: Path):
+    instance = Factory(database_url, tmp_path, codes_url)
+    yield instance
+    instance.close()
+
+
+@pytest.fixture
+def origin(tmp_path: Path) -> Origin:
+    return Origin(tmp_path)
