@@ -1,4 +1,6 @@
 const graphics = {
+  compare: <path d="M2 6h15l-4-4m4 4-4 4M18 14H3l4-4m-4 4 4 4"/>,
+  branch: <><circle cx="5" cy="4" r="2.2"/><circle cx="5" cy="16" r="2.2"/><circle cx="15" cy="5" r="2.2"/><path d="M5 6.2v7.6M15 7.2C15 15 5 10 5 14"/></>,
   qa: <><path d="M7 2h6M8 2v5l-5.4 8.6A1.6 1.6 0 0 0 4 18h12a1.6 1.6 0 0 0 1.4-2.4L12 7V2M6 11c3-2 5.2 2.2 8.3.6"/></>,
   factory: <><path d="m10 2 8.3 4.4L10 11 1.7 6.4zM2 10.1l8 4.4 8-4.4M2 13.8l8 4.3 8-4.3"/></>,
   system: <><rect x="2" y="3" width="16" height="11.5" rx="1.7"/><path d="M10 15v2M6.5 17.5h7"/></>,

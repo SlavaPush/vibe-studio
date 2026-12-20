@@ -56,22 +56,33 @@ interface DialogProps {
   onClose: () => void
   children: ReactNode
   wide?: boolean
+  fallbackFocus?: string
 }
 
-export function Dialog({ title, open, onClose, children, wide }: DialogProps) {
+export function Dialog({ title, open, onClose, children, wide, fallbackFocus }: DialogProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const id = useId()
   useLayoutEffect(() => {
+    const node = dialog.current
     if (open) {
-      dialog.current?.showModal()
-      dialog.current?.scrollTo?.(0, 0)
-    } else if (dialog.current?.open) {
-      dialog.current.close()
+      node?.showModal()
+      node?.scrollTo?.(0, 0)
+    } else if (node?.open) {
+      node.close()
     }
-  }, [open])
+    return () => {
+      if (fallbackFocus && node?.open && node.contains(document.activeElement)) {
+        queueMicrotask(() => {
+          if (document.activeElement === document.body) document.getElementById(fallbackFocus)?.focus()
+        })
+      }
+    }
+  }, [open, fallbackFocus])
 
   return (
-    <dialog ref={dialog} aria-labelledby={id} className={wide ? 'wide' : undefined} onClose={onClose}>
+    <dialog ref={dialog} aria-labelledby={id} className={wide ? 'wide' : undefined} onClose={(event) => {
+      if (event.target === event.currentTarget) onClose()
+    }}>
       <div className="dialoghead">
         <h2 id={id}>{title}</h2>
         <button className="close" aria-label="Закрыть" onClick={() => dialog.current?.close()}><Icon name="cross" /></button>
@@ -94,8 +105,13 @@ export function PageTitle({ title }: { title: string }) {
   return <h1 ref={heading} tabIndex={-1}>{title}</h1>
 }
 
-export function BackLink() {
-  return <div className="breadcrumb"><a href="#/"><Icon name="back" />Все проверки</a></div>
+export function BackLink({ comparison }: { comparison?: string }) {
+  return (
+    <div className="breadcrumb">
+      {comparison && <a href={comparison}><Icon name="back" />Вернуться к сравнению</a>}
+      <a href="#/"><Icon name="back" />Все проверки</a>
+    </div>
+  )
 }
 
 export function CopyLine({ label, value }: { label: string; value: string | null }) {

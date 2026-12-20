@@ -1,8 +1,22 @@
-import { useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { ENVIRONMENTS, type Overview, type Run, type Task, type RunStatus } from '@/api/types'
 import { Icon, type IconName } from '@/components/Icon'
-import { defaultFilters, outcome, outcomes, periods, range, runPath, runSelection, taskPath, taskTitle, utcTime, type Filters } from '@/lib/history'
+import { buildPath, defaultFilters, outcome, outcomes, periods, range, runPath, runSelection, taskPath, taskTitle, utcTime, type Filters } from '@/lib/history'
 import { RUN_STATUS, TASK_STATUS, formatTime, shortSha } from '@/lib/labels'
+import { observedShas } from '@/lib/readiness'
+
+export function BuildLink({ sha }: { sha: string }) {
+  const href = buildPath(sha)
+  return (
+    <a href={href} className="inline-action" title={sha} aria-label={`Все запуски сборки ${shortSha(sha)}`}
+      onClick={(event) => {
+        event.currentTarget.closest('dialog')?.close()
+        if (window.location.hash === href) document.getElementById('runs-title')?.focus()
+      }}>
+      <code>{shortSha(sha)}</code>
+    </a>
+  )
+}
 
 export function Conclusion({ run }: { run: Run }) {
   const key = outcome(run)
@@ -63,33 +77,77 @@ export interface FilterProps {
   setFilters: (filters: Filters) => void
 }
 
-interface RunsProps extends FilterProps {
-  data: HistoryData
-  name: (run: Run) => string
+interface FilterControlProps extends FilterProps {
+  field: keyof Filters
+  icon: IconName
+  label: string
+  options: Record<string, string>
 }
 
-export function RunHistory({ data, filters, setFilters, name }: RunsProps) {
-  const { runs, now } = data
-  const { scope, shown, start, end } = runSelection(runs, filters, now)
-  const controls = useRef<HTMLDivElement>(null)
-  const counts = useRef<HTMLDivElement>(null)
-  const changed = (key: keyof Filters, value: string) => setFilters({ ...filters, [key]: value })
-  const filter = (key: keyof Filters, icon: IconName, label: string, options: Record<string, string>) => (
+function Filter({ filters, setFilters, field, icon, label, options }: FilterControlProps) {
+  return (
     <label className="control">
-      <span className="caption">{label}</span>
+      <span className="caption">{label}{field === 'period' && ', UTC'}</span>
       <span className="select">
         <Icon name={icon} />
-        <select aria-label={label} name={key} value={filters[key]} onChange={(event) => changed(key, event.target.value)}>
+        <select aria-label={label} name={field} value={filters[field]} onChange={(event) => {
+          setFilters({ ...filters, [field]: event.target.value })
+        }}>
           {Object.entries(options).map(([value, caption]) => <option value={value} key={value}>{caption}</option>)}
         </select>
         <Icon name="down" />
       </span>
     </label>
   )
-  const reset = () => {
-    setFilters(defaultFilters)
-    controls.current?.querySelector('select')?.focus()
-  }
+}
+
+function Reset({ filters, setFilters }: FilterProps) {
+  const active = filters.env || filters.sha || filters.status || filters.result || filters.period !== 'day'
+  return (
+    <button className="textlink" disabled={!active} onClick={() => {
+      setFilters(defaultFilters)
+      document.querySelector<HTMLSelectElement>('.toolbar select[name="period"]')?.focus()
+    }}>Сбросить фильтры</button>
+  )
+}
+
+interface Controls extends FilterProps {
+  data: HistoryData
+  choose: () => void
+}
+
+export function OverviewFilters({ data, choose, ...props }: Controls) {
+  const { env, sha } = props.filters
+  const shas = new Set(data.runs.filter((run) => !env || run.target.environment === env).flatMap(observedShas))
+  if (sha) shas.add(sha)
+  const versions = Object.fromEntries([...shas].map((value) => [value, shortSha(value)]))
+  return (
+    <div className="toolbar" role="group" aria-label="Фильтры обзора и запусков">
+      <Filter {...props} field="env" icon="database" label="Среда"
+        options={{ '': 'Все среды', ...Object.fromEntries(ENVIRONMENTS.map((item) => [item, item])) }} />
+      <Filter {...props} field="sha" icon="branch" label="Наблюдавшаяся сборка" options={{ '': 'Все сборки', ...versions }} />
+      <Filter {...props} field="period" icon="calendar" label="Период" options={periods} />
+      <Reset {...props} />
+      <button className="btn" onClick={choose}><Icon name="compare" />Сравнить запуски</button>
+    </div>
+  )
+}
+
+interface RunsProps extends Controls {
+  name: (run: Run) => string
+  build?: string
+  selection: ReturnType<typeof runSelection>
+}
+
+export function RunHistory({ data, name, choose, build, selection, ...props }: RunsProps) {
+  const { filters, setFilters } = props
+  const { runs, now } = data
+  const { scope, shown, start, end } = selection
+  const title = useRef<HTMLHeadingElement>(null)
+  const counts = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (build && filters.sha === build) title.current?.focus()
+  }, [build, filters.sha])
   const first = runs.at(-1)
   const last = runs[0]
   const loaded = first && last ? range(Date.parse(first.created_at), Date.parse(last.created_at)) : null
@@ -97,21 +155,19 @@ export function RunHistory({ data, filters, setFilters, name }: RunsProps) {
   return (
     <section className="panel listing runs" aria-labelledby="runs-title">
       <div className="sectionhead">
-        <h2 id="runs-title">Последние запуски</h2>
+        <h2 ref={title} tabIndex={-1} id="runs-title">Последние запуски</h2>
         {loaded && <span className="summary" role="status">Показано {shown.length} из {scope.length}</span>}
       </div>
       <div className="sample-range">
-        <span>Период создания <span id="range">{filters.period === 'all' ? 'вся загруженная история' : range(start, end, true)}</span></span>
+        <span>{filters.env || 'Все среды'} · {filters.sha ? shortSha(filters.sha) : 'Все сборки'} · <span id="range">
+          {filters.period === 'all' ? 'Вся загруженная история' : range(start, end, true)}
+        </span></span>
         {loaded && <span>Загружено {runs.length} · {loaded}</span>}
       </div>
-      <div className="filters" role="group" aria-label="Фильтры" ref={controls}>
-        {filter('period', 'calendar', 'Период', periods)}
-        {filter('env', 'database', 'Среда', { '': 'Все среды', ...Object.fromEntries(ENVIRONMENTS.map((env) => [env, env])) })}
-        {filter('status', 'filter', 'Состояние запуска', { '': 'Все', ...statuses })}
-        {filter('result', 'report', 'Результат', { '': 'Все', ...outcomes })}
-        <button className="textlink" onClick={reset} disabled={!filters.env && !filters.status && !filters.result && filters.period === 'day'}>
-          Сбросить фильтры
-        </button>
+      <div className="filters" role="group" aria-label="Фильтры истории">
+        <Filter {...props} field="status" icon="filter" label="Состояние запуска" options={{ '': 'Все', ...statuses }} />
+        <Filter {...props} field="result" icon="report" label="Результат" options={{ '': 'Все', ...outcomes }} />
+        <Reset {...props} />
       </div>
       {loaded && (
         <div ref={counts} className="outcomes" role="group" aria-label="Результаты за выбранный период с учётом среды и состояния запуска">
@@ -126,7 +182,7 @@ export function RunHistory({ data, filters, setFilters, name }: RunsProps) {
                 aria-pressed={active}
                 aria-label={key === 'blocked' ? `Нет заключения, ${count}. Нет достоверного результата` : undefined}
                 onClick={() => {
-                  changed('result', active ? '' : key)
+                  setFilters({ ...filters, result: active ? '' : key as Filters['result'] })
                   if (counts.current && counts.current.getBoundingClientRect().bottom + 140 > window.innerHeight) {
                     counts.current.scrollIntoView({ block: 'start' })
                   }
@@ -158,7 +214,10 @@ export function RunHistory({ data, filters, setFilters, name }: RunsProps) {
                       {name(run)}
                     </a>
                   </th>
-                  <td data-label="Среда">{run.target.environment}</td>
+                  <td data-label="Среда">
+                    {run.target.environment}
+                    <span className="summary block">{observedShas(run).map(shortSha).join(' · ') || 'Без замера'}</span>
+                  </td>
                   <td data-label="Запуск">
                     <span className={run.status}>{RUN_STATUS[run.status]}</span>
                     {run.cancel && run.status !== 'cancelled' && <span className="block muted">Отмена в процессе</span>}
@@ -174,6 +233,7 @@ export function RunHistory({ data, filters, setFilters, name }: RunsProps) {
           </table>
         )}
       </div>
+      <button className="textlink compare-link" onClick={choose}>Сравнить запуски<Icon name="arrow" /></button>
     </section>
   )
 }

@@ -109,6 +109,37 @@ def test_shared_task_and_repeat(user, clients, db):
     assert history[0]["status"] == history[1]["status"] == "cancelled"
 
 
+def test_saved_comparison_uses_pinned_repeat(user, clients, db, monkeypatch):
+    left = user.create(environment="demo-a", version_no=1)["first_run_id"]
+    other = clients().login()
+
+    def finish(run_id):
+        db.execute("""
+            UPDATE qa.runs SET status = 'finished', conclusion = 'pass', version = 3,
+                               started_at = now(), finished_at = now() WHERE id = %s
+        """, (run_id,))
+
+    def comparison():
+        return other.request("GET", "/api/overview")["comparison"]
+
+    finish(left)
+    right = other.request("POST", f"/api/runs/{left}/repeat",
+                          REPEAT | {"environment": "stage", "version_no": 2}, status=201)["id"]
+    monkeypatch.setenv("QA_COMPARISON_RUN_ID", right)
+    assert comparison() is None
+    finish(right)
+    pair = {"left_run_id": left, "right_run_id": right}
+    assert comparison() == pair
+    newer = user.request("POST", f"/api/runs/{right}/repeat", REPEAT, status=201)["id"]
+    finish(newer)
+    assert user.request("GET", "/api/overview")["comparison"] == pair
+    for invalid in (newer, left, "run_missing", ""):
+        monkeypatch.setenv("QA_COMPARISON_RUN_ID", invalid)
+        assert comparison() is None
+    monkeypatch.delenv("QA_COMPARISON_RUN_ID")
+    assert comparison() is None
+
+
 def test_concurrent_cancel_and_active_cancel(user, db):
     run_id = user.create()["first_run_id"]
     path = f"/api/runs/{run_id}/cancel"

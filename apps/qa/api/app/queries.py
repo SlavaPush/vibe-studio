@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from datetime import datetime
 
@@ -166,6 +167,10 @@ async def overview(conn, participant_id):
             )
             SELECT (SELECT coalesce(max(event_id), 0) FROM qa.events) AS last_event_id,
                    ({COVERAGE}) AS coverage,
+                   (SELECT jsonb_build_object('left_run_id', a.id, 'right_run_id', b.id)
+                    FROM qa.runs b JOIN qa.runs a ON a.id = b.source_run_id
+                    WHERE b.id = %s AND a.status = 'finished' AND b.status = 'finished'
+                      AND a.target->>'environment' = 'demo-a' AND b.target->>'environment' = 'stage') AS comparison,
                    ARRAY(SELECT to_jsonb(v) FROM versions v ORDER BY environment DESC) AS environments,
                    CASE WHEN heartbeat IS NULL OR heartbeat < statement_timestamp() - interval '10 seconds'
                           THEN 'offline'
@@ -178,11 +183,11 @@ async def overview(conn, participant_id):
                    access.paid_operations_allowed() AS paid_allowed, q.resets_at,
                    to_jsonb(q) - 'resets_at' AS tasks, to_jsonb(c) - 'reserved_at' - 'remaining' AS chat_reply
             FROM qa.runner, qa.task_quota(%s, statement_timestamp()) q, ({CHAT_QUOTA}) c
-        """, (participant_id, participant_id))
+        """, (os.getenv("QA_COMPARISON_RUN_ID"), participant_id, participant_id))
     return Overview(
         last_event_id=row["last_event_id"], environments=[environment_status(env) for env in row["environments"]],
         runner=row["runner"], queue=row["queue"], stage_holder=row["stage_holder"], saved=row["saved"],
-        examples=EXAMPLES, comparison=None, coverage=row["coverage"],
+        examples=EXAMPLES, comparison=row["comparison"], coverage=row["coverage"],
         limits=None if row["paid_allowed"] is None else {
             key: row[key] for key in ("paid_allowed", "resets_at", "tasks", "chat_reply")
         },

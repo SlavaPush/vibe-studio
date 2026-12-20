@@ -517,11 +517,12 @@ function useReportTicks(taskId: string, runIds: () => string[]) {
 interface TaskCardProps extends StreamSession {
   taskId: string
   runId?: string
+  comparisonLink?: { pair: string; version: number }
   me: Actor
   stream: StreamState
 }
 
-export function TaskCard({ taskId, runId, me, memory, stream, onState, checkSession }: TaskCardProps) {
+export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, onState, checkSession }: TaskCardProps) {
   const [announce, setAnnounce] = useState('')
   const known = useRef<Run[]>([])
   const reports = useReportTicks(taskId, () => known.current.map((run) => run.id))
@@ -579,7 +580,7 @@ export function TaskCard({ taskId, runId, me, memory, stream, onState, checkSess
       <>
         <StreamStatus state={stream} />
         <LoadProblem error={live.error} hasData onRetry={live.refresh} />
-        <BackLink />
+        <BackLink comparison={selected && selected.version === comparisonLink?.version ? comparisonLink.pair : undefined} />
         {announce && <p role="status" className="note">{announce}</p>}
         {selected ? (
           <RunDetails

@@ -176,7 +176,7 @@ describe('обзор', () => {
     dashboard(api)
     render(<App />)
     const environments = await screen.findByRole('region', { name: 'Среды' })
-    expect(within(environments).getAllByText('Готова')).toHaveLength(2)
+    expect(within(environments).getAllByText('Можно запускать')).toHaveLength(2)
     expect(within(environments).getAllByText('bbbbbbb').length).toBeGreaterThan(0)
     expect(screen.getByText('Исполнитель свободен')).toBeInTheDocument()
     const queue = within(screen.getByRole('complementary', { name: 'Очередь' })).getAllByRole('listitem')

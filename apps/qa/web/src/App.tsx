@@ -3,11 +3,12 @@ import { asApiError, logout, me, onUnauthorized } from '@/api/client'
 import type { Participant } from '@/api/types'
 import { Dashboard } from '@/components/Dashboard'
 import { Login } from '@/components/Login'
+import type { ComparisonView } from '@/components/RunComparison'
 import { TaskCard } from '@/components/TaskCard'
 import { Button } from '@/components/ui'
 import { useTheme } from '@/components/ThemeToggle'
 import { Header } from '@/components/Workspace'
-import { defaultFilters, taskPath } from '@/lib/history'
+import { buildFromPath, comparisonFromPath, defaultFilters, taskPath, type Filters } from '@/lib/history'
 import { newMemory, type StreamMemory, type StreamState } from '@/lib/stream'
 import { clearPendingActions } from '@/lib/use-action'
 
@@ -34,6 +35,21 @@ function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
   const [logoutError, setLogoutError] = useState<string | null>(null)
   const [stream, setStream] = useState<StreamState>('connecting')
   const [filters, setFilters] = useState(defaultFilters)
+  const [visit, setVisit] = useState<ComparisonView & { returning?: boolean }>()
+  const build = buildFromPath(hash)
+
+  if (visit && hash !== (visit.returning ? visit.pair : visit.report)) {
+    setVisit(!visit.returning && hash === visit.pair ? { ...visit, returning: true } : undefined)
+  }
+
+  if (build && (filters.sha !== build || filters.period !== 'all' || filters.env || filters.status || filters.result)) {
+    setFilters({ ...defaultFilters, period: 'all', sha: build })
+  }
+
+  const changeFilters = (next: Filters) => {
+    if (build) window.history.replaceState(window.history.state, '', '#/')
+    setFilters(next)
+  }
 
   const checkSession = useCallback((current: Participant) => {
     if (sessionKey(current) === sessionKey(participant)) return true
@@ -71,6 +87,7 @@ function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
             key={route[1]}
             taskId={route[1]}
             runId={route[2]}
+            comparisonLink={visit?.report === hash ? visit : undefined}
             me={participant}
             memory={memory(`task:${route[1]}`)}
             stream={stream}
@@ -85,7 +102,16 @@ function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
             onState={setStream}
             checkSession={checkSession}
             filters={filters}
-            setFilters={setFilters}
+            setFilters={changeFilters}
+            build={build}
+            comparison={comparisonFromPath(hash)}
+            navigation={{
+              restore: visit?.returning ? visit : undefined,
+              open: (view) => {
+                window.location.hash = view.report
+                setVisit(view)
+              },
+            }}
           />
         )}
       </main>

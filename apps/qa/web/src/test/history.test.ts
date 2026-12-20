@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Run } from '@/api/types'
-import { defaultFilters, factoryUrl, range, runSelection } from '@/lib/history'
+import { buildFromPath, buildPath, comparisonFromPath, comparisonPath, defaultFilters, factoryUrl, range, runSelection } from '@/lib/history'
 import { example } from '@/test/fake-api'
 
 describe('границы истории в UTC', () => {
@@ -24,6 +24,35 @@ describe('границы истории в UTC', () => {
     expect(runSelection(entries, defaultFilters, midnight - 1).shown).toEqual(entries.slice(3, 5))
     expect(runSelection(entries, defaultFilters, midnight).shown).toEqual([entries[5]])
     expect(range(midnight - 1, midnight)).toMatch(/2026, 23:59.*2027, 00:00 UTC/)
+  })
+})
+
+describe('переходы к сборке и сравнению', () => {
+  const run = example<Run>('Run', 1)
+  const sha = 'f'.repeat(40)
+  const pair = { left_run_id: 'run_a', right_run_id: 'run_b-2' }
+
+  it('сохраняет полный SHA и порядок запусков, отклоняет неверные ссылки', () => {
+    expect(buildFromPath(buildPath(sha))).toBe(sha)
+    expect(buildFromPath(buildPath(sha.slice(0, 7)))).toBeUndefined()
+    expect(buildFromPath(buildPath('g'.repeat(40)))).toBeUndefined()
+    expect(comparisonFromPath(comparisonPath(pair))).toEqual(pair)
+    expect(comparisonFromPath('#/compare/run_a/tsk_1')).toBeNull()
+    expect(comparisonFromPath('#/compare/run_a/run_b/report')).toBeNull()
+  })
+
+  it('учитывает только наблюдавшийся SHA и отделяет фильтры истории от общей выборки', () => {
+    const observations = [{ ...run.observations[0], commit: sha }]
+    const changed = { ...run, observations, conclusion: 'stale' as const }
+    const expected = { ...run, id: 'run_expected', target: { ...run.target, commit_sha: sha }, observations: [] }
+    const filters = { ...defaultFilters, sha, result: 'pass' as const }
+    const now = Date.parse(run.finished_at!)
+    const result = runSelection([run, changed, expected], filters, now)
+    expect(result.selected).toEqual([changed])
+    expect(result.scope).toEqual([changed])
+    expect(result.shown).toEqual([])
+    expect(runSelection([changed], { ...filters, status: 'queued' }, now).selected).toEqual([changed])
+    expect(runSelection([changed], { ...filters, env: 'stage' }, now).selected).toEqual([])
   })
 })
 

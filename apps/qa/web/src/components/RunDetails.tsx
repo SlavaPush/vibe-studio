@@ -76,7 +76,7 @@ function VersionDialog({ run }: { run: Run }) {
 
 const observedText = (value: string | null) => value === null ? 'Нет данных' : value === '' ? 'Пустая строка' : value
 
-function AttemptDetails({ attempt, report, test, onStale }: Details & { attempt: Attempt }) {
+export function AttemptDetails({ attempt, report, test, onStale }: Details & { attempt: Attempt }) {
   const failure = attemptFailure(report, attempt)
   const step = failure?.step
   const checked = step && attempt.steps[step - 1] ? step : null
