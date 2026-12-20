@@ -1,208 +1,198 @@
 # vibe-studio
 
-Монорепозиторий двух приложений: публичного AI-чата и фабрики агентов, которая развивает этот чат.
+Репозиторий инструментов Vibe Studio: фабрика агентов Vibe Factory, QA Studio, реестр учётных записей и сред с админкой, локальный стенд и документация.
 
-Публичный чат: https://elbrus-vibe-chat.onrender.com. Вход — по личному коду участника. Демонстрационные запросы для защиты — [docs/demo.md](docs/demo.md).
+Чат, который меняет фабрика и проверяет QA Studio, находится в репозитории [`vibe-chat-app`](https://github.com/SlavaPush/vibe-chat-app). Постоянные тесты Playwright находятся в [`vibe-chat-e2e`](https://github.com/SlavaPush/vibe-chat-e2e). Локально три репозитория лежат в соседних каталогах.
+
+Правила работы описаны в [`AGENTS.md`](AGENTS.md). Обзор QA Studio находится в [`docs/qa-studio/README.md`](docs/qa-studio/README.md).
 
 ## Состав
 
-| Каталог | Назначение | Документация |
+| Путь | Назначение | Документация |
 | --- | --- | --- |
-| `apps/chat/` | `vibe-chat` — публичный AI-чат: отдельные диалоги участников, проверка каждого сообщения, маршрутизация по сложности, генерация изображений, постоянная история. FastAPI (`api/`), React + Vite (`web/`), контракт API (`contracts/`), Docker-образ и локальная PostgreSQL (`infra/`) | [apps/chat/README.md](apps/chat/README.md) |
-| `apps/factory/` | Фабрика агентов: приём задач участников, роли на LangGraph, проверки и выпуск изменений чата. FastAPI + LangGraph (`api/`), панель React + Vite (`web/`), контракты (`contracts/`), политики путей, команд и моделей (`policies/`), образ sandbox (`docker/sandbox/`). Фабрика ставит задачи в этот же монорепозиторий: клон в `apps/factory/workspace/vibe-studio`, worktree задачи со sparse checkout только `apps/chat/`, изменения только в `apps/chat/web/` | [apps/factory/README.md](apps/factory/README.md) |
-| `access/` | Реестр учётных записей и сред в общей PostgreSQL: контракт, общие примеры проверки пароля и их тест. Миграции и админка появятся в `QA-1.2` и `QA-1.3` | [access/contracts/access.md](access/contracts/access.md) |
-| `.github/workflows/ci.yml` | Общий CI для всех приложений | — |
-| `.github/workflows/factory-paths.yml` | Проверка путей веток задач фабрики `factory/*` | — |
-| `.github/CODEOWNERS` | Владелец защищённых путей | — |
+| `apps/factory/` | Фабрика агентов: приём задач, роли на LangGraph, проверки и выпуск изменений чата в `vibe-chat-app` | [apps/factory/README.md](apps/factory/README.md) |
+| `apps/qa/` | QA Studio: API, исполнитель, панель, чтение изменений и правила выбора проверок | [Контракт](apps/qa/contracts/api.md), [панель](apps/qa/web/README.md) |
+| `access/` | Реестр учётных записей и сред: миграции, админка, общие примеры проверки пароля | [Контракт доступа](access/contracts/access.md), [админка](access/admin/README.md) |
+| `infra/local/` | Локальный стенд: PostgreSQL, Caddy и два контейнера чата | [infra/local/README.md](infra/local/README.md) |
+| `docs/qa-studio/` | План, журнал, архитектура и критерии MVP QA Studio | [docs/qa-studio/README.md](docs/qa-studio/README.md) |
+| `docs/demo.md` | Демонстрационные запросы учебной версии чата | [docs/demo.md](docs/demo.md) |
+| `.github/workflows/ci.yml` | Обязательные проверки PR и `main` | Раздел [«CI»](#ci) |
+| `.github/workflows/full.yml` | Docker-тесты фабрики, запуск вручную | Раздел [«CI»](#ci) |
+| `.github/rulesets/main.json` | Правила ветки `main` | Раздел [«Правила `main`»](#правила-main) |
+| `.github/CODEOWNERS` | Пути, изменения которых одобряет владелец | Раздел [«CODEOWNERS»](#codeowners) |
 
-Запуск, переменные окружения и деплой каждого приложения описаны в его README.
+Каталог `apps/chat` удалён из репозитория в `QA-5.2`. Корневой `.gitignore` исключает его целиком: локальные файлы окружения и сборки прежней копии чата не попадут в Git.
 
-## Запуск с нуля
+## Запуск
 
-Команды выполняются из корня репозитория. Каталог приложения задают параметры `uv --directory` и `npm --prefix`, поэтому команды работают в `bash`, `zsh` и `fish` без подоболочек. `npm` вызывается с `--noproxy registry.npmjs.org`: установка пакетов не зависит от настроенного прокси npm. Переменные окружения и подробности — в README приложений: [чат](apps/chat/README.md), [фабрика](apps/factory/README.md).
+Запуск, переменные окружения и деплой описаны в README приложений:
 
-Требования:
+- фабрика: раздел [«Запуск локально»](apps/factory/README.md#запуск-локально);
+- локальный стенд и QA Studio: [infra/local/README.md](infra/local/README.md), панель QA Studio: [apps/qa/web/README.md](apps/qa/web/README.md);
+- админка реестра: [access/admin/README.md](access/admin/README.md);
+- чат: [README чата](https://github.com/SlavaPush/vibe-chat-app/blob/main/apps/chat/README.md) в `vibe-chat-app`.
 
-- Python 3.12 и [uv](https://docs.astral.sh/uv/), Node 24, Docker;
-- ключи Anthropic и OpenAI;
-- для чата — проект Supabase с приватным bucket Storage для изображений;
-- для выпуска из фабрики — GitHub App фабрики и ключ Render API. Без них фабрика принимает и выполняет задачи, но не открывает PR и не деплоит.
-
-Клон:
-
-```bash
-git clone git@github.com:SlavaPush/vibe-studio.git
-cd vibe-studio
-```
-
-### Чат
-
-1. Создать `apps/chat/.env` по шаблону и заполнить ключи. Файл `.env` не попадает в Git.
-
-   ```bash
-   cp apps/chat/.env.example apps/chat/.env
-   ```
-
-2. Запустить локальную PostgreSQL. Схема БД применяется при старте API.
-
-   ```bash
-   docker compose -f apps/chat/infra/docker-compose.yml up -d
-   ```
-
-3. Проверить Storage. Скрипт создаёт приватный bucket `SUPABASE_STORAGE_BUCKET`, если его нет, и проверяет загрузку и подписанную ссылку. Без Storage текстовые ответы работают, генерация изображения завершается ошибкой.
-
-   ```bash
-   uv --directory apps/chat/api sync
-   uv --directory apps/chat/api run python scripts/smoke_storage.py
-   ```
-
-4. Запустить API на порту `8001`:
-
-   ```bash
-   uv --directory apps/chat/api run uvicorn app.main:app --reload --port 8001
-   ```
-
-5. В другом терминале запустить интерфейс на `http://localhost:5173`:
-
-   ```bash
-   npm --prefix apps/chat/web ci --noproxy registry.npmjs.org
-   npm --prefix apps/chat/web run dev
-   ```
-
-6. Создать код доступа в локальной БД. Скрипт печатает код один раз.
-
-   ```bash
-   uv --directory apps/chat/api run python scripts/access_codes.py add <метка>
-   ```
-
-7. Открыть `http://localhost:5173` и войти по коду.
-
-### Фабрика
-
-1. Создать `apps/factory/.env` по шаблону. Заполнить ключи и коды входа `FACTORY_ACCESS_CODE` и `FACTORY_ADMIN_CODE`. Без кодов вход в панель запрещён.
-
-   ```bash
-   cp apps/factory/.env.example apps/factory/.env
-   ```
-
-2. Проверить в `apps/factory/.env` значение `TARGET_REPO_URL=git@github.com:SlavaPush/vibe-studio.git`. Задать новый `WORKSPACE_DIR`: рабочая область прежнего репозитория `vibe-chat` не подходит.
-3. Собрать образ sandbox. Без образа проверки задач завершаются ошибкой «Sandbox недоступен».
-
-   ```bash
-   docker build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox
-   ```
-
-4. Запустить API фабрики на `127.0.0.1:8001`. Состояние фабрики хранится в SQLite (`FACTORY_DATABASE_URL`, по умолчанию `apps/factory/api/factory.sqlite`).
-
-   ```bash
-   uv --directory apps/factory/api sync
-   uv --directory apps/factory/api run --env-file ../.env uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8001
-   ```
-
-5. В другом терминале запустить панель:
-
-   ```bash
-   npm --prefix apps/factory/web ci --noproxy registry.npmjs.org
-   npm --prefix apps/factory/web run dev
-   ```
-
-6. Открыть `http://localhost:5173`, а не `http://127.0.0.1:5173`: cookie сеанса имеет атрибут `Secure`, Chrome принимает такую cookie по HTTP только для `localhost`.
-
-Настройки GitHub App и Render для выпуска — раздел «PR фабрики» и «Очередь выпуска» в `apps/factory/README.md`.
-
-### Чат и фабрика одновременно
-
-Панель фабрики передаёт `/api` только на `127.0.0.1:8001` и занимает порт `5173` (`apps/factory/web/vite.config.ts`, `strictPort`). Поэтому фабрика остаётся на портах по умолчанию, а чат переносится на `8002` и `5174`:
-
-| Приложение | API | Интерфейс |
-| --- | --- | --- |
-| Фабрика | `127.0.0.1:8001` | `http://localhost:5173` |
-| Чат | `127.0.0.1:8002` | `http://localhost:5174` |
-
-1. В `apps/chat/.env` задать `ALLOWED_ORIGINS=http://localhost:5174,http://127.0.0.1:5174`. Настройки чата сначала читаются из `.env`, затем из окружения, поэтому переменная окружения не перекрывает значение из файла.
-2. Запустить API чата:
-
-   ```bash
-   uv --directory apps/chat/api run uvicorn app.main:app --reload --port 8002
-   ```
-
-3. Запустить интерфейс чата:
-
-   ```bash
-   API_PROXY_TARGET=http://127.0.0.1:8002 npm --prefix apps/chat/web run dev -- --port 5174
-   ```
-
-Если запущено одно приложение, используются порты по умолчанию.
+Нужны Python 3.12, [uv](https://docs.astral.sh/uv/), Node 24 и Docker.
 
 ## Проверки
 
-Команды выполняются из корня репозитория. Это те же проверки, что в CI.
+Команды выполняются из корня `vibe-studio` и повторяют задания `ci.yml`. Проверкам нужны отдельные копии `vibe-chat-app` и `vibe-chat-e2e` с локальной веткой `main` и полной историей. По умолчанию тесты ищут соседние каталоги `../vibe-chat-app` и `../vibe-chat-e2e`. Для другого расположения задайте абсолютные пути в `VIBE_CHAT_APP_DIR` и `VIBE_CHAT_E2E_DIR`.
+
+Тесты API QA Studio и реестра запускают собственные контейнеры PostgreSQL на свободных портах `127.0.0.1` и не загружают образы, поэтому заранее нужен `postgres:17-alpine`. PostgreSQL-тесты фабрики выполняются при заданной `FACTORY_TEST_POSTGRES_URL`, отдельная база для них описана в [README фабрики](apps/factory/README.md#запуск-локально).
+
+`factory-api`:
 
 ```bash
-docker compose -f apps/chat/infra/docker-compose.yml up -d
-(cd apps/chat/api && uv sync --locked && uv run pytest)
-(cd apps/chat/web && npm ci && npm run lint && npm run test && npm run build)
-docker build -f apps/chat/infra/Dockerfile -t vibe-chat:local apps/chat
-(cd apps/factory/api && uv sync --locked && uv run pytest)
-(cd apps/factory/web && npm ci && npm run lint && npm run test && npm run build)
+uv sync --locked --directory apps/factory/api
+uv run --directory apps/factory/api pytest
+```
+
+`factory-web`:
+
+```bash
+npm --prefix apps/factory/web ci
+npm --prefix apps/factory/web run lint
+npm --prefix apps/factory/web run test
+npm --prefix apps/factory/web run build
+```
+
+`qa-api`:
+
+```bash
+uv sync --locked --directory apps/qa/api
+uv run --directory apps/qa/api pytest
+uv run --no-project --python 3.12 python -B -m unittest discover -s apps/qa/tests
+uv run --no-project --python 3.12 python -B -m unittest apps.qa.changes.tests.test_reader apps.qa.changes.tests.test_rules
+uv run --directory infra/local --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' python -B -m unittest test_build_tests test_run_attempt
+```
+
+Тест Caddy стенда `infra/local/test_caddy.py` в CI не входит. Caddyfile передаёт запросы `/api` на `host.docker.internal`: это имя задаёт Docker Desktop, а Docker на Linux-раннере GitHub его не знает. Тест запускает собственный контейнер с образом Caddy из `infra/local/compose.yaml` и не загружает образ. Все тесты стенда на Mac:
+
+```bash
+uv run --directory infra/local --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' python -B -m unittest
+```
+
+`qa-web`:
+
+```bash
+npm --prefix apps/qa/web ci
+npm --prefix apps/qa/web run lint
+npm --prefix apps/qa/web test
+npm --prefix apps/qa/web run build
+```
+
+`access`:
+
+```bash
+uv run --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' python -B -m unittest discover -s access/tests -v
+```
+
+Задание `factory-sandbox` из `full.yml` собирает образы песочницы, для сборки нужен доступ к реестрам пакетов. В `VIBE_CHAT_APP_DIR` должен быть абсолютный путь к копии продукта:
+
+```bash
 docker build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox
-docker run --rm -v "$PWD/apps/chat/web:/src:ro" -v "$PWD/apps/chat/contracts:/work/contracts:ro" vibe-factory-sandbox:p4 sandbox-smoke /src
-(cd apps/factory/api && FACTORY_TEST_DOCKER=1 FACTORY_TEST_TARGET_REPO="$PWD/../../.." uv run pytest -m docker)
+docker build -t factory-python-sandbox:p5 apps/factory/docker/sandbox-python
+docker run --rm --pull never -v "$VIBE_CHAT_APP_DIR/apps/chat/web:/src:ro" -v "$VIBE_CHAT_APP_DIR/apps/chat/contracts:/work/contracts:ro" vibe-factory-sandbox:p4 sandbox-smoke /src
+env FACTORY_TEST_DOCKER=1 FACTORY_TEST_PYTHON_SANDBOX=1 uv run --directory apps/factory/api pytest -m docker
+```
+
+Тесты исполнителя QA Studio в CI не входят. Им нужен образ `vibe-chat-e2e:b51462dc932afd69cdea45f36126672e963abea4`, который собирает `infra/local/build-tests.sh` на стенде. Одна из проверок исполнителя зависит от времени и под нагрузкой может не пройти. Запуск на машине со стендом:
+
+```bash
+uv run --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' python -B -m unittest discover -s apps/qa/runner/tests
+```
+
+Разбор workflow:
+
+```bash
 uvx --from actionlint-py actionlint .github/workflows/*.yml
 ```
 
-Docker-тесты фабрики клонируют `FACTORY_TEST_TARGET_REPO` и берут его ветку `main`: локально проверяется `apps/chat` закоммиченной ветки `main`. PostgreSQL-тесты фабрики запускаются при заданной `FACTORY_TEST_POSTGRES_URL` (см. `apps/factory/README.md`).
-
-Образ чата собирается с контекстом `apps/chat`: пути в `apps/chat/infra/Dockerfile` и `apps/chat/.dockerignore` заданы относительно этого каталога.
-
 ## CI
 
-`.github/workflows/ci.yml` запускается при `push` в `main` и для каждого pull request, без фильтров путей. В нём проверки чата — интерфейса и сервера: с этапа `P5.4` фабрика меняет оба (серверный контур). Job:
+### Проверки PR и `main`
 
-| Job | Проверка |
-| --- | --- |
-| `chat-api` | `uv sync --locked`, `uv run pytest` на PostgreSQL 16 |
-| `chat-web` | `npm ci`, lint, тесты, сборка |
-| `chat-containers` | сборка образа, запуск с PostgreSQL, `/healthz`, версия в `<meta name="app-version">`, `404` для неизвестного `/api/...`, процесс не от root |
+Workflow `.github/workflows/ci.yml` запускается при `push` в `main` и для каждого pull request. Фильтров путей и условий `if` у заданий нет: каждое задание сообщает результат в каждом PR.
 
-`.github/workflows/full.yml` («Full CI») запускается только вручную (`workflow_dispatch`, кнопка «Run workflow» в разделе Actions) и не входит в обязательные проверки. Те же команды выполняются локально перед изменением фабрики:
+Задания получают права `contents: read` и не используют секреты. Событие `pull_request_target` не используется: код PR выполняется с токеном только для чтения. У каждого шага `actions/checkout` задано `persist-credentials: false`, поэтому токен не остаётся в конфигурации Git, пока выполняется код PR.
 
-| Job | Проверка |
-| --- | --- |
-| `factory-api` | `uv run pytest` фабрики на SQLite и PostgreSQL 17 |
-| `factory-web` | `npm ci`, lint, тесты, сборка панели фабрики |
-| `factory-sandbox` | сборка образа sandbox, `sandbox-smoke` на `apps/chat/web` того же checkout, `pytest -m docker` с `FACTORY_TEST_TARGET_REPO`, указывающим на этот checkout; ветка `main` создаётся на проверяемом commit |
+Каждый репозиторий получает отдельный каталог в `$GITHUB_WORKSPACE`:
 
-Тесты QA, слитые в `main`, по-прежнему выполняет сама фабрика: критический E2E итогового commit перед выпуском. С серверным контуром (`P5.4`) `chat-api` — обязательная проверка: после push владелец добавляет `chat-api` в ruleset `main` на GitHub (раздел «Ruleset `main`»).
+| Каталог | Репозиторий | Ревизия |
+| --- | --- | --- |
+| `vibe-studio` | Этот репозиторий | Ревизия события: commit `refs/pull/<номер>/merge` для PR, новый commit `main` для `push` |
+| `vibe-chat-app` | Продукт | Ветка `main`. Локальная ветка `main` создаётся от `origin/main` |
+| `vibe-chat-e2e` | Тесты Playwright | Ветка `main` |
 
-`.github/workflows/factory-paths.yml` — проверка путей веток задач фабрики. Событие `pull_request_target`, job `factory-paths` выполняется только для веток `factory/*`. Checkout базовой ветки без `ref` и с `persist-credentials: false`, объекты head PR получаются `git fetch` только как данные, код из head не выполняется. Скрипт фабрики `apps/factory/api/scripts/check_branch.py` из базовой ревизии проверяет каждый изменённый путь по политике `apps/factory/policies/paths.yaml`, режимы файлов, двоичное содержимое и комментарии отключения lint и TypeScript, разделы манифестов зависимостей и добавочность `apps/chat/api/app/schema.sql`. Права `contents: read`, секретов нет. Пути серверной зоны чата, включая тесты чата, допускаются (серверный контур), фабрика, CI, инфраструктура, Dockerfile, `.env*`, `*.spec.*` и конфигурации сборки отклоняются.
+| Задание | Что выполняет | Копии |
+| --- | --- | --- |
+| `factory-api` | `uv sync --locked` и `uv run pytest` фабрики на SQLite и PostgreSQL 17 из сервиса задания. Тесты с меткой `docker` пропускаются, их выполняет `full.yml` | `vibe-chat-app` с полной историей. Отдельный шаг проверяет, что локальная `main` совпадает с `origin/main` |
+| `factory-web` | `npm ci`, `npm run lint`, `npm run test`, `npm run build` в `apps/factory/web` | — |
+| `qa-api` | Тесты API QA Studio, примеры контракта `apps/qa/tests`, чтение изменений и правила выбора проверок `apps/qa/changes`, тесты стенда `test_build_tests` и `test_run_attempt` в `infra/local` | `vibe-chat-app` и `vibe-chat-e2e` с полной историей |
+| `qa-web` | `npm ci`, `npm run lint`, `npm test`, `npm run build` в `apps/qa/web` | — |
+| `access` | Тесты реестра, админки и общих примеров проверки пароля | `vibe-chat-app` |
+
+Тесты `qa-api` и `access` запускают собственные контейнеры PostgreSQL 17. Перед тестами задания загружают `postgres:17-alpine`.
+
+Сверка копии примеров пароля обязательна. Задание `access` задаёт `VIBE_CHAT_APP_DIR`, и тест `test_chat_copy` побайтно сравнивает `access/contracts/password-examples.json` с `apps/chat/contracts/password-examples.json` в `vibe-chat-app`. Неверный путь, отсутствие копии и расхождение завершают задание ошибкой. При заданной переменной тест не пропускается. Копия в продукте обновляется по [контракту доступа](access/contracts/access.md#общие-примеры-проверки-пароля).
+
+### Ручная проверка
+
+Workflow `.github/workflows/full.yml` («Full CI») запускается вручную кнопкой «Run workflow» в разделе Actions и в обязательные проверки не входит. Задание `factory-sandbox`:
+
+1. Получает копию `vibe-chat-app` с полной историей и проверяет, что локальная `main` совпадает с `origin/main`.
+2. Загружает `postgres:17-alpine` и собирает образы `vibe-factory-sandbox:p4` и `factory-python-sandbox:p5`.
+3. Выполняет `sandbox-smoke`. В контейнер подключаются только каталоги продукта `apps/chat/web` и `apps/chat/contracts`, оба только для чтения.
+4. Запускает `pytest -m docker` с `FACTORY_TEST_DOCKER=1` и `FACTORY_TEST_PYTHON_SANDBOX=1`.
+
+### Проверки продукта
+
+Проверки `chat-api`, `chat-web`, `chat-containers` и `factory-paths` выполняются в `vibe-chat-app`. Проверка `factory-paths` запускает `apps/factory/api/scripts/check_branch.py` и политику `apps/factory/policies/paths.yaml` из `vibe-studio` по полному SHA, закреплённому в workflow продукта. После изменения этих файлов SHA в продукте нужно обновить.
+
+Тесты исполнителя QA Studio, тест Caddy стенда и реальные интеграции с GitHub, Render и моделями в CI не входят.
 
 ## CODEOWNERS
 
-`.github/CODEOWNERS` назначает владельца `@SlavaPush` для фабрики, серверной части, контракта и инфраструктуры чата, CI, manifest и lock-файлов, клиента API и mock-данных интерфейса, селектора модели `ModelSelector.tsx`, конфигураций сборки и lint, а также тестов. Поэтому PR серверного контура фабрики сливается только после одобрения владельца. Изменения остальных файлов интерфейса чата не требуют одобрения владельца. Правило действует, когда в настройках репозитория включено обязательное одобрение владельцев кода: его включает ruleset `main`.
+`.github/CODEOWNERS` назначает владельца `@SlavaPush` для `.github`, фабрики, manifest и lock-файлов (`package.json`, `package-lock.json`, `pyproject.toml`, `uv.lock`) и тестов `*.test.*`. Правило действует, когда ruleset `main` требует одобрения владельцев кода. Правила путей чата находятся в `CODEOWNERS` продукта.
 
-## Ruleset `main`
+## Правила `main`
 
-`.github/rulesets/main.json` — определение ruleset ветки по умолчанию (`~DEFAULT_BRANCH`) в формате импорта GitHub, `enforcement: active`.
-
-Ruleset требует:
+Файл `.github/rulesets/main.json` описывает ruleset ветки по умолчанию (`~DEFAULT_BRANCH`) в формате импорта GitHub, `enforcement: active`. Ruleset требует:
 
 - запрет удаления ветки (`deletion`) и force push (`non_fast_forward`);
-- изменения только через pull request: 0 обязательных одобрений, одобрение владельца кода по `.github/CODEOWNERS` для файлов с владельцем, снятие прежних одобрений после нового push;
-- успешные обязательные проверки `chat-api`, `chat-web`, `chat-containers` и `factory-paths` от GitHub Actions (`integration_id: 15368`), без требования актуальной базы. Статус с тем же именем от другого приложения или пользователя не засчитывается. Для веток не `factory/*` job `factory-paths` пропускается, GitHub считает пропуск успехом.
+- изменения только через pull request: 0 обязательных одобрений, одобрение владельца кода по `.github/CODEOWNERS`, снятие прежних одобрений после нового push;
+- успешные проверки `factory-api`, `factory-web`, `qa-api`, `qa-web` и `access` от GitHub Actions (`integration_id: 15368`) без требования актуальной базы.
 
-Обходит ruleset только роль администратора репозитория (`RepositoryRole`, `actor_id: 5`, `bypass_mode: always`): владелец может выполнять push в `main` напрямую. GitHub App фабрики в списке обхода нет: фабрика не может отправить commit в `main` и слить PR в обход правил.
+Имя обязательной проверки равно идентификатору задания в `ci.yml`. Задания `full.yml` и проверки продукта в список не входят. Обязательное задание нельзя запускать с фильтром путей или условием `if`. При фильтре путей проверка не сообщается, и PR ждёт её бесконечно. Пропуск по условию GitHub засчитывает как успех.
 
-Тест фабрики `apps/factory/api/tests/test_ruleset.py` сверяет `main.json` с workflow: имена обязательных проверок равны id job в `.github/workflows/*.yml`. При добавлении или переименовании job обновите `main.json` и ruleset на GitHub.
+Обходит ruleset только роль администратора репозитория (`RepositoryRole`, `actor_id: 5`, `bypass_mode: always`).
 
-Как применить:
+После изменения заданий сверьте имена. Обе команды должны вывести одинаковые списки:
 
-1. Settings → Rules → Rulesets → New ruleset → Import a ruleset.
-2. Выбрать файл `.github/rulesets/main.json` и сохранить.
+```bash
+jq -r '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context' .github/rulesets/main.json | sort
+yq -r '.jobs | keys | .[]' .github/workflows/ci.yml | sort
+```
 
-Если импорт не принимает файл, задайте те же значения вручную.
+### Переход от прежних требований
 
-Как сверить:
+На GitHub действует ruleset `main` с id `25773760`. Он требует проверки `chat-api`, `chat-web`, `chat-containers` и `office-paths` из ветки `main` на commit `b23d73f`. В новом `ci.yml` этих заданий нет. Порядок перехода:
+
+1. Слить `QA-5.2` в `docs/qa-studio`. Ruleset на GitHub не менять.
+2. Открыть PR из `docs/qa-studio` в `main`. В PR запускается новый `ci.yml`. Прежние `chat-api`, `chat-web` и `chat-containers` в PR не сообщаются, поэтому слияние заблокировано. Проверка `office-paths` пропускается: ветка PR не `office/*`.
+3. Дождаться успешного результата `factory-api`, `factory-web`, `qa-api`, `qa-web` и `access` на последнем commit PR.
+4. Обновить существующий ruleset `25773760` из рабочей копии с новой версией `main.json`. Второй ruleset не создавать: GitHub применяет все активные ruleset, и прежние требования сохранились бы.
+
+   ```bash
+   gh api -X PUT repos/SlavaPush/vibe-studio/rulesets/25773760 --input .github/rulesets/main.json
+   ```
+
+5. Сверить действующий ruleset с файлом и слить PR без обхода правил.
+6. Проверить запуск `ci.yml` на `push` в `main`. Открыть проверочный PR: пять проверок сообщаются и проходят, других обязательных проверок нет.
+
+Шаг 4 меняет настройки репозитория, его выполняет владелец по отдельному решению. Если на шаге 3 новые проверки не проходят, ruleset не меняют.
+
+Сверка действующего ruleset:
 
 1. `GET /repos/SlavaPush/vibe-studio/rulesets` возвращает `id` ruleset `main`.
 2. `GET /repos/SlavaPush/vibe-studio/rulesets/{id}` возвращает действующий ruleset.
@@ -210,22 +200,19 @@ Ruleset требует:
 
 ## Лицензии
 
-Репозиторий и оба приложения распространяются по лицензии MIT: `LICENSE`, `apps/chat/LICENSE`, `apps/factory/LICENSE`.
+Репозиторий и фабрика распространяются по лицензии MIT: `LICENSE`, `apps/factory/LICENSE`.
 
-UI-библиотеки интерфейсов. Лицензии сверены с `package.json` установленных пакетов 25 октября 2026.
+UI-библиотеки панелей. Версии и лицензии сверены с `package-lock.json` 21 декабря 2026.
 
 | Библиотека | Где используется | Лицензия |
 | --- | --- | --- |
-| shadcn/ui | чат и фабрика: компоненты скопированы в `web/src/components/ui/` | MIT |
-| Radix Primitives (`radix-ui` 1.8.1) | чат и фабрика: основа компонентов shadcn/ui | MIT |
-| assistant-ui (`@assistant-ui/react` 0.15.31) | чат: лента сообщений | MIT |
-| lucide-react 1.61.0 | чат: иконки | ISC |
-| Tailwind CSS 4.3.3 | чат и фабрика: стили | MIT |
-| `tw-animate-css` | чат: анимации компонентов | MIT |
-| `class-variance-authority` | чат и фабрика: варианты компонентов | Apache-2.0 |
-| `cn` | чат и фабрика: объединение классов | MIT |
+| shadcn/ui | панель фабрики: компоненты скопированы в `apps/factory/web/src/components/ui/` | MIT |
+| Radix Primitives (`radix-ui` 1.8.1) | панель фабрики: основа компонентов shadcn/ui | MIT |
+| Tailwind CSS (4.3.3 в фабрике, 4.3.5 в QA Studio) | обе панели: стили | MIT |
+| `class-variance-authority` 0.7.1 | панель фабрики: варианты компонентов | Apache-2.0 |
+| `cn` 0.5.0 | панель фабрики: объединение классов | MIT |
 
-prompt-kit и Affect UI выбраны как допустимые библиотеки, но в текущем коде не используются. Исходники Affect UI Pro в репозиторий не добавляются.
+Исходники Affect UI Pro в репозиторий не добавляются.
 
 ## Проверка отсутствия секретов
 
@@ -237,7 +224,7 @@ prompt-kit и Affect UI выбраны как допустимые библио�
    git grep -nE 'sk-ant-|sk-proj-|sb_secret_'
    ```
 
-   Допустимые совпадения — только шаблоны без значений: сама команда в этом `README.md`, комментарий в `apps/chat/.env.example`, регулярное выражение фильтра вывода в `apps/chat/api/app/policy.py` и тестовое значение в `apps/chat/api/tests/test_models.py`.
+   Допустимы только шаблоны без значений: сама команда в этом `README.md`, регулярные выражения маскирования в `apps/factory/api/app/rework.py` и `apps/qa/runner/files.py`, описание очистки в `apps/factory/contracts/integrations.md` и синтетическое значение в `apps/qa/api/tests/test_generation.py`.
 
 2. Закрытые ключи и файлы окружения. Обе команды должны вернуть пустой результат.
 
@@ -246,10 +233,10 @@ prompt-kit и Affect UI выбраны как допустимые библио�
    git ls-files | grep -E '(^|/)\.env$|\.pem$'
    ```
 
-3. Шаблоны `.env.example`: у ключей, строк подключения и кодов доступа значение пустое. Команда должна вывести `0` для каждого файла.
+3. Шаблоны `.env.example`: у ключей, паролей и строк подключения значение пустое. Команда должна вывести `0` для каждого файла.
 
    ```bash
-   grep -cE '^(ANTHROPIC_API_KEY|OPENAI_API_KEY|SUPABASE_SECRET_KEY|DATABASE_URL_SUPABASE|RENDER_API_KEY|QUOTA_SALT|FACTORY_ACCESS_CODE|FACTORY_ADMIN_CODE|VIBE_ACCESS_CODE)=.+' apps/chat/.env.example apps/factory/.env.example
+   grep -cE '^(ANTHROPIC_API_KEY|OPENAI_API_KEY|RENDER_API_KEY|FACTORY_CODES_DATABASE_URL|POSTGRES_PASSWORD|CHAT_STAGE_PASSWORD|CHAT_DEMO_A_PASSWORD|REGISTRY_ADMIN_PASSWORD|QA_API_PASSWORD|QA_RUNNER_PASSWORD|QA_ANTHROPIC_API_KEY|QA_OPENAI_API_KEY|CHAT_ANTHROPIC_API_KEY|CHAT_OPENAI_API_KEY|REGISTRY_ADMIN_URL)=.+' apps/factory/.env.example infra/local/.env.example access/admin/.env.example
    ```
 
 4. Личные данные: адреса почты в отслеживаемых файлах. Допустимы только служебные и тестовые адреса (`git@github.com`, адреса в тестовых данных и строках подключения локальной БД).
