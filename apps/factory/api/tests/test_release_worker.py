@@ -26,7 +26,7 @@ from app.schemas import AgentRole, CheckReport, CheckResult, FailureKind, Releas
 from app.service_check import SERVICE_TIMEOUT
 from app.tasks import HALT_REASON_LIMIT
 from app.workspace import PushResult, Workspace
-from conftest import PRODUCT, CI_JOBS, MODEL_TITLE, FakeGitHub, FakeSuite, ScriptedGateway, git
+from conftest import PRODUCT, CI_JOBS, MODEL_TITLE, UI_TASK, FakeGitHub, FakeSuite, ScriptedGateway, git
 
 pytestmark = pytest.mark.pg
 
@@ -186,9 +186,15 @@ def test_task_reaches_open_pr_and_passed_checks(setup):
     assert task.pr_url == "https://github.com/SlavaPush/vibe-chat-app/pull/1"
     pr = setup.fake.prs[1]
     assert task.title == MODEL_TITLE
-    assert (pr["head"]["ref"], pr["base"]["ref"], pr["title"]) == (f"factory/{setup.task_id}", "main", MODEL_TITLE)
-    for text in (SPEC["summary"], *SPEC["acceptance_criteria"], "QA: тест проходит.", "Вердикт pass, замечаний: 0."):
-        assert text in pr["body"]
+    assert (pr["head"]["ref"], pr["base"]["ref"], pr["title"]) == (
+        f"factory/{setup.task_id}", "main", f"Задача фабрики {setup.task_id}"
+    )
+    assert f"`{setup.task_id}`" in pr["body"] and setup.published[:7] in pr["body"]
+    for text in (
+        MODEL_TITLE, UI_TASK, SPEC["summary"], *SPEC["acceptance_criteria"], "QA: тест проходит.",
+        "Вердикт pass, замечаний: 0.",
+    ):
+        assert text not in pr["body"]
     assert "Generated" not in pr["body"] and "Co-Authored" not in pr["body"]
     assert [event.payload for event in setup.events(TaskEventType.pr_opened)] == [
         {"pr_number": 1, "pr_url": task.pr_url}
@@ -745,7 +751,9 @@ def test_approved_pr_is_merged_checked_and_becomes_candidate(setup):
     sha = task.merge_sha
     [put] = [request for request in setup.fake.requests if request.method == "PUT"]
     assert put.url.path == "/repos/SlavaPush/vibe-chat-app/pulls/1/merge"
-    assert json.loads(put.content) == {"sha": setup.head, "merge_method": "squash", "commit_title": f"{MODEL_TITLE} (#1)"}
+    assert json.loads(put.content) == {
+        "sha": setup.head, "merge_method": "squash", "commit_title": f"Задача фабрики {setup.task_id} (#1)",
+    }
     assert git(setup.origin.bare, "rev-parse", "main~1") == setup.published
     assert [event.payload for event in setup.events(TaskEventType.pr_merged)] == [{"pr_number": 1, "merge_sha": sha}]
     assert task.status == TaskStatus.awaiting_integration

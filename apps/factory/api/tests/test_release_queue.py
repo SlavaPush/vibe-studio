@@ -821,8 +821,9 @@ def test_rollback_starts_revert_pr_that_publishes_fix_and_unblocks(q):
     assert current.revert.status == "active" and current.revert.pr_number == 1
     pr = q.fake.prs[1]
     assert pr["head"]["ref"] == f"factory/revert-{release.id}"
-    assert pr["title"].startswith("Revert: ")
-    assert "Причина отката" in pr["body"]
+    assert pr["title"] == f"Revert: выпуск {release.id}"
+    assert current.blocked_reason and current.blocked_reason not in pr["body"]
+    assert q.task(release.task_id).title not in pr["body"] and f"`{release.id}`" in pr["body"]
     q.settle(worker)
     assert q.release(stale.id).status == "pending"
     assert [path for path, _ in q.render.posts()] == ["/deploys", "/rollback"]

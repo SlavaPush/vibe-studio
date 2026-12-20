@@ -113,6 +113,14 @@ def commit_message(summary: str, role: AgentRole, marker: str) -> str:
     return f"{title}\n\nFactory-Role: {role.value}\nFactory-Round: {marker}"
 
 
+def developer_title(task_id: str, state: State) -> str:
+    if state.get("check_feedback"):
+        return f"Задача {task_id}: исправления по результатам проверок"
+    if state.get("findings"):
+        return f"Задача {task_id}: исправления по замечаниям ревью"
+    return f"Задача {task_id}: изменения разработчика"
+
+
 def at_line(line: int | None) -> str:
     return f" (строка {line})" if line else ""
 
@@ -576,7 +584,8 @@ class TaskGraph:
         reply = self.turns(AgentRole.developer, "implement", system, fixed, Turn, DEV_TURNS, S.developing)
         self.guard(S.developing)
         sha = self.workspace.commit(
-            self.task_id, commit_message(reply.summary, AgentRole.developer, marker), AgentRole.developer
+            self.task_id, commit_message(developer_title(self.task_id, state), AgentRole.developer, marker),
+            AgentRole.developer,
         )
         if sha is None:
             sha = self.workspace.head(self.task_id)
@@ -691,7 +700,7 @@ class TaskGraph:
 
     def qa_commit(self, qa_state: dict[str, Any], marker: str) -> str:
         round_marker = f"{marker}-{qa_state['qa_try']}"
-        message = commit_message(qa_state["answer"]["summary"], AgentRole.qa, round_marker)
+        message = commit_message(f"Задача {self.task_id}: тест QA", AgentRole.qa, round_marker)
         sha = self.workspace.commit(self.task_id, message, AgentRole.qa)
         if sha is not None:
             return sha

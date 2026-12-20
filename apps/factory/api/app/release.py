@@ -20,8 +20,10 @@ from app.operations import Operation, OperationLog, OpStatus
 from app.release_queue import QueueBusy, ReleaseQueue, fixed_targets, targets_of
 from app.render import RenderClient, RenderError, RenderUnavailable
 from app.required_checks import RequiredCheck
+from app.rework import sanitize, secrets_of
 from app.roles import CHECKLIST, PR_REVIEWER, QA_TEST_DIR, ContextTooLarge, Entry, PrReview, assemble
 from app.sandbox import CommandsPolicy, SandboxCancelled, SandboxError, suite_commands, suite_steps
+from app.secret_scan import find_secret
 from app.schemas import (
     AgentRole,
     ChangeClass,
@@ -119,10 +121,15 @@ class Carrier:
         )
 
 
+def public_title(task: Task) -> str:
+    rework = f", доработка {task.rework_count}" if task.rework_count else ""
+    return f"Задача фабрики {task.id}{rework}"
+
+
 def task_carrier(task: Task) -> Carrier:
     tree = rework_tree(task.id, task.rework_count)
     return Carrier(
-        id=tree, task_id=task.id, tree=tree, title=task.title, base_sha=task.base_sha,
+        id=tree, task_id=task.id, tree=tree, title=public_title(task), base_sha=task.base_sha,
         head_sha=task.head_sha, pr_number=task.pr_number, pr_url=task.pr_url, merge_sha=task.merge_sha,
         checks=task.checks, change_class=task.change_class, owner_review=task.owner_review,
     )
@@ -132,11 +139,12 @@ def revert_id(release_id: str, attempt: int) -> str:
     return f"{REVERT}:{release_id}" if attempt == 1 else f"{REVERT}:{release_id}:{attempt}"
 
 
-def revert_carrier(release: ReleaseCandidate, task: Task) -> Carrier:
+def revert_carrier(release: ReleaseCandidate) -> Carrier:
     revert = release.revert
+    attempt = f", попытка {revert.attempt}" if revert.attempt > 1 else ""
     return Carrier(
         id=revert_id(release.id, revert.attempt), task_id=release.task_id, tree=revert.tree or f"revert-{release.id}",
-        title=f"Revert: {task.title}"[:120], base_sha=revert.base_sha, head_sha=revert.head_sha,
+        title=f"Revert: выпуск {release.id}{attempt}", base_sha=revert.base_sha, head_sha=revert.head_sha,
         pr_number=revert.pr_number, pr_url=revert.pr_url, merge_sha=revert.fix_sha, checks=revert.checks,
         release_id=release.id, owner_review=revert.owner_review,
     )
@@ -278,7 +286,7 @@ class ReleaseWorker:
             return self._next_attempt(release)
         if release.revert.status not in ("pending", "active"):
             return False
-        c = revert_carrier(release, self.store.get_task(release.task_id))
+        c = revert_carrier(release)
         if release.revert.status == "pending":
             return self._start_revert(c, release)
         pending = [op for op in self.ops.open_for(c.task_id, c.release_id) if op.kind in INTEGRATION_OPS]
@@ -499,10 +507,9 @@ class ReleaseWorker:
         )
 
     def _carrier_in(self, conn: Connection, c: Carrier) -> Carrier:
-        task = self.store.load_task(conn, c.task_id)
         if c.release_id is None:
-            return task_carrier(task)
-        return revert_carrier(self.store.load_candidate(conn, c.release_id), task)
+            return task_carrier(self.store.load_task(conn, c.task_id))
+        return revert_carrier(self.store.load_candidate(conn, c.release_id))
 
     def _reload(self, c: Carrier) -> Carrier:
         with self.store.db.connection() as conn:
@@ -574,6 +581,16 @@ class ReleaseWorker:
             found = [str(error)]
         if found:
             return self._halt(c, f"Повторная проверка ветки перед push не пройдена: {'; '.join(found)}")
+        known = self._known()
+        try:
+            leak = self.workspace.scan_branch(c.tree, c.base_sha, head, known)
+            problem = f"в {leak.place} найдено значение, похожее на секрет ({leak.rule})." if leak else None
+        except WorkspaceError as error:
+            problem = f"проверка на секреты не завершена ({sanitize(str(error), known).rstrip('.')})."
+        if problem:
+            return self._halt(
+                c, f"Отправка ветки {c.branch} остановлена: {problem} Ветка не отправлена в GitHub.", step="git_push"
+            )
         token = self.github.auth.token()
         if not self._active(c):
             return False
@@ -601,13 +618,18 @@ class ReleaseWorker:
         return False
 
     def _open_pr(self, c: Carrier) -> bool:
+        body = self._body(c)
+        problem = self._leak({"заголовке PR": c.title, "описании PR": body})
+        if problem:
+            return self._halt(
+                c, f"Создание PR ветки {c.branch} остановлено: {problem} Запрос в GitHub не отправлен.", step=CREATE_PR
+            )
         found = self.github.pulls(c.branch, "open")
         if found:
             self._apply_pr(None, c, found[0])
             return True
         if not self._active(c):
             return False
-        body = self._body(c)
         operation, allowed = self.ops.begin(CREATE_PR, f"{CREATE_PR}:{c.id}", c.task_id, c.release_id)
         if not allowed:
             return False
@@ -704,7 +726,7 @@ class ReleaseWorker:
 
     def _owner_gate(self, c: Carrier, review: PullRequestReview) -> bool:
         if not c.awaiting_owner and not self._owner_answered(c):
-            return self._request_owner(c, review)
+            return self._request_owner(c)
         try:
             reviews = self.github.reviews(c.pr_number)
         except (GitHubError, GitHubUnavailable) as error:
@@ -743,7 +765,7 @@ class ReleaseWorker:
             and c.owner_review.state != "requested"
         )
 
-    def _request_owner(self, c: Carrier, review: PullRequestReview) -> bool:
+    def _request_owner(self, c: Carrier) -> bool:
         if not self._active(c):
             return False
         key = f"{OWNER_SUMMARY}:{c.id}:{c.head_sha}"
@@ -755,7 +777,19 @@ class ReleaseWorker:
             if operation.status == OpStatus.succeeded:
                 return self._owner_requested(None, c)
             return False
-        body = f"{self._body(c)}\n## Сводка для владельца\n\n{review.owner_summary or 'нет данных'}\n"
+        try:
+            body = self._owner_body(c)
+            problem = self._leak({"описании PR": body})
+        except WorkspaceError as error:
+            problem = f"факты для описания PR не получены ({sanitize(str(error), self._known()).rstrip('.')})."
+        if problem:
+            with self.store.db.locked_transaction() as conn:
+                self.ops.finish(conn, operation, OpStatus.failed, detail="not sent")
+                self._halt_in(
+                    conn, c, f"Запрос владельцу в PR #{c.pr_number} остановлен: {problem} Запрос в GitHub не отправлен.",
+                    step=OWNER_SUMMARY,
+                )
+            return False
         try:
             self.github.update_pr_body(c.pr_number, body)
         except GitHubUnavailable:
@@ -984,6 +1018,12 @@ class ReleaseWorker:
 
     def _merge(self, c: Carrier, review: PullRequestReview) -> bool:
         number = c.pr_number
+        title = f"{c.title} (#{number})"
+        problem = self._leak({"заголовке commit слияния": title})
+        if problem:
+            return self._halt(
+                c, f"Слияние PR #{number} остановлено: {problem} Запрос в GitHub не отправлен.", step=MERGE_PR
+            )
         try:
             pr = self.github.get_pr(number)
         except (GitHubError, GitHubUnavailable) as error:
@@ -1008,7 +1048,7 @@ class ReleaseWorker:
         result = None
         status = None
         try:
-            result = self.github.merge_pr(number, review.head_sha, f"{c.title} (#{number})")
+            result = self.github.merge_pr(number, review.head_sha, title)
         except GitHubUnavailable:
             pass
         except GitHubError as error:
@@ -1642,22 +1682,35 @@ class ReleaseWorker:
             reasons.append(found.blocked_reason or "нет данных")
         return ranges, "\n\n".join(dict.fromkeys(reasons))
 
+    def _known(self) -> list[str]:
+        return secrets_of(self.settings, [getattr(self.github.auth, "_token", None)])
+
+    def _leak(self, texts: dict[str, str]) -> str | None:
+        known = self._known()
+        for place, text in texts.items():
+            if rule := find_secret(text, known):
+                return f"в {place} найдено значение, похожее на секрет ({rule})."
+        return None
+
     def _body(self, c: Carrier) -> str:
-        task = self.store.get_task(c.task_id)
         if c.release_id is not None:
             release = self.store.get_candidate(c.release_id)
-            ranges, reasons = self._revert_scope(release)
+            ranges, _ = self._revert_scope(release)
             return (
-                f"## Исправление после отката\n\nRevert выпуска `{release.id}` ({ranges}) задачи «{task.title}»: "
-                "отменяются только слияния PR фабрики, commit владельца остаются.\n\n"
-                f"## Причина отката\n\n{reasons}\n\n"
-                f"Задача фабрики: `{task.id}`.\n"
+                f"Revert слияний PR фабрики из выпуска `{release.id}` ({ranges}), попытка {release.revert.attempt}. "
+                "Commit владельца не отменяются.\n\n"
+                f"Задача фабрики: `{c.task_id}`. Причина отката хранится в фабрике.\n"
             )
-        summaries = self._summaries(task.id)
-        goal = task.spec.summary if task.spec else task.text
-        criteria = "\n".join(f"- {item}" for item in task.spec.acceptance_criteria) if task.spec else "- нет данных"
         return (
-            f"## Цель\n\n{goal}\n\n## Критерии приёмки\n\n{criteria}\n\n"
-            f"## Итог QA\n\n{summaries[AgentRole.qa]}\n\n## Итог критика\n\n{summaries[AgentRole.critic]}\n\n"
-            f"Задача фабрики: `{task.id}`.\n"
+            f"Задача фабрики: `{c.task_id}`. Изменения подготовлены агентами фабрики от `main` {str(c.base_sha)[:7]}.\n\n"
+            "Текст задачи, требования, отчёты ролей и журналы хранятся в фабрике.\n"
         )
+
+    def _owner_body(self, c: Carrier) -> str:
+        facts = self._owner_facts(c)
+        body = (
+            f"{self._body(c)}\n## Запрос владельцу\n\n"
+            f"PR серверного контура сливается после одобрения владельца для head `{c.head_sha[:7]}`. "
+            "Сводка агента ревью хранится в фабрике.\n"
+        )
+        return f"{body}\nФакты фабрики:\n{facts}\n" if facts else body
