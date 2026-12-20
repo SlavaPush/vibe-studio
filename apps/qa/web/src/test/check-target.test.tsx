@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import App from '@/App'
 import type { Overview, Plan, Run, Task } from '@/api/types'
-import { runPath, taskPath } from '@/lib/history'
+import { buildPath, runPath, taskPath } from '@/lib/history'
 import { POLL_MS } from '@/lib/use-live'
 import { apiError, example, fakeApi, json, signedIn } from '@/test/fake-api'
 
@@ -33,6 +33,50 @@ async function open() {
 }
 
 describe('цель проверки', () => {
+  it.each(['черновик', 'запрос без ответа'])('сохраняет %s при возврате с неверной ссылки на сборку', async (state) => {
+    window.location.hash = buildPath('b'.repeat(40))
+    const { api, overview, user, text, saved } = await open()
+    await user.selectOptions(text.getByLabelText('Среда задачи'), 'stage')
+    await user.type(text.getByLabelText('Текст задачи'), 'Проверить модель')
+    await user.selectOptions(saved.getByLabelText('Среда сценария'), 'demo-a')
+    await user.selectOptions(saved.getByLabelText('Сценарий'), 'smoke')
+    const sent = state === 'запрос без ответа'
+    if (sent) {
+      api.on(submit, () => { throw new TypeError('Failed to fetch') })
+      await user.click(text.getByRole('button', { name: 'Поставить задачу' }))
+      const retry = await text.findByRole('button', { name: 'Повторить запрос' })
+      await user.tab()
+      expect(retry).toHaveFocus()
+    } else {
+      await user.click(screen.getByRole('button', { name: 'Закрыть' }))
+    }
+    window.location.hash = '#/?sha=2a3ef62'
+    expect(await screen.findByRole('heading', { name: 'Некорректная ссылка на сборку' })).toHaveFocus()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    overview.environments[0].target!.version_no++
+    await poll()
+    window.history.back()
+    await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
+    expect(screen.getByLabelText('Текст задачи')).toHaveValue('Проверить модель')
+    expect(screen.getByLabelText('Среда задачи')).toHaveValue('stage')
+    expect(screen.getByLabelText('Среда сценария')).toHaveValue('demo-a')
+    expect(screen.getByLabelText('Сценарий')).toHaveValue('smoke')
+    expect(text.getByText('Сейчас').parentElement).toHaveTextContent('stage · версия 3')
+    expect(screen.getByRole('button', { name: 'Поставить задачу' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Запустить проверку' })).toBeEnabled()
+    if (sent) {
+      expect(screen.getByText('В запросе').parentElement).toHaveTextContent('stage · версия 2')
+      expect(screen.getByLabelText('Текст задачи')).toBeDisabled()
+      const [body] = api.bodies(submit)
+      await user.click(screen.getByRole('button', { name: 'Повторить запрос' }))
+      expect(api.bodies(submit)).toEqual([body, body])
+    } else {
+      await user.click(screen.getByRole('button', { name: accept }))
+      expect(screen.getByRole('button', { name: 'Поставить задачу' })).toBeEnabled()
+      expect(api.count(submit)).toBe(0)
+    }
+  })
+
   it('отделяет выбор форм и не отправляет другую версию после нескольких обновлений', async () => {
     const { api, overview, user, text, saved } = await open()
     const field = text.getByLabelText('Текст задачи')

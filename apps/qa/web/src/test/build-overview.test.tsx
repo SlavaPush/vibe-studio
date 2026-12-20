@@ -181,6 +181,46 @@ describe('все среды', () => {
 })
 
 describe('готовность сборки', () => {
+  it('не показывает запуски по неверной ссылке и открывает общий обзор с клавиатуры', async () => {
+    const { api } = setup()
+    const user = userEvent.setup()
+    window.location.hash = '#/?sha=bad-link'
+    render(<App />)
+    expect(await screen.findByRole('heading', { name: 'Некорректная ссылка на сборку' })).toHaveFocus()
+    expect(screen.getByText(/полный SHA/)).toBeVisible()
+    expect(document.body).not.toHaveTextContent('bad-link')
+    expect(screen.queryByRole('region', { name: 'Последние запуски' })).toBeNull()
+    await user.tab()
+    expect(screen.getByRole('link', { name: 'Открыть общий обзор' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('heading', { name: 'Проверки' })).toHaveFocus()
+    expect(await screen.findByLabelText('Наблюдавшаяся сборка')).toHaveValue('')
+    expect(history().getAllByRole('link')).toHaveLength(2)
+    expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
+  })
+
+  it('убирает прежний результат при коротком SHA и отличает неизвестную сборку от неверной ссылки', async () => {
+    const { a, b } = setup()
+    window.location.hash = buildPath(b.target.commit_sha)
+    render(<App />)
+    await waitFor(() => expect(row('stage').getByText('Пройдено')).toBeVisible())
+    await userEvent.click(screen.getByRole('button', { name: 'Новая проверка' }))
+    window.location.hash = buildPath(a.target.commit_sha.slice(0, 7))
+    await screen.findByRole('heading', { name: 'Некорректная ссылка на сборку' })
+    expect(screen.queryByRole('region', { name: 'Что известно о готовности сборки' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Последние запуски' })).toBeNull()
+    window.location.hash = '#/'
+    expect(await screen.findByLabelText('Наблюдавшаяся сборка')).toHaveValue('')
+    expect(screen.getByLabelText('Период')).toHaveValue('day')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    window.location.hash = buildPath('e'.repeat(40))
+    await screen.findByText('Совпадений нет')
+    expect(card().getAllByText('Нет данных')).toHaveLength(2)
+    window.location.hash = buildPath(b.target.commit_sha)
+    await waitFor(() => expect(row('stage').getByText('Пройдено')).toBeVisible())
+    expect(history().getByRole('link')).toHaveAttribute('href', runPath(b))
+  })
+
   it('читает только выбранный план и отчёт, открывает обе попытки и доказательство с клавиатуры', async () => {
     const { api, a, b } = setup()
     const user = userEvent.setup()

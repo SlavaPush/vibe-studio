@@ -42,7 +42,9 @@ function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
     setVisit(!visit.returning && hash === visit.pair ? { ...visit, returning: true } : undefined)
   }
 
-  if (build && (filters.sha !== build || filters.period !== 'all' || filters.env || filters.status || filters.result)) {
+  if (build === null && filters !== defaultFilters) {
+    setFilters(defaultFilters)
+  } else if (build && (filters.sha !== build || filters.period !== 'all' || filters.env || filters.status || filters.result)) {
     setFilters({ ...defaultFilters, period: 'all', sha: build })
   }
 
