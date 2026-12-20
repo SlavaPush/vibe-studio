@@ -5,10 +5,10 @@ import httpx
 import jwt
 import pytest
 
-from app.config import CHECKOUT_ROOT, Settings
+from app.config import Settings
 from app.github import API_VERSION, AppAuth, GitHubClient, GitHubError, GitHubUnavailable, github_client
 from app.required_checks import load_required_checks
-from conftest import FakeGitHub
+from conftest import PRODUCT, FakeGitHub, git
 
 
 class Clock:
@@ -22,7 +22,7 @@ class Clock:
 def client_for(fake: FakeGitHub, key: Path, clock: Clock | None = None) -> GitHubClient:
     http = httpx.Client(base_url="https://api.github.com", transport=httpx.MockTransport(fake.handler))
     auth = AppAuth("5452356", "174735588", key, http, clock or Clock())
-    return GitHubClient(http, auth, "SlavaPush/vibe-studio")
+    return GitHubClient(http, auth, "SlavaPush/vibe-chat-app")
 
 
 def test_installation_token_is_cached_until_five_minutes_before_expiry(app_key, tmp_path):
@@ -60,7 +60,7 @@ def test_requests_carry_api_version_and_installation_token(app_key, tmp_path):
     client = client_for(fake, app_key.path)
     assert client.pulls("factory/tsk_1", "open") == []
     request = fake.requests[-1]
-    assert request.url.path == "/repos/SlavaPush/vibe-studio/pulls"
+    assert request.url.path == "/repos/SlavaPush/vibe-chat-app/pulls"
     assert request.url.params["head"] == "SlavaPush:factory/tsk_1"
     assert request.headers["Accept"] == "application/vnd.github+json"
     assert request.headers["X-GitHub-Api-Version"] == API_VERSION
@@ -78,7 +78,7 @@ def test_errors_hide_token_and_have_no_chained_exception(app_key, tmp_path):
     client = client_for(fake, app_key.path)
     client.auth.token()
     jwt_value = fake.jwts[-1]
-    fake.status[("GET", "/repos/SlavaPush/vibe-studio/pulls")] = 502
+    fake.status[("GET", "/repos/SlavaPush/vibe-chat-app/pulls")] = 502
     with pytest.raises(GitHubError) as failed:
         client.pulls("factory/tsk_1", "open")
     fake.down = True
@@ -93,13 +93,13 @@ def test_errors_hide_token_and_have_no_chained_exception(app_key, tmp_path):
 
 
 def test_factory_sets_timeout_and_base_url(app_key):
-    client = github_client("1", "2", app_key.path, "SlavaPush/vibe-studio")
+    client = github_client("1", "2", app_key.path, "SlavaPush/vibe-chat-app")
     assert client.http.timeout.read == 20.0
     assert str(client.http.base_url) == "https://api.github.com"
 
 
 def test_required_checks_come_from_ruleset_and_workflows():
-    checks = {check.name: check for check in load_required_checks(CHECKOUT_ROOT)}
+    checks = {check.name: check for check in load_required_checks(PRODUCT)}
     assert set(checks) == {"chat-api", "chat-web", "chat-containers", "factory-paths"}
     assert checks["chat-api"].workflow == ".github/workflows/ci.yml"
     assert (checks["chat-api"].pr_event, checks["chat-api"].push_event) == ("pull_request", "push")
@@ -117,12 +117,16 @@ def test_required_check_without_workflow_is_an_error(tmp_path):
         '[{"context": "lint", "integration_id": 15368}]}}]}'
     )
     (tmp_path / ".github" / "workflows" / "ci.yml").write_text("on: push\njobs:\n  lint:\n    runs-on: x\n")
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "add", ".github")
+    git(tmp_path, "commit", "-qm", "rules")
     with pytest.raises(ValueError, match="lint"):
         load_required_checks(tmp_path)
 
 
 def test_settings_read_github_app_and_render(monkeypatch, tmp_path):
-    for name in ("FACTORY_GITHUB_REPO", "FACTORY_RELEASE_POLL_SECONDS", "FACTORY_CHECKS_TIMEOUT_MINUTES"):
+    for name in ("FACTORY_GITHUB_REPO", "FACTORY_RELEASE_POLL_SECONDS", "FACTORY_CHECKS_TIMEOUT_MINUTES",
+                 "FACTORY_SERVICE_URL", "FACTORY_OWNER_LOGIN", "FACTORY_TRUSTED_GITHUB_LOGINS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("GITHUB_APP_ID", "5452356")
     monkeypatch.setenv("GITHUB_APP_INSTALLATION_ID", "174735588")
@@ -132,16 +136,19 @@ def test_settings_read_github_app_and_render(monkeypatch, tmp_path):
     settings = Settings.from_env()
     assert settings.github_app_configured
     assert settings.github_app_private_key_path == tmp_path / "app.pem"
-    assert settings.github_repo == "SlavaPush/vibe-studio"
-    assert settings.push_url == "https://github.com/SlavaPush/vibe-studio.git"
+    assert settings.github_repo == settings.push_url == settings.service_url == settings.owner_login == ""
+    assert not settings.trusted_github_logins
     assert (settings.release_poll_seconds, settings.checks_timeout_minutes) == (20.0, 30.0)
     assert (settings.render_api_key, settings.render_service_id) == ("render-key", "srv-1")
-    monkeypatch.setenv("FACTORY_GITHUB_REPO", "owner/other")
+    monkeypatch.setenv("FACTORY_GITHUB_REPO", "owner/vibe-chat-app")
+    monkeypatch.setenv("FACTORY_SERVICE_URL", "https://stage.example.org")
     monkeypatch.setenv("FACTORY_RELEASE_POLL_SECONDS", "5")
     monkeypatch.setenv("FACTORY_CHECKS_TIMEOUT_MINUTES", "10")
     monkeypatch.delenv("GITHUB_APP_ID")
     settings = Settings.from_env()
     assert not settings.github_app_configured
+    assert settings.push_url == "https://github.com/owner/vibe-chat-app.git"
+    assert settings.service_url == "https://stage.example.org"
     assert (settings.github_repo, settings.release_poll_seconds, settings.checks_timeout_minutes) == (
-        "owner/other", 5.0, 10.0
+        "owner/vibe-chat-app", 5.0, 10.0
     )

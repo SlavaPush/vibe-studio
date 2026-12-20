@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-CHECKOUT_ROOT = REPO_ROOT.parents[1]
 POLICIES_DIR = REPO_ROOT / "policies"
 SANDBOX_DIR = REPO_ROOT / "docker" / "sandbox"
 APP_DIR = "apps/chat"
@@ -53,25 +52,24 @@ class Settings:
     github_app_id: str = ""
     github_app_installation_id: str = ""
     github_app_private_key_path: Path | None = None
-    github_repo: str = "SlavaPush/vibe-studio"
+    github_repo: str = ""
     github_api_url: str = "https://api.github.com"
     github_push_url: str = ""
-    checkout_root: Path = CHECKOUT_ROOT
     release_poll_seconds: float = 20.0
     checks_timeout_minutes: float = 30.0
     reconcile_timeout_minutes: float = 30.0
     pr_review_calls: int = 2
-    service_url: str = "https://elbrus-vibe-chat.onrender.com"
+    service_url: str = ""
     render_api_key: str | None = None
     render_service_id: str = ""
     render_api_url: str = "https://api.render.com"
     verify_seconds: float = 120.0
     verify_fault: bool = False
     external_deploy_wait_minutes: float = 30.0
-    trusted_github_logins: tuple[str, ...] = ("SlavaPush",)
+    trusted_github_logins: tuple[str, ...] = ()
     github_app_slug: str = "vibe-factory"
     rework_limit: int = 1
-    owner_login: str = "SlavaPush"
+    owner_login: str = ""
     web_dist_dir: Path | None = None
 
     @property
@@ -80,11 +78,11 @@ class Settings:
 
     @property
     def render_configured(self) -> bool:
-        return bool(self.render_api_key and self.render_service_id)
+        return bool(self.render_api_key and self.render_api_key.strip() and self.render_service_id)
 
     @property
     def push_url(self) -> str:
-        return self.github_push_url or f"https://github.com/{self.github_repo}.git"
+        return self.github_push_url or (f"https://github.com/{self.github_repo}.git" if self.github_repo else "")
 
     @classmethod
     def from_env(cls) -> "Settings":

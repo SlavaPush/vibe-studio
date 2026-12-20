@@ -1,19 +1,16 @@
-import io
 import os
 import re
 import shutil
 import subprocess
-import tarfile
 import uuid
 from pathlib import Path
 
 import pytest
-from conftest import Factory, Origin
+from conftest import Factory
 
 from app.python_sandbox import PythonSandbox
 from app.sandbox import COMPAT_COMMANDS, Sandbox
 
-REPO = Path(__file__).resolve().parents[4]
 PROBE = """
 import ssl
 import sys
@@ -50,21 +47,15 @@ def docker_lines(*args):
 
 
 @pytest.fixture
-def real(tmp_path):
+def real(tmp_path, product_origin):
     factory = Factory(f"sqlite:///{tmp_path / 'factory.sqlite'}", tmp_path)
-    app = factory.workspace_app(Origin(tmp_path), tmp_path)
+    app = factory.new_app(workspace=True, target_repo_url=product_origin, workspace_dir=tmp_path / "workspace")
     _, me = factory.login(app=app)
     sandbox = Sandbox(app.state.settings, app.state.store, app.state.workspace)
     prefix = f"factory-py-test-{uuid.uuid4().hex[:8]}-"
     python = PythonSandbox(sandbox, volume_prefix=prefix)
     [task_id] = factory.start_tasks(app, me["id"])
-    archive = subprocess.run(
-        ["git", "archive", "--format=tar", "HEAD", "apps/chat"], cwd=REPO, capture_output=True, check=True
-    )
-    export = tmp_path / "export"
-    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-        tar.extractall(export, filter="data")
-    yield app, sandbox, python, task_id, export / "apps" / "chat"
+    yield app, sandbox, python, task_id, app.state.workspace.task_worktree(task_id) / "apps/chat"
     python.remove_stale()
     factory.close()
     for volume in docker_lines("volume", "ls", "-q", "--filter", f"name={prefix}"):
@@ -87,7 +78,7 @@ def test_chat_api_tests_pass_without_network(real):
     summary = (task_dir / "api-test-1.log").read_text(errors="replace").strip().splitlines()[-1]
     passed = re.search(r"(\d+) passed", summary)
     assert passed and int(passed.group(1)) >= 230, summary
-    assert not re.search(r"\d+ (failed|errors?)\b", summary), summary
+    assert not re.search(r"\d+ (failed|errors?|skipped)\b", summary), summary
     print(summary)
 
     [probe] = python._run_api_tests(task_id, src, command=["/deps/venv/bin/python", "-c", PROBE])
@@ -130,19 +121,26 @@ def test_api_compat_rejects_schema_that_breaks_base_version(real, tmp_path):
 def test_cached_base_pytest_restores_base_data_before_new_schema(real, tmp_path):
     app, sandbox, python, task_id, src = real
     task_dir = app.state.settings.artifacts_dir / task_id
+    (src / "api/tests/test_restore.py").write_text(
+        "from conftest import sql\n\n"
+        "def test_seed(database_url):\n"
+        "    sql(database_url, \"INSERT INTO quota_locks (name) VALUES ('restore') ON CONFLICT DO NOTHING\")\n"
+    )
     additive = task_copy(src, tmp_path / "task-chat", "\nALTER TABLE users ADD COLUMN IF NOT EXISTS nickname text;\n")
     first = python.api_compat(task_id, src, additive)
     assert [check.exit_code for check in first][-3:] == [0, 0, 0]
     assert len(list(task_dir.glob("api-compat-base-*.sql"))) == 1
     needs_empty_table = (
-        "\nALTER TABLE access_codes ADD COLUMN IF NOT EXISTS must text;\n"
-        "ALTER TABLE access_codes ALTER COLUMN must SET NOT NULL;\n"
+        "\nALTER TABLE quota_locks ADD COLUMN IF NOT EXISTS must text;\n"
+        "UPDATE quota_locks SET must = 'ok' WHERE name <> 'restore';\n"
+        "ALTER TABLE quota_locks ALTER COLUMN must SET NOT NULL;\n"
     )
     second = python.api_compat(task_id, src, task_copy(src, tmp_path / "task-chat-2", needs_empty_table))
     logs = "\n".join((task_dir / check.artifact_urls[0].rsplit("/", 1)[1]).read_text(errors="replace")[-3000:] for check in second)
     assert [check.command for check in second] == list(COMPAT_COMMANDS[:2]), logs
     assert second[0] == first[-3]
     assert second[1].exit_code != 0, logs
+    assert "NotNullViolation" in logs, logs
     assert docker_lines("network", "ls", "-q", "--filter", f"label={sandbox.label}") == []
 
 

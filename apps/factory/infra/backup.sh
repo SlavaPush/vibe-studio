@@ -89,7 +89,7 @@ VERSIONS="$DEST/versions.txt"
   ssh "$HOST" bash -s <<'EOF'
 echo "Commit клона /home/factory/vibe-studio: $(git -C /home/factory/vibe-studio rev-parse HEAD 2>/dev/null || echo 'нет клона')"
 echo "Образы Docker (имя, id, дата создания, размер):"
-for image in vibe-factory-sandbox:p4 factory-python-sandbox:p5 postgres:16-alpine; do
+for image in vibe-factory-sandbox:p4 factory-python-sandbox:p5 postgres:17-alpine; do
   line="$(docker image ls --format '{{.Repository}}:{{.Tag}} {{.ID}} {{.CreatedAt}} {{.Size}}' "$image" 2>/dev/null || true)"
   echo "  ${line:-$image нет}"
 done
@@ -123,20 +123,20 @@ finally:
   echo "  $db: ok"
 done
 
-CLONE="$DEST/factory/workspace/vibe-studio"
+CLONE="$DEST/factory/workspace/vibe-chat-app"
 if [ -d "$CLONE/.git" ]; then
   BRANCHES="$(git -C "$CLONE" branch --list 'factory/*')"
 else
-  BRANCHES="  (клона workspace/vibe-studio в копии нет)"
+  BRANCHES="  (клона workspace/vibe-chat-app в копии нет)"
 fi
 {
-  echo "Ветки factory/* в workspace/vibe-studio:"
+  echo "Ветки factory/* в workspace/vibe-chat-app:"
   echo "${BRANCHES:-  (нет)}"
 } >> "$VERSIONS"
 
 echo
 echo "Копия: $DEST"
 echo "Размер: $(du -sh "$DEST" | cut -f1)"
-echo "Ветки factory/* в workspace/vibe-studio:"
+echo "Ветки factory/* в workspace/vibe-chat-app:"
 echo "${BRANCHES:-  (нет)}"
 echo "Версии: $VERSIONS"

@@ -14,12 +14,11 @@ from app.sandbox import Sandbox
 from app.schemas import AgentRole, ChangeClass, TaskStatus
 from app.tools import WorkspaceTools
 
-TARGET = os.environ.get("FACTORY_TEST_TARGET_REPO", "https://github.com/SlavaPush/vibe-studio.git")
 FEATURE_TEST = """import { test, expect } from "@playwright/test";
 
 test("заголовок новой версии", async ({ page }, testInfo) => {
   await page.goto("/");
-  await expect(page).toHaveTitle("vibe-chat factory");
+  await expect(page.getByRole("heading", { name: "vibe-chat factory" })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("home.png") });
 });
 """
@@ -29,7 +28,7 @@ import { mockApi, fixtures } from "./support/mock-api";
 test("заголовок новой версии и ответ ассистента", async ({ page }) => {
   await mockApi(page);
   await page.goto("/");
-  await expect(page).toHaveTitle("vibe-chat factory", { timeout: 5000 });
+  await expect(page.getByRole("heading", { name: "vibe-chat factory" })).toBeVisible();
   await page.getByRole("button", { name: fixtures.conversation.title, exact: true }).click();
   await page.getByLabel("Сообщение", { exact: true }).fill("Привет");
   await page.getByRole("button", { name: "Отправить", exact: true }).click();
@@ -47,9 +46,9 @@ pytestmark = [
 
 
 @pytest.fixture
-def real(tmp_path):
+def real(tmp_path, product_origin):
     factory = Factory(f"sqlite:///{tmp_path / 'factory.sqlite'}", tmp_path)
-    app = factory.new_app(workspace=True, target_repo_url=TARGET, workspace_dir=tmp_path / "workspace")
+    app = factory.new_app(workspace=True, target_repo_url=product_origin, workspace_dir=tmp_path / "workspace")
     prefix = f"factory-nm-test-{uuid.uuid4().hex[:8]}-"
     sandbox = Sandbox(app.state.settings, app.state.store, app.state.workspace, volume_prefix=prefix)
     client, me = factory.login(app=app)
@@ -91,7 +90,8 @@ def test_real_sandbox_on_vibe_chat(real, tmp_path):
     ).stdout.split()
     assert len(volume) == 1
     owner = subprocess.run(
-        ["docker", "run", "--rm", "--network", "none", "--mount", f"type=volume,source={volume[0]},target=/deps,readonly",
+        ["docker", "run", "--rm", "--pull", "never", "--name", f"{prefix}owner", "--label", sandbox.label,
+         "--network", "none", "--mount", f"type=volume,source={volume[0]},target=/deps,readonly",
          sandbox.image, "stat", "-c", "%u", "/deps/node_modules"],
         capture_output=True, text=True, check=True,
     )
@@ -99,7 +99,7 @@ def test_real_sandbox_on_vibe_chat(real, tmp_path):
 
     developer = WorkspaceTools(store, workspace, task_id, AgentRole.developer)
     page = (root / "apps/chat/web/index.html").read_text()
-    page = page.replace("<title>vibe-chat</title>", "<title>vibe-chat factory</title>")
+    page = page.replace("<body>", "<body><h1>vibe-chat factory</h1>")
     assert developer.write_file("apps/chat/web/index.html", page).result == "ok"
     qa = WorkspaceTools(store, workspace, task_id, AgentRole.qa)
     assert qa.write_file("apps/chat/web/e2e/factory/title.pw.ts", FEATURE_TEST).result == "ok"
@@ -150,7 +150,7 @@ def test_mock_api_module_in_real_sandbox(real):
     developer = WorkspaceTools(store, workspace, task_id, AgentRole.developer)
     page = (root / "apps/chat/web/index.html").read_text()
     assert developer.write_file(
-        "apps/chat/web/index.html", page.replace("<title>vibe-chat</title>", "<title>vibe-chat factory</title>")
+        "apps/chat/web/index.html", page.replace("<body>", "<body><h1>vibe-chat factory</h1>")
     ).result == "ok"
     qa = WorkspaceTools(store, workspace, task_id, AgentRole.qa)
     test_file = f"apps/chat/web/e2e/factory/{task_id}.pw.ts"
@@ -163,7 +163,7 @@ def test_mock_api_module_in_real_sandbox(real):
     assert [check.exit_code for check in before.checks][:3] == [0, 0, 0], logs(client, task_id, before)
     assert [check.exit_code for check in after.checks] == [0, 0, 0, 0], logs(client, task_id, after)
     failed = sandbox.e2e_result(task_id, before, test_file)
-    assert failed.status == "failed" and "toHaveTitle" in failed.message, logs(client, task_id, before)
+    assert failed.status == "failed" and "toBeVisible" in failed.message, logs(client, task_id, before)
     assert failed.line == 7
     assert sandbox.e2e_result(task_id, after, test_file).status == "passed"
     for report in (before, after):

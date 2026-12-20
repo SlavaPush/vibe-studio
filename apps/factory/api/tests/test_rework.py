@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from conftest import ORIGIN_FILES, UI_TASK, FakeGitHub, ScriptedGateway, git, wait_for
+from conftest import PRODUCT, ORIGIN_FILES, UI_TASK, FakeGitHub, ScriptedGateway, git, wait_for
 from test_graph import approve, create, events, transitions, wait_status
 
 from app.branch_check import WorkspaceError
-from app.config import CHECKOUT_ROOT, Settings
+from app.config import Settings
 from app.db import to_text, utcnow
 from app.github import github_client
 from app.graph import spec_hash
@@ -36,7 +36,7 @@ ORIGINAL = ORIGIN_FILES[APP]
 CHANGED = "export function App() {\n  return 'copy button'\n}\n"
 ANT, PROJ, SUPABASE = "sk-" + "ant-", "sk-" + "proj-", "sb_" + "secret_"
 FAKE_KEY = f"{ANT}abcdefgh12345678"
-REQUIRED = load_required_checks(CHECKOUT_ROOT)
+REQUIRED = load_required_checks(PRODUCT)
 
 
 class Crash(BaseException):
@@ -268,7 +268,7 @@ def test_materials_take_failed_actions_job_log_without_token_on_redirect(factory
         return httpx.Response(404, json={})
 
     materials = ReworkMaterials(factory.settings, factory.store, SimpleNamespace(source_diff=lambda sha, limit: "diff"))
-    materials.github = github_client("1", "2", app_key.path, "SlavaPush/vibe-studio", transport=httpx.MockTransport(handler))
+    materials.github = github_client("1", "2", app_key.path, "SlavaPush/vibe-chat-app", transport=httpx.MockTransport(handler))
     items = materials.collect(factory.store.get_task(task_id), {"source": "checks_failed", "release_id": release.id,
                                                               "merge_sha": "c" * 40})
     actions = items[3]["body"]
@@ -447,7 +447,7 @@ def test_rework_carrier_opens_one_new_pr_beside_first_pass_journal(factory, orig
         "number": 1, "state": "closed", "merged": True, "merge_commit_sha": "c" * 40, "title": "first",
         "head": {"ref": f"factory/{task_id}", "sha": "a" * 40}, "html_url": "https://github.com/x/pull/1",
     }
-    github = github_client("1", "2", app_key.path, "SlavaPush/vibe-studio", transport=httpx.MockTransport(fake.handler))
+    github = github_client("1", "2", app_key.path, "SlavaPush/vibe-chat-app", transport=httpx.MockTransport(fake.handler))
     settings = replace(app.state.settings, github_push_url=origin.url)
     store = app.state.store
 
@@ -463,7 +463,7 @@ def test_rework_carrier_opens_one_new_pr_beside_first_pass_journal(factory, orig
     task = store.get_task(task_id)
     assert (task.pr_number, task.head_sha) == (2, git(workspace.worktree_path(task_id), "rev-parse", "HEAD"))
     assert fake.prs[2]["head"]["ref"] == f"factory/{task_id}-r1"
-    assert fake.mutations().count(("POST", "/repos/SlavaPush/vibe-studio/pulls")) == 1
+    assert fake.mutations().count(("POST", "/repos/SlavaPush/vibe-chat-app/pulls")) == 1
     assert git(origin.bare, "rev-parse", f"factory/{task_id}-r1") == task.head_sha
     assert log.find(f"create_pr:{task_id}-r1").status == "succeeded"
     assert log.find(f"push:{task_id}-r1:{task.head_sha}").status == "succeeded"

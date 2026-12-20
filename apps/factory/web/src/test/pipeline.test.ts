@@ -114,7 +114,7 @@ class Log {
   integrate(): this {
     return this.status('reviewing', 'awaiting_integration')
       .tool(null, 'git_push', `factory/tsk_101 ${HEAD}`)
-      .add('pr_opened', { pr_number: 12, pr_url: 'https://github.com/SlavaPush/vibe-studio/pull/12' })
+      .add('pr_opened', { pr_number: 12, pr_url: 'https://github.com/SlavaPush/vibe-chat-app/pull/12' })
       .add('checks_status', {
         head_sha: HEAD,
         checks: [
@@ -303,7 +303,7 @@ describe('buildPipeline: GitHub', () => {
     expect(stageOf(github, 'push')).toMatchObject({ state: 'done', detail: { code: 'factory/tsk_101', tail: ', commit b7c8d9e' } })
     expect(stageOf(github, 'pr')).toMatchObject({
       state: 'done',
-      link: { href: 'https://github.com/SlavaPush/vibe-studio/pull/12', label: 'PR #12' },
+      link: { href: 'https://github.com/SlavaPush/vibe-chat-app/pull/12', label: 'PR #12' },
     })
     const checks = stageOf(github, 'checks')
     expect(checks.state).toBe('running')
@@ -320,7 +320,7 @@ describe('buildPipeline: GitHub', () => {
     expect(stageOf(github, 'merge')).toMatchObject({
       state: 'done',
       detail: { code: MERGE.slice(0, 7) },
-      link: { href: `https://github.com/SlavaPush/vibe-studio/commit/${MERGE}` },
+      link: { href: `https://github.com/SlavaPush/vibe-chat-app/commit/${MERGE}` },
     })
   })
 
@@ -401,7 +401,7 @@ describe('buildPipeline: выпуск', () => {
     log.add('role_finished', { step: 'release', outcome: 'error', summary: 'Проверка после деплоя не пройдена.', release_id: 'rel_7' })
     const revert = { revert_of: 'rel_7' }
     log.tool(null, 'git_revert', `factory/revert-rel_7 ${MERGE.slice(0, 7)}`, 'ok', revert)
-    log.add('pr_opened', { pr_number: 13, pr_url: 'https://github.com/SlavaPush/vibe-studio/pull/13', ...revert })
+    log.add('pr_opened', { pr_number: 13, pr_url: 'https://github.com/SlavaPush/vibe-chat-app/pull/13', ...revert })
     log.add('pr_merged', { pr_number: 13, merge_sha: REVERT_MERGE, ...revert })
     log.add('release_candidate', { release_id: 'rel_8', commit_sha: REVERT_MERGE })
     log.add('deploy_status', { release_id: 'rel_8', render_deploy_id: 'dep_2', render_status: 'build_in_progress' })
@@ -521,13 +521,13 @@ describe('buildPipeline: выпуск', () => {
     const log = mergedLog()
     const revert = { revert_of: 'rel_7' }
     log.tool(null, 'git_revert', `factory/revert-rel_7 ${MERGE.slice(0, 7)}`, 'ok', revert)
-    log.add('pr_opened', { pr_number: 13, pr_url: 'https://github.com/SlavaPush/vibe-studio/pull/13', ...revert })
+    log.add('pr_opened', { pr_number: 13, pr_url: 'https://github.com/SlavaPush/vibe-chat-app/pull/13', ...revert })
     log.add('checks_status', { head_sha: REVERT_HEAD, checks: [{ name: 'chat-web', status: 'in_progress', conclusion: null, url: null }], ...revert })
     log.add('pr_review', { review_id: 'prv_2', head_sha: REVERT_HEAD, verdict: 'approve', ...revert }, { role: 'pr_reviewer' })
     let pipeline = build(log, merged)
     expect(stageOf(pipeline.release, 'revert')).toMatchObject({
       state: 'running',
-      link: { href: 'https://github.com/SlavaPush/vibe-studio/pull/13', label: 'revert-PR #13' },
+      link: { href: 'https://github.com/SlavaPush/vibe-chat-app/pull/13', label: 'revert-PR #13' },
     })
     log.add('pr_merged', { pr_number: 13, merge_sha: REVERT_MERGE, ...revert })
     log.add('checks_status', {
@@ -652,7 +652,7 @@ describe('describeEventDetails', () => {
   })
 
   it('обязательные проверки: каждая проверка с заключением и head', () => {
-    const url = 'https://github.com/SlavaPush/vibe-studio/actions/runs/1/job/2'
+    const url = 'https://github.com/SlavaPush/vibe-chat-app/actions/runs/1/job/2'
     const log = new Log().add('checks_status', {
       head_sha: HEAD,
       checks: [

@@ -82,6 +82,9 @@ export function canAct(
   if (participant.role !== 'admin') {
     return { allowed: false, reason: RELEASE_ADMIN_ONLY }
   }
+  if (queue?.configuration_error) {
+    return { allowed: false, reason: queue.configuration_error }
+  }
   if (
     action === 'rollback' &&
     !(target.status === 'released' && target.is_published && target.kind === 'release')

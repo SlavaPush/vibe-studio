@@ -11,12 +11,11 @@ from app.sandbox import Sandbox
 from app.schemas import TaskStatus
 from app.tasks import IntakeOutcome
 
-TARGET = os.environ.get("FACTORY_TEST_TARGET_REPO", "https://github.com/SlavaPush/vibe-studio.git")
 UNMOCKED_TEST = """import { test, expect } from "@playwright/test";
 
 test("заголовок новой версии", async ({ page }) => {
   await page.goto("/");
-  await expect(page).toHaveTitle("vibe-chat factory", { timeout: 5000 });
+  await expect(page.getByRole("heading", { name: "vibe-chat factory" })).toBeVisible();
 });
 """
 TITLE_TEST = """import { test, expect } from "@playwright/test";
@@ -30,7 +29,7 @@ test("заголовок новой версии", async ({ page }) => {
     }),
   );
   await page.goto("/");
-  await expect(page).toHaveTitle("vibe-chat factory", { timeout: 5000 });
+  await expect(page.getByRole("heading", { name: "vibe-chat factory" })).toBeVisible();
 });
 """
 
@@ -41,9 +40,9 @@ pytestmark = [
 
 
 @pytest.fixture
-def real(tmp_path):
+def real(tmp_path, product_origin):
     factory = Factory(f"sqlite:///{tmp_path / 'factory.sqlite'}", tmp_path)
-    app = factory.new_app(workspace=True, target_repo_url=TARGET, workspace_dir=tmp_path / "workspace")
+    app = factory.new_app(workspace=True, target_repo_url=product_origin, workspace_dir=tmp_path / "workspace")
     prefix = f"factory-nm-test-{uuid.uuid4().hex[:8]}-"
     settings = app.state.settings
     sandbox = Sandbox(settings, app.state.store, app.state.workspace, volume_prefix=prefix)
@@ -67,7 +66,8 @@ def test_graph_with_real_sandbox_produces_qa_evidence(real):
     sandbox = app.state.runner.sandbox
     stale = f"factory-stale-{uuid.uuid4().hex[:8]}"
     subprocess.run(
-        ["docker", "create", "--label", sandbox.label, "--name", stale, sandbox.image, "true"],
+        ["docker", "create", "--pull", "never", "--network", "none", "--label", sandbox.label,
+         "--name", stale, sandbox.image, "true"],
         capture_output=True, check=True,
     )
     app.state.runner.recover()
@@ -77,7 +77,7 @@ def test_graph_with_real_sandbox_produces_qa_evidence(real):
     def developer(call):
         page = (workspace.worktree_path(call.task_id) / "apps/chat/web/index.html").read_text()
         return developer_answer(
-            page.replace("<title>vibe-chat</title>", "<title>vibe-chat factory</title>"), "apps/chat/web/index.html"
+            page.replace("<body>", "<body><h1>vibe-chat factory</h1>"), "apps/chat/web/index.html"
         )
 
     tests = iter([UNMOCKED_TEST, TITLE_TEST])

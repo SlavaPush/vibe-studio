@@ -21,26 +21,28 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.access_codes import access_code_hash
-from app.config import Settings
+from app.branch_check import run_git
+from app.config import REPO_ROOT, Settings
 from app.db import Database
 from app.main import create_app
 from app.models_gateway import ModelCall, ModelsGateway, ProviderReply
+from app.render import render_client
 from app.roles import SUPERVISOR_API
 from app.runner import Checkpoints, Runner
 from app.sandbox import COMPAT_COMMANDS, E2EResult, SandboxCancelled, suite_steps
 from app.schemas import ApiError, CheckReport, CheckResult, ReleaseCandidate, ReleaseKind
 from app.tasks import IntakeOutcome, TaskStore
+from app.workspace import CLONE_NAME, Workspace
 
 PG_URL = os.environ.get("FACTORY_TEST_POSTGRES_URL")
 BASE_URL = "https://testserver"
 CONTRACT = Path(__file__).resolve().parents[2] / "contracts" / "api.md"
-CHAT_API = Path(__file__).resolve().parents[3] / "chat" / "api"
-CHAT_SCHEMA = CHAT_API / "app" / "schema.sql"
-CODE_VECTORS = CHAT_API / "tests" / "data" / "access_code_vectors.json"
-SQLITE_CODES_TABLE = (
-    "CREATE TABLE access_codes (id TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE, code_hash TEXT NOT NULL UNIQUE, "
-    "revoked_at TEXT, used_at TEXT, factory_role TEXT CHECK (factory_role IN ('participant', 'admin')), "
-    "factory_used_at TEXT)"
+PRODUCT = Path(os.environ.get("VIBE_CHAT_APP_DIR", REPO_ROOT.parents[2] / "vibe-chat-app")).resolve()
+CODE_VECTORS = Path(__file__).with_name("access_code_vectors.json")
+CODES_TABLE = (
+    "CREATE TABLE access_codes (id UUID PRIMARY KEY, label TEXT NOT NULL UNIQUE, code_hash TEXT NOT NULL UNIQUE, "
+    "revoked_at TIMESTAMPTZ, used_at TIMESTAMPTZ, factory_role TEXT CHECK (factory_role IN ('participant', 'admin')), "
+    "factory_used_at TIMESTAMPTZ)"
 )
 UI_TASK = "Добавить под каждым ответом ассистента кнопку копирования текста ответа в буфер обмена."
 
@@ -60,7 +62,7 @@ ORIGIN_FILES = {
     "apps/factory/policies/paths.yaml": "deny: []\n",
     "apps/factory/web/src/Panel.test.tsx": "export {}\n",
     ".github/workflows/ci.yml": "name: CI\n",
-    "README.md": "# vibe-studio\n",
+    "README.md": "# vibe-chat-app\n",
 }
 
 
@@ -73,6 +75,51 @@ def git(cwd: Path, *args: str) -> str:
         text=True,
     )
     return result.stdout.strip()
+
+
+def product_file(path: str) -> bytes:
+    return run_git("cat-file", "blob", f"refs/heads/main:{path}", cwd=PRODUCT)
+
+
+@pytest.fixture
+def product_origin(tmp_path):
+    origin = tmp_path / "product.git"
+    git(tmp_path, "clone", "--bare", "--single-branch", "--branch", "main", PRODUCT.as_uri(), str(origin))
+    return origin.as_uri()
+
+
+@pytest.fixture
+def release_setup(tmp_path, product_origin, app_key, monkeypatch):
+    workspace = tmp_path / "ws"
+    clone = workspace / CLONE_NAME
+    git(tmp_path, "clone", "-q", "--no-checkout", product_origin, str(clone))
+    url = "https://github.com/SlavaPush/vibe-chat-app.git"
+    settings = dict(workspace=True, runner=True, target_repo_url=url, workspace_dir=workspace,
+                    github_app_id="1", github_app_installation_id="2", github_app_private_key_path=app_key.path,
+                    render_api_key="render-test-key", render_service_id="srv-test")
+    service = {"id": "srv-test", "repo": url, "branch": "main", "serviceDetails": {"url": "https://stage.example.org"}}
+    requests = []
+    domains = []
+    real_git = Workspace.git
+
+    def local_git(self, *args, **kwargs):
+        result = real_git(self, *args, **kwargs)
+        return url if args[:2] == ("remote", "get-url") and result == product_origin else result
+
+    def handler(request):
+        requests.append(request)
+        assert request.method == "GET"
+        if request.url.path == "/v1/services/srv-test/custom-domains":
+            return httpx.Response(200, json=domains)
+        assert request.url.path == "/v1/services/srv-test"
+        return httpx.Response(200, json=service)
+
+    def client(*args, **kwargs):
+        return render_client(*args, **kwargs, transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(Workspace, "git", local_git)
+    monkeypatch.setattr("app.release_config.render_client", client)
+    return SimpleNamespace(settings=settings, clone=clone, service=service, requests=requests, domains=domains)
 
 
 class Origin:
@@ -406,7 +453,7 @@ def sqlite_codes_url(tmp_path: Path) -> str:
     path = tmp_path / "codes.sqlite"
     conn = sqlite3.connect(path)
     try:
-        conn.execute(SQLITE_CODES_TABLE)
+        conn.execute(CODES_TABLE)
         conn.commit()
     finally:
         conn.close()
@@ -422,6 +469,10 @@ class Factory:
         self.codes = Database(codes_url)
         self.settings = Settings(
             database_url=database_url,
+            github_repo="SlavaPush/vibe-chat-app",
+            service_url="https://stage.example.org",
+            owner_login="SlavaPush",
+            trusted_github_logins=("SlavaPush",),
             codes_database_url=codes_url,
             codes_check_seconds=0,
             allowed_hosts=("testserver",),
@@ -505,7 +556,7 @@ class Factory:
             "spec_hash": "sha256:spec",
             "suite_hash": "sha256:suite",
             "ci_run_ids": ["101"],
-            "pr_url": "https://github.com/SlavaPush/vibe-studio/pull/1",
+            "pr_url": "https://github.com/SlavaPush/vibe-chat-app/pull/1",
         } | overrides
         with self.store.db.locked_transaction() as conn:
             return self.store.create_candidate(conn, **fields)
@@ -571,7 +622,7 @@ class Factory:
         self.codes.close()
 
 
-REPO_PATH = "/repos/SlavaPush/vibe-studio"
+REPO_PATH = "/repos/SlavaPush/vibe-chat-app"
 CI_JOBS = ("chat-api", "chat-web", "chat-containers")
 
 
@@ -687,7 +738,7 @@ class FakeGitHub:
             number = len(self.prs) + 1
             pr = {
                 "number": number,
-                "html_url": f"https://github.com/SlavaPush/vibe-studio/pull/{number}",
+                "html_url": f"https://github.com/SlavaPush/vibe-chat-app/pull/{number}",
                 "state": "open",
                 "head": {"ref": body["head"]},
                 "base": {"ref": body["base"]},
@@ -806,7 +857,7 @@ class FakeGitHub:
                 "status": "completed" if all(jobs.values()) else "in_progress",
                 "check_suite_id": 5000 + run_id,
                 "pull_requests": [{"number": number} for number in pr_numbers],
-                "html_url": f"https://github.com/SlavaPush/vibe-studio/actions/runs/{run_id}",
+                "html_url": f"https://github.com/SlavaPush/vibe-chat-app/actions/runs/{run_id}",
             }
         )
         self.suites[5000 + run_id] = app_id
@@ -815,7 +866,7 @@ class FakeGitHub:
                 "name": name,
                 "status": "completed" if conclusion else "in_progress",
                 "conclusion": conclusion,
-                "html_url": f"https://github.com/SlavaPush/vibe-studio/actions/runs/{run_id}/job/{index}",
+                "html_url": f"https://github.com/SlavaPush/vibe-chat-app/actions/runs/{run_id}/job/{index}",
             }
             for index, (name, conclusion) in enumerate(jobs.items())
         ]
@@ -985,7 +1036,7 @@ def codes_url(database_url: str, tmp_path: Path):
     with psycopg.connect(PG_URL, autocommit=True) as conn:
         conn.execute(f"CREATE SCHEMA {schema}")
         conn.execute(f"SET search_path = {schema}")
-        conn.execute(CHAT_SCHEMA.read_text(encoding="utf-8"))
+        conn.execute(CODES_TABLE)
     separator = "&" if "?" in PG_URL else "?"
     yield f"{PG_URL}{separator}options=-csearch_path%3D{schema}"
     with psycopg.connect(PG_URL, autocommit=True) as conn:

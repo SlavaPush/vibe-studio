@@ -8,7 +8,6 @@ import httpx
 import pytest
 
 from app import release_queue
-from app.config import CHECKOUT_ROOT
 from app.db import utcnow
 from app.errors import FactoryError
 from app.github import github_client
@@ -28,11 +27,11 @@ from app.schemas import (
     TaskEventType,
 )
 from app.tasks import LIMIT_REACHED
-from conftest import FakeGitHub, FakeRender, FakeService, FakeSuite, ScriptedGateway, git
+from conftest import PRODUCT, FakeGitHub, FakeRender, FakeService, FakeSuite, ScriptedGateway, git
 
 pytestmark = pytest.mark.pg
 
-REQUIRED = load_required_checks(CHECKOUT_ROOT)
+REQUIRED = load_required_checks(PRODUCT)
 
 
 class Crash(BaseException):
@@ -112,7 +111,7 @@ def q(factory, origin, tmp_path, app_key, monkeypatch):
     token = secrets.token_hex(16)
     fake = FakeGitHub(origin.bare, token)
     github = github_client(
-        "5452356", "174735588", app_key.path, "SlavaPush/vibe-studio", transport=httpx.MockTransport(fake.handler)
+        "5452356", "174735588", app_key.path, "SlavaPush/vibe-chat-app", transport=httpx.MockTransport(fake.handler)
     )
     base = origin.main()
     service = FakeService(base[:7])
@@ -876,7 +875,7 @@ def test_revert_branch_is_created_once_after_restart(q, monkeypatch):
         rows = conn.fetchall("SELECT kind, status, attempt FROM operations WHERE key = :key", {"key": f"revert:{release.id}"})
     assert rows == [{"kind": "revert", "status": "succeeded", "attempt": 1}]
     assert list(q.fake.prs) == [1]
-    assert q.fake.mutations().count(("POST", "/repos/SlavaPush/vibe-studio/pulls")) == 1
+    assert q.fake.mutations().count(("POST", "/repos/SlavaPush/vibe-chat-app/pulls")) == 1
 
 
 def test_revert_conflict_needs_attention_and_keeps_block(q):
@@ -1013,7 +1012,7 @@ def test_retry_revert_closes_pushed_pr_and_survives_restarts(q, monkeypatch):
     drive_revert(q, worker)
     first = q.release(release.id).revert
     q.fake.add_pr_runs(first.head_sha, 1)
-    merge = ("PUT", "/repos/SlavaPush/vibe-studio/pulls/1/merge")
+    merge = ("PUT", "/repos/SlavaPush/vibe-chat-app/pulls/1/merge")
     q.fake.status[merge] = 405
     drive_revert(q, worker)
     current = q.release(release.id)
@@ -1066,8 +1065,8 @@ def test_retry_revert_closes_pushed_pr_and_survives_restarts(q, monkeypatch):
     assert again.json() == response.json()
     restarted()
     mutations = q.fake.mutations()
-    assert mutations.count(("POST", "/repos/SlavaPush/vibe-studio/pulls")) == 2
-    assert mutations.count(("PATCH", "/repos/SlavaPush/vibe-studio/pulls/1")) == 1
+    assert mutations.count(("POST", "/repos/SlavaPush/vibe-chat-app/pulls")) == 2
+    assert mutations.count(("PATCH", "/repos/SlavaPush/vibe-chat-app/pulls/1")) == 1
     assert q.fake.merges() == 2
     with q.store.db.connection() as conn:
         rows = conn.fetchall(
@@ -1091,7 +1090,7 @@ def test_retry_revert_closes_pushed_pr_and_survives_restarts(q, monkeypatch):
 def refuse_merge(q, worker, release):
     revert = q.release(release.id).revert
     q.fake.add_pr_runs(revert.head_sha, revert.pr_number)
-    merge = ("PUT", f"/repos/SlavaPush/vibe-studio/pulls/{revert.pr_number}/merge")
+    merge = ("PUT", f"/repos/SlavaPush/vibe-chat-app/pulls/{revert.pr_number}/merge")
     q.fake.status[merge] = 405
     drive_revert(q, worker)
     del q.fake.status[merge]
@@ -1321,13 +1320,9 @@ def test_render_key_does_not_leak(q):
     assert release.id
 
 
-def test_api_routes_release_decisions_to_worker(factory, origin, tmp_path, app_key, monkeypatch):
+def test_api_routes_release_decisions_to_worker(factory, release_setup, monkeypatch):
     monkeypatch.setattr(ReleaseWorker, "start", lambda self: None)
-    app = factory.new_app(
-        workspace=True, runner=True, target_repo_url=origin.url, workspace_dir=tmp_path / "ws",
-        github_app_id="1", github_app_installation_id="2", github_app_private_key_path=app_key.path,
-        render_api_key="render-test-key", render_service_id="srv-test",
-    )
+    app = factory.new_app(**release_setup.settings)
     admin, me = factory.login("Вячеслав", admin=True, app=app)
     assert admin.get("/api/release-queue").json()["configured"] is True
     candidate = factory.add_candidate(factory.queued_task(me["id"]))

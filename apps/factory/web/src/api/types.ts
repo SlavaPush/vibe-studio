@@ -319,6 +319,7 @@ export interface RevertTarget {
 
 export interface ReleaseQueueState {
   configured: boolean
+  configuration_error: string | null
   active_release_id: string | null
   release_blocked_by: string | null
   blocked_reason: string | null

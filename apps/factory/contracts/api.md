@@ -13,7 +13,7 @@
 - Время передаётся в ISO 8601 UTC, например `2026-10-23T10:15:00Z`.
 - Идентификаторы — строки с префиксом сущности: `prt_` (участник), `tsk_` (задача), `rel_` (кандидат выпуска), `dec_` (решение). Исключение: `event_id` — целое число.
 - Сеанс передаётся cookie `factory_session` с атрибутами `HttpOnly`, `Secure`, `SameSite=Lax`. Сервер хранит только хеш токена сеанса. Запрос без действующего сеанса получает `401 unauthorized`; исключения — `POST /api/factory-session` и `DELETE /api/factory-session`.
-- Вход выполняется по личному одноразовому коду участника. Это тот же код, что и для чата: реестр — таблица `access_codes` чата. Один код даёт один вход в чат и один вход в фабрику. Роль фабрики (`factory_role`) и отображаемое имя (метка кода) берутся из кода при создании сеанса. Код без роли фабрики в фабрику не входит. Ни одно поле запроса не задаёт роль и не разрешает действие.
+- Вход выполняется по личному одноразовому коду участника. До `QA-5.3` фабрика читает коды из отдельной таблицы `access_codes`. Для входа в чат используются логин и пароль. Роль фабрики (`factory_role`) и отображаемое имя (метка кода) берутся из кода при создании сеанса. Код без роли фабрики в фабрику не входит. Ни одно поле запроса не задаёт роль и не разрешает действие.
 - Отзыв кода закрывает сеансы фабрики этого кода: обычный запрос получает `401 unauthorized` не позже чем через 10 секунд, открытый поток SSE завершается не позже чем через 25 секунд. Если реестр кодов недоступен, вход и проверка сеанса отклоняются с ошибкой `503 codes_unavailable`.
 - Неизвестные поля в теле запроса отклоняются с ошибкой `422 validation_error`.
 
@@ -107,7 +107,7 @@
 | `awaiting_spec_approval` | Задача заняла слот. Пока `spec = null`, Supervisor готовит требования; после этого требования ждут решения владельца `approve_spec` | да |
 | `developing` | Разработчик изменяет код в worktree задачи | да |
 | `reviewing` | QA и критик проверяют зафиксированную версию | да |
-| `awaiting_integration` | Ветка проверена. Фабрика отправляет её в `vibe-studio`, открывает PR от GitHub App и ждёт обязательных проверок PR; сводка проверок — в поле `checks`. После успешных проверок агент ревью PR принимает решение (поле `pr_review`); при `approve` фабрика сливает PR (squash) и проверяет итоговый commit `merge_sha`: обязательные проверки `push` и критический E2E. PR серверного контура (`contour = server`) фабрика сливает только после одобрения владельца на GitHub (`owner_review`); ожидание не ограничено временем | нет |
+| `awaiting_integration` | Ветка проверена. Фабрика отправляет её в `vibe-chat-app`, открывает PR от GitHub App и ждёт обязательных проверок PR; сводка проверок — в поле `checks`. После успешных проверок агент ревью PR принимает решение (поле `pr_review`); при `approve` фабрика сливает PR (squash) и проверяет итоговый commit `merge_sha`: обязательные проверки `push` и критический E2E. PR серверного контура (`contour = server`) фабрика сливает только после одобрения владельца на GitHub (`owner_review`); ожидание не ограничено временем | нет |
 | `awaiting_release` | PR слит, итоговый commit прошёл проверки и критический E2E; кандидат выпуска ждёт очереди выпуска. Подтверждения администратора нет | нет |
 | `deploying` | Выполняется деплой кандидата, проверка после деплоя или автоматический откат | нет |
 | `released` | Выпуск опубликован и прошёл проверку после деплоя; или изменение опубликовано в составе более нового выпуска | нет |
@@ -218,11 +218,11 @@
 | `created_at`, `updated_at` | string (дата-время) | Время создания и последнего изменения |
 | `rejection_reason` | string или `null` | Причина отказа для статуса `rejected` |
 | `spec` | `Spec` или `null` | Требования, когда Supervisor их подготовил |
-| `branch` | string или `null` | Ветка `factory/<task_id>` в `vibe-studio`; для доработки — `factory/<task_id>-r<n>` |
+| `branch` | string или `null` | Ветка `factory/<task_id>` в `vibe-chat-app`; для доработки — `factory/<task_id>-r<n>` |
 | `base_sha` | string или `null` | Commit, от которого создан worktree |
-| `pr_url` | string или `null` | Адрес PR в `vibe-studio` |
-| `pr_number` | integer или `null` | Номер PR в `vibe-studio` |
-| `head_sha` | string или `null` | Commit ветки `factory/<task_id>`, отправленный в `vibe-studio` |
+| `pr_url` | string или `null` | Адрес PR в `vibe-chat-app` |
+| `pr_number` | integer или `null` | Номер PR в `vibe-chat-app` |
+| `head_sha` | string или `null` | Commit ветки `factory/<task_id>`, отправленный в `vibe-chat-app` |
 | `failure_kind` | `FailureKind` или `null` | Причина `failed` на этапе выпуска: `checks_failed` — обязательные проверки PR или итогового commit (в том числе критический E2E) не пройдены, `pr_rejected` — PR отклонён агентом ревью, `deploy_failed` — деплой Render завершился ошибкой или Render отклонил запрос (отката нет), `verify_failed` — проверка после деплоя не пройдена, выполнен откат (в том числе для выпуска, в составе которого было изменение задачи), `rolled_back` — выпуск с изменением задачи откатан администратором, `owner_rejected` — владелец отклонил PR серверного контура отзывом «Request changes» (PR закрыт, комментарий владельца — в `owner_review.comment` и в `role_finished`); `null` для остальных причин |
 | `halt_reason` | string или `null` | Причина последней остановки в `needs_attention` или `failed` (до 1000 символов): текст фабрики и слова агента, если они есть, например «Разработчик не изменил файлы. Разработчик сообщил: …». После критического E2E итогового commit причина перечисляет упавшие тесты: «Критический E2E итогового commit <sha> не пройден: тест прежней задачи «<заголовок>» (<файл>): <сообщение>». Та же причина — в `payload.reason` события `status_changed`. Очищается решением `retry` и при старте доработки; `null`, если остановки не было или причина не записана |
 | `checks` | `PullRequestChecks` или `null` | Последняя сводка обязательных проверок: до слияния — проверки PR для `head_sha`, после слияния — проверки события `push` итогового commit `merge_sha` (поле `checks.head_sha` указывает проверенный commit); `null`, пока PR не проверялся и сразу после слияния |
@@ -375,7 +375,8 @@ Revert изменения со схемой БД: после `git revert` фаб
 
 | Поле | Тип | Описание |
 | --- | --- | --- |
-| `configured` | boolean | Исполнитель выпуска и Render настроены; `false` — «Выпуск не настроен», кандидаты ждут в `pending` |
+| `configured` | boolean | Исполнитель выпуска запущен после проверки репозитория продукта и сервиса Render |
+| `configuration_error` | string или `null` | Причина отключения выпуска при запуске. Панель показывает сообщение в очереди и истории выпусков. При успешной проверке значение равно `null` |
 | `active_release_id` | string или `null` | Кандидат, который сейчас деплоится, проверяется или откатывается (один на очередь) |
 | `release_blocked_by` | string или `null` | Откатанный кандидат: до публикации исправления деплоятся только откаты и кандидаты, содержащие исправление |
 | `blocked_reason` | string или `null` | Причина блокировки (`blocked_reason` кандидата `release_blocked_by`) |
@@ -389,7 +390,7 @@ Revert изменения со схемой БД: после `git revert` фаб
 
 ### `POST /api/factory-session`
 
-Создаёт сеанс участника по личному коду доступа. Ответ устанавливает cookie `factory_session`; сеанс действует 7 дней. Сервер нормализует код так же, как чат (пробельные символы и дефисы удаляются, регистр не учитывается), и одной операцией отмечает вход в фабрику (`factory_used_at`). Роль и `display_name` берутся из кода: `factory_role` и метка. Каждый вход создаёт нового участника. Если запрос пришёл с действующим cookie, прежний сеанс удаляется.
+Создаёт сеанс участника по личному коду доступа. Ответ устанавливает cookie `factory_session`; сеанс действует 7 дней. Сервер удаляет пробельные символы и дефисы, приводит код к нижнему регистру и одной операцией отмечает вход в фабрику (`factory_used_at`). Роль и `display_name` берутся из кода: `factory_role` и метка. Каждый вход создаёт нового участника. Если запрос пришёл с действующим cookie, прежний сеанс удаляется.
 
 Повторный вход тем же кодом получает `401 invalid_access_code`, как неизвестный, отозванный или не имеющий роли фабрики код. Код без роли при такой попытке не расходуется. Если сервер отметил вход, но не создал сеанс, код остаётся использованным: автоматический повтор не выполняется, владелец выдаёт новый код.
 
@@ -621,7 +622,7 @@ Revert изменения со схемой БД: после `git revert` фаб
     },
     "branch": "factory/tsk_102",
     "base_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
-    "pr_url": "https://github.com/SlavaPush/vibe-studio/pull/12",
+    "pr_url": "https://github.com/SlavaPush/vibe-chat-app/pull/12",
     "pr_number": 12,
     "head_sha": "b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f80",
     "failure_kind": null,
@@ -629,12 +630,10 @@ Revert изменения со схемой БД: после `git revert` фаб
     "checks": {
       "head_sha": "c3d4e5f6a7b8091a2b3c4d5e6f708192a3b4c5d6",
       "checks": [
-        {"name": "chat-api", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-studio/actions/runs/18342210771/job/52010000011"},
-        {"name": "chat-web", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-studio/actions/runs/18342210771/job/52010000012"},
-        {"name": "chat-containers", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-studio/actions/runs/18342210771/job/52010000013"},
-        {"name": "factory-api", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-studio/actions/runs/18342210771/job/52010000014"},
-        {"name": "factory-web", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-studio/actions/runs/18342210771/job/52010000015"},
-        {"name": "factory-sandbox", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-studio/actions/runs/18342210771/job/52010000016"}
+        {"name": "chat-api", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-chat-app/actions/runs/18342210771/job/52010000011"},
+        {"name": "chat-web", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-chat-app/actions/runs/18342210771/job/52010000012"},
+        {"name": "chat-containers", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-chat-app/actions/runs/18342210771/job/52010000013"},
+        {"name": "factory-paths", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-chat-app/actions/runs/18342210772/job/52010000014"}
       ]
     },
     "pr_review": {
@@ -885,7 +884,7 @@ data: {"event_id":211,"task_id":"tsk_101","seq":11,"type":"check_result", ...}
     "role": null,
     "tool": null,
     "artifact": null,
-    "payload": {"pr_number": 12, "pr_url": "https://github.com/SlavaPush/vibe-studio/pull/12"}
+    "payload": {"pr_number": 12, "pr_url": "https://github.com/SlavaPush/vibe-chat-app/pull/12"}
   },
   {
     "event_id": 216,
@@ -899,8 +898,8 @@ data: {"event_id":211,"task_id":"tsk_101","seq":11,"type":"check_result", ...}
     "payload": {
       "head_sha": "b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f80",
       "checks": [
-        {"name": "factory-web", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-studio/actions/runs/18342200001/job/52010000005"},
-        {"name": "factory-paths", "status": "in_progress", "conclusion": null, "url": "https://github.com/SlavaPush/vibe-studio/actions/runs/18342200002/job/52010000007"}
+        {"name": "chat-web", "status": "completed", "conclusion": "success", "url": "https://github.com/SlavaPush/vibe-chat-app/actions/runs/18342200001/job/52010000005"},
+        {"name": "factory-paths", "status": "in_progress", "conclusion": null, "url": "https://github.com/SlavaPush/vibe-chat-app/actions/runs/18342200002/job/52010000007"}
       ]
     }
   }
@@ -1152,7 +1151,7 @@ data: {"event_id":211,"task_id":"tsk_101","seq":11,"type":"check_result", ...}
     "role": null,
     "tool": null,
     "artifact": null,
-    "payload": {"pr_number": 21, "head_sha": "5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f", "pr_url": "https://github.com/SlavaPush/vibe-studio/pull/21", "login": "SlavaPush"}
+    "payload": {"pr_number": 21, "head_sha": "5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f", "pr_url": "https://github.com/SlavaPush/vibe-chat-app/pull/21", "login": "SlavaPush"}
   },
   {
     "event_id": 352,
@@ -1381,7 +1380,7 @@ HTML-отчёт Playwright с этими заголовками не работ�
     "spec_hash": "sha256:9c1e4b7a2d3f5e60",
     "suite_hash": "sha256:71c0d2e93a4b5f18",
     "ci_run_ids": ["18342210771"],
-    "pr_url": "https://github.com/SlavaPush/vibe-studio/pull/12",
+    "pr_url": "https://github.com/SlavaPush/vibe-chat-app/pull/12",
     "created_at": "2026-10-23T10:49:00Z",
     "is_published": false,
     "deploy": null,
@@ -1417,7 +1416,7 @@ HTML-отчёт Playwright с этими заголовками не работ�
     "spec_hash": "sha256:2a7f0c3e9b1d4865",
     "suite_hash": "sha256:71c0d2e93a4b5f18",
     "ci_run_ids": ["18339906512"],
-    "pr_url": "https://github.com/SlavaPush/vibe-studio/pull/9",
+    "pr_url": "https://github.com/SlavaPush/vibe-chat-app/pull/9",
     "created_at": "2026-10-22T17:40:00Z",
     "is_published": true,
     "deploy": {
@@ -1466,7 +1465,7 @@ HTML-отчёт Playwright с этими заголовками не работ�
   "spec_hash": "sha256:4b2e7c9d1a3f5e60",
   "suite_hash": "sha256:71c0d2e93a4b5f18",
   "ci_run_ids": ["18340010021"],
-  "pr_url": "https://github.com/SlavaPush/vibe-studio/pull/10",
+  "pr_url": "https://github.com/SlavaPush/vibe-chat-app/pull/10",
   "created_at": "2026-10-23T09:02:00Z",
   "is_published": false,
   "deploy": {
@@ -1520,7 +1519,7 @@ HTML-отчёт Playwright с этими заголовками не работ�
     "base_sha": "e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4",
     "head_sha": "f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5",
     "pr_number": 11,
-    "pr_url": "https://github.com/SlavaPush/vibe-studio/pull/11",
+    "pr_url": "https://github.com/SlavaPush/vibe-chat-app/pull/11",
     "checks": null,
     "fix_sha": null,
     "decision_id": null,
@@ -1544,6 +1543,7 @@ HTML-отчёт Playwright с этими заголовками не работ�
 ```json
 {
   "configured": true,
+  "configuration_error": null,
   "active_release_id": null,
   "release_blocked_by": "rel_5",
   "blocked_reason": "Проверка после деплоя d4e5f6a не пройдена: /healthz не ответил status ok. Выполнен откат к 5e0c1a7.",

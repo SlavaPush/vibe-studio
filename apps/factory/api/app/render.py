@@ -69,6 +69,16 @@ class RenderClient:
     def service(self) -> dict[str, Any]:
         return self._call("GET", "")
 
+    def verified_domain(self, host: str) -> bool:
+        data = self._call("GET", "/custom-domains", params={"limit": 100})
+        if not isinstance(data, list):
+            raise RenderUnavailable("GET", "/custom-domains")
+        for item in data:
+            domain = item.get("customDomain") if isinstance(item, dict) else None
+            if isinstance(domain, dict) and domain.get("name") == host and domain.get("verificationStatus") == "verified":
+                return True
+        return False
+
     def logs(self, owner_id: str, start: str | None, end: str | None, limit: int = 100) -> dict[str, Any]:
         params = {
             "ownerId": owner_id, "resource": self.service_id, "direction": "forward", "limit": limit,

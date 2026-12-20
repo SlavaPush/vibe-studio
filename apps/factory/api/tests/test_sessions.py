@@ -317,7 +317,7 @@ def test_long_labels_are_kept_in_full(factory):
     assert task["owner_name"] == f"{prefix} 1"
 
 
-def test_hash_matches_chat_vectors():
+def test_hash_matches_factory_code_vectors():
     vectors = json.loads(CODE_VECTORS.read_text(encoding="utf-8"))
     assert len(vectors) >= 8
     for vector in vectors:

@@ -122,5 +122,5 @@ def test_release_queue_state_without_render(factory, setup):
     owner, _, _, _ = setup
     assert owner.get("/api/release-queue").json() == {
         "configured": False, "active_release_id": None, "release_blocked_by": None, "blocked_reason": None,
-        "published_sha": None,
+        "published_sha": None, "configuration_error": None,
     }

@@ -39,7 +39,7 @@ NETWORK_TIMEOUT = 300
 REWORK_SUFFIX = re.compile(r"-r\d+$")
 REWORK_PREPARE = "rework_prepare"
 DIFF_LIMIT = 1024 * 1024
-CLONE_NAME = "vibe-studio"
+CLONE_NAME = "vibe-chat-app"
 QA_DIR = f"{APP_DIR}/web/e2e/factory"
 QA_API_DIR = f"{APP_DIR}/api/tests/factory"
 COMMIT_ENV = {
@@ -52,6 +52,15 @@ COMMIT_ENV = {
     "GIT_CONFIG_VALUE_0": os.devnull,
 }
 PUSH_HEADER_KEY = "http.https://github.com/.extraheader"
+GITHUB_PRODUCT = re.compile(
+    r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+    r"([a-z0-9][a-z0-9-]*/vibe-chat-app)(?:\.git)?/?", re.IGNORECASE | re.ASCII,
+)
+
+
+def product_repo(url: str) -> str | None:
+    match = GITHUB_PRODUCT.fullmatch(url)
+    return match.group(1).lower() if match else None
 
 
 class SparseUnsafe(WorkspaceError):
@@ -208,19 +217,40 @@ class Workspace:
             and head == f"refs/heads/{branch_name(tree)}"
         )
 
+    def _check_origin(self) -> None:
+        origin = self.git("remote", "get-url", "--all", "origin")
+        target = product_repo(self.url)
+        if origin != self.url and (not target or product_repo(origin) != target):
+            raise WorkspaceError("Адрес origin рабочей копии не совпадает с TARGET_REPO_URL.")
+
     def _ensure_clone(self) -> None:
+        if not product_repo(self.url) and not self.url.startswith("file:///") and not os.path.isabs(self.url):
+            raise WorkspaceError("В TARGET_REPO_URL нужен адрес репозитория vibe-chat-app или путь к локальной копии.")
+        if self.clone.is_symlink() or (self.clone / ".git").is_symlink():
+            raise WorkspaceError("Каталог клона продукта содержит символическую ссылку.")
         if (self.clone / ".git").is_dir():
+            self._check_origin()
             return
         if os.path.lexists(self.clone):
             raise WorkspaceError("Каталог клона существует, но не является репозиторием git.")
         self.root.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(dir=self.root, prefix=".clone-"))
         try:
-            run_git("clone", "--no-checkout", "--quiet", self.url, str(staging / "repo"),
+            run_git("clone", "--no-checkout", "--quiet", "--", self.url, str(staging / "repo"),
                     cwd=self.root, timeout=NETWORK_TIMEOUT)
             os.rename(staging / "repo", self.clone)
+            self._check_origin()
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+
+    def fetch_product_main(self) -> str:
+        with self.lock:
+            self._ensure_clone()
+            if product_repo(self.git("remote", "get-url", "--push", "--all", "origin")) != product_repo(self.url):
+                raise WorkspaceError("Адрес записи origin не совпадает с TARGET_REPO_URL.")
+            self.git("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main",
+                     timeout=NETWORK_TIMEOUT)
+            return self.git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
 
     def _branch_exists(self, branch: str) -> bool:
         try:

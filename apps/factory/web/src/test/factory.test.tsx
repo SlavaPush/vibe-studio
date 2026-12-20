@@ -43,12 +43,12 @@ describe('TaskCard: PR задачи', () => {
     ...developing,
     status: 'awaiting_integration',
     pr_number: 7,
-    pr_url: 'https://github.com/SlavaPush/vibe-studio/pull/7',
+    pr_url: 'https://github.com/SlavaPush/vibe-chat-app/pull/7',
     head_sha: 'b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f80',
     checks: {
       head_sha: 'b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f80',
       checks: [
-        { name: 'factory-web', status: 'completed', conclusion: 'success', url: 'https://github.com/job/1' },
+        { name: 'chat-containers', status: 'completed', conclusion: 'success', url: 'https://github.com/job/1' },
         { name: 'chat-api', status: 'completed', conclusion: 'failure', url: 'https://github.com/job/2' },
         { name: 'factory-paths', status: 'in_progress', conclusion: null, url: null },
         { name: 'chat-web', status: 'missing', conclusion: null, url: null },
@@ -63,7 +63,7 @@ describe('TaskCard: PR задачи', () => {
     const list = screen.getByRole('list', { name: 'Обязательные проверки PR' })
     const items = within(list).getAllByRole('listitem')
     expect(items.map((item) => item.textContent)).toEqual([
-      'factory-websuccessЖурнал',
+      'chat-containerssuccessЖурнал',
       'chat-apifailureЖурнал',
       'factory-pathsВыполняется',
       'chat-webНет запуска',
@@ -314,12 +314,12 @@ describe('TaskCard: PR задачи', () => {
       ...integrating,
       merge_sha: merge,
       pr_review: { ...rejection, verdict: 'approve', required_changes: [] },
-      checks: { head_sha: merge, checks: [{ name: 'factory-web', status: 'in_progress', conclusion: null, url: null }] },
+      checks: { head_sha: merge, checks: [{ name: 'chat-containers', status: 'in_progress', conclusion: null, url: null }] },
     }
     renderCard(maria, merged)
     expect(screen.getByRole('link', { name: 'Итоговый commit c3d4e5f' })).toHaveAttribute(
       'href',
-      `https://github.com/SlavaPush/vibe-studio/commit/${merge}`,
+      `https://github.com/SlavaPush/vibe-chat-app/commit/${merge}`,
     )
     expect(screen.getByRole('list', { name: 'Обязательные проверки итогового commit' })).toBeInTheDocument()
     expect(screen.getByText('Принят')).toBeInTheDocument()
@@ -1071,7 +1071,7 @@ describe('ReleaseQueue', () => {
     const open = within(queueSection).getByRole('button', { name: `Открыть задачу «${task.title}»` })
     expect(open).toHaveTextContent(task.title)
     const link = within(queueSection).getByRole('link', { name: 'PR #12' })
-    expect(link).toHaveAttribute('href', 'https://github.com/SlavaPush/vibe-studio/pull/12')
+    expect(link).toHaveAttribute('href', 'https://github.com/SlavaPush/vibe-chat-app/pull/12')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noreferrer')
     expect(link).toHaveClass('tap-target', 'min-w-10')
@@ -1081,7 +1081,7 @@ describe('ReleaseQueue', () => {
 
   it('задача вне списка выводится идентификатором без кнопки, PR без номера — «PR»', () => {
     fakeApi()
-    const other: ReleaseCandidate = { ...published, pr_url: 'https://github.com/SlavaPush/vibe-studio/commit/abc' }
+    const other: ReleaseCandidate = { ...published, pr_url: 'https://github.com/SlavaPush/vibe-chat-app/commit/abc' }
     renderQueue(maria, [pending, other])
     const history = screen.getByRole('region', { name: 'История выпусков' })
     expect(within(history).getByText(`Задача ${published.task_id}`)).toBeInTheDocument()
@@ -1111,7 +1111,7 @@ describe('ReleaseQueue', () => {
     renderQueue(maria, [...releases, blockedRelease], releaseQueue)
     const blocked = screen.getByRole('region', { name: 'Выпуск заблокирован после отката rel_5' })
     const revertLink = within(blocked).getByRole('link', { name: 'PR #11' })
-    expect(revertLink).toHaveAttribute('href', 'https://github.com/SlavaPush/vibe-studio/pull/11')
+    expect(revertLink).toHaveAttribute('href', 'https://github.com/SlavaPush/vibe-chat-app/pull/11')
     expect(revertLink).toHaveClass('tap-target', 'min-w-10')
     expect(within(blocked).getByText(/состояние: выполняется/)).toBeInTheDocument()
     expect(screen.getByText('не пройдена: /healthz не ответил status ok')).toBeInTheDocument()
@@ -1127,8 +1127,12 @@ describe('ReleaseQueue', () => {
 
   it('предупреждает, что выпуск не настроен', () => {
     fakeApi()
-    renderQueue(admin, releases, { ...freeQueue, configured: false })
+    const reason = 'Render не подтвердил адрес FACTORY_SERVICE_URL для выбранного сервиса.'
+    renderQueue(admin, [...releases, blockedRelease], { ...releaseQueue, configured: false, configuration_error: reason })
+    expect(screen.getByText(/Выпуск не настроен/)).toHaveTextContent(reason)
     expect(screen.getByText(/Выпуск не настроен/)).toHaveAttribute('role', 'status')
+    expect(screen.queryByRole('button', { name: 'Откатить' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Возобновить выпуск' })).not.toBeInTheDocument()
   })
 
   it('администратор возобновляет выпуск с fix_sha после блокировки', async () => {

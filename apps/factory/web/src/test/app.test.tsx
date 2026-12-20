@@ -877,7 +877,7 @@ describe('постановка и решения в панели', () => {
       ...developing,
       status: 'awaiting_integration',
       pr_number: 7,
-      pr_url: 'https://github.com/SlavaPush/vibe-studio/pull/7',
+      pr_url: 'https://github.com/SlavaPush/vibe-chat-app/pull/7',
       head_sha: 'b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f80',
       integration_started: true,
     }

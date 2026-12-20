@@ -212,7 +212,7 @@ export function TaskCard({
                 {awaitingRelease && (
                   <>
                     {candidate && <h3>{RELEASE_STATUS_LABELS[candidate.status]} · <code>{candidate.commit_sha.slice(0, 7)}</code></h3>}
-                    {queue && !queue.configured && <p>Выпуск не настроен.</p>}
+                    {queue && !queue.configured && <p>Выпуск не настроен. {queue.configuration_error}</p>}
                     {candidate?.blocked_reason && <p>{candidate.blocked_reason}</p>}
                     {queue?.release_blocked_by && <p>Очередь заблокирована. {queue.blocked_reason}</p>}
                     {queue?.published_sha && <p>Вне Factory опубликована версия <code>{queue.published_sha.slice(0, 7)}</code>.</p>}

@@ -14,7 +14,6 @@ import pytest
 
 from app import release_queue
 from app import workspace as workspace_module
-from app.config import CHECKOUT_ROOT
 from app.db import utcnow
 from app.github import GitHubError, GitHubUnavailable, github_client
 from app.models_gateway import ProviderReply
@@ -27,7 +26,7 @@ from app.schemas import AgentRole, CheckReport, CheckResult, FailureKind, Releas
 from app.service_check import SERVICE_TIMEOUT
 from app.tasks import HALT_REASON_LIMIT
 from app.workspace import PushResult, Workspace
-from conftest import CI_JOBS, MODEL_TITLE, FakeGitHub, FakeSuite, ScriptedGateway, git
+from conftest import PRODUCT, CI_JOBS, MODEL_TITLE, FakeGitHub, FakeSuite, ScriptedGateway, git
 
 pytestmark = pytest.mark.pg
 
@@ -38,7 +37,7 @@ SPEC = {
     "acceptance_criteria": ["Кнопка копирования видна под ответом.", "Нажатие копирует текст ответа."],
     "sources": [],
 }
-REQUIRED = load_required_checks(CHECKOUT_ROOT)
+REQUIRED = load_required_checks(PRODUCT)
 TABLES = (
     "participants", "sessions", "tasks", "task_events", "decisions", "release_candidates", "check_reports",
     "intake_reservations", "operations",
@@ -133,7 +132,7 @@ def setup(factory, origin, tmp_path, app_key, monkeypatch):
                     {"step": "review", "outcome": "ok", "summary": "Вердикт pass, замечаний: 0."}, role=AgentRole.critic)
     token = secrets.token_hex(16)
     fake = FakeGitHub(origin.bare, token)
-    github = github_client("5452356", "174735588", app_key.path, "SlavaPush/vibe-studio",
+    github = github_client("5452356", "174735588", app_key.path, "SlavaPush/vibe-chat-app",
                            transport=httpx.MockTransport(fake.handler))
     settings = replace(app.state.settings, github_push_url=origin.url, verify_seconds=0)
     pushes = []
@@ -184,7 +183,7 @@ def test_task_reaches_open_pr_and_passed_checks(setup):
     task = setup.task()
     assert setup.remote() == setup.head
     assert (task.status, task.head_sha, task.pr_number) == (TaskStatus.awaiting_integration, setup.head, 1)
-    assert task.pr_url == "https://github.com/SlavaPush/vibe-studio/pull/1"
+    assert task.pr_url == "https://github.com/SlavaPush/vibe-chat-app/pull/1"
     pr = setup.fake.prs[1]
     assert task.title == MODEL_TITLE
     assert (pr["head"]["ref"], pr["base"]["ref"], pr["title"]) == (f"factory/{setup.task_id}", "main", MODEL_TITLE)
@@ -206,7 +205,7 @@ def test_task_reaches_open_pr_and_passed_checks(setup):
     assert task.status == TaskStatus.needs_attention
     assert [(check.status, check.conclusion) for check in task.checks.checks] == [("completed", "success")] * 4
     assert len(setup.events(TaskEventType.checks_status)) == 2
-    assert setup.fake.mutations() == [("POST", "/repos/SlavaPush/vibe-studio/pulls")]
+    assert setup.fake.mutations() == [("POST", "/repos/SlavaPush/vibe-chat-app/pulls")]
     assert len(setup.pushes) == 1
     assert {row["kind"]: row["status"] for row in setup.ops()} == {
         "push": "succeeded", "create_pr": "succeeded", "pr_review": "failed",
@@ -279,7 +278,7 @@ def test_cancel_closes_pr_once(setup):
     assert setup.task().status == TaskStatus.cancelled
     assert len(setup.events(TaskEventType.pr_closed)) == 1
     assert worker.candidates() == []
-    assert setup.fake.mutations().count(("PATCH", "/repos/SlavaPush/vibe-studio/pulls/1")) == 1
+    assert setup.fake.mutations().count(("PATCH", "/repos/SlavaPush/vibe-chat-app/pulls/1")) == 1
 
 
 def test_push_crash_before_call_is_repeated_after_restart(setup, monkeypatch):
@@ -383,7 +382,7 @@ def test_create_crash_after_call_finds_pr(setup, monkeypatch):
     drive(setup.worker(), setup.task_id)
     assert list(setup.fake.prs) == [1]
     assert setup.task().pr_number == 1
-    assert setup.fake.mutations().count(("POST", "/repos/SlavaPush/vibe-studio/pulls")) == 1
+    assert setup.fake.mutations().count(("POST", "/repos/SlavaPush/vibe-chat-app/pulls")) == 1
 
 
 def test_create_timeout_with_created_pr_does_not_create_second(setup):
@@ -396,7 +395,7 @@ def test_create_timeout_with_created_pr_does_not_create_second(setup):
     drive(worker, setup.task_id)
     assert list(setup.fake.prs) == [1]
     assert setup.task().pr_number == 1
-    assert setup.fake.mutations().count(("POST", "/repos/SlavaPush/vibe-studio/pulls")) == 1
+    assert setup.fake.mutations().count(("POST", "/repos/SlavaPush/vibe-chat-app/pulls")) == 1
 
 
 def test_failed_result_transaction_keeps_operation_started(setup, monkeypatch):
@@ -452,7 +451,7 @@ def test_close_crash_is_reconciled_after_restart(setup, monkeypatch, moment):
     task = setup.task()
     assert (task.status, task.failure_kind) == (TaskStatus.failed, FailureKind.checks_failed)
     assert setup.fake.prs[1]["state"] == "closed"
-    patches = setup.fake.mutations().count(("PATCH", "/repos/SlavaPush/vibe-studio/pulls/1"))
+    patches = setup.fake.mutations().count(("PATCH", "/repos/SlavaPush/vibe-chat-app/pulls/1"))
     assert patches == 1
     close = [row for row in setup.ops() if row["kind"] == "close_pr"][0]
     assert (close["status"], close["attempt"]) == ("succeeded", 2 if moment == "before" else 1)
@@ -532,7 +531,7 @@ def test_secrets_do_not_leak(setup, monkeypatch, caplog):
     monkeypatch.setattr(workspace_module.subprocess, "run", recording)
     worker = setup.worker()
     drive(worker, setup.task_id)
-    setup.fake.status[("GET", "/repos/SlavaPush/vibe-studio/actions/runs")] = 500
+    setup.fake.status[("GET", "/repos/SlavaPush/vibe-chat-app/actions/runs")] = 500
     errors = []
     assert not worker.step(setup.task_id)
     with pytest.raises(GitHubError) as failed:
@@ -603,7 +602,7 @@ def test_create_app_without_github_app_warns_once(factory, origin, tmp_path, cap
     assert client.get("/api/slots").status_code == 200
 
 
-def test_worker_starts_after_worktree_recovery(factory, origin, tmp_path, app_key, monkeypatch):
+def test_worker_starts_after_worktree_recovery(factory, release_setup, monkeypatch):
     gate = threading.Event()
     order = []
     real = Workspace._recover
@@ -615,11 +614,9 @@ def test_worker_starts_after_worktree_recovery(factory, origin, tmp_path, app_ke
 
     monkeypatch.setattr(Workspace, "_recover", delayed)
     monkeypatch.setattr(ReleaseWorker, "start", lambda self: order.append(("started", self)))
-    app = factory.new_app(
-        workspace=True, runner=True, target_repo_url=origin.url, workspace_dir=tmp_path / "ws",
-        github_app_id="1", github_app_installation_id="2", github_app_private_key_path=app_key.path,
-    )
+    app = factory.new_app(**release_setup.settings)
     assert app.state.release is not None
+    assert app.state.release.required == REQUIRED
     time.sleep(0.2)
     assert order == []
     gate.set()
@@ -643,7 +640,7 @@ def test_foreign_push_to_pr_branch_needs_attention(setup):
     assert task.status == TaskStatus.needs_attention
     assert task.checks == before
     assert setup.fake.prs[1]["state"] == "open"
-    assert ("PATCH", "/repos/SlavaPush/vibe-studio/pulls/1") not in setup.fake.mutations()
+    assert ("PATCH", "/repos/SlavaPush/vibe-chat-app/pulls/1") not in setup.fake.mutations()
 
 
 def test_pr_closed_outside_factory_needs_attention(setup):
@@ -659,7 +656,7 @@ def test_unreadable_checks_need_attention_after_timeout(setup, failure):
     if failure == "down":
         setup.fake.down = True
     else:
-        setup.fake.status[("GET", "/repos/SlavaPush/vibe-studio/actions/runs")] = 403
+        setup.fake.status[("GET", "/repos/SlavaPush/vibe-chat-app/actions/runs")] = 403
     assert not worker.step(setup.task_id)
     assert setup.task().status == TaskStatus.awaiting_integration
     setup.clock.offset = timedelta(minutes=31)
@@ -670,7 +667,7 @@ def test_unreadable_checks_need_attention_after_timeout(setup, failure):
 def test_cancel_after_unknown_close_closes_pr(setup):
     worker = opened(setup)
     setup.fake.add_pr_runs(setup.head, 1, chat_web="failure")
-    setup.fake.status[("PATCH", "/repos/SlavaPush/vibe-studio/pulls/1")] = 403
+    setup.fake.status[("PATCH", "/repos/SlavaPush/vibe-chat-app/pulls/1")] = 403
     drive(worker, setup.task_id)
     assert setup.task().status == TaskStatus.needs_attention
     assert [row["status"] for row in setup.ops() if row["kind"] == "close_pr"] == ["unknown"]
@@ -747,7 +744,7 @@ def test_approved_pr_is_merged_checked_and_becomes_candidate(setup):
     task = setup.task()
     sha = task.merge_sha
     [put] = [request for request in setup.fake.requests if request.method == "PUT"]
-    assert put.url.path == "/repos/SlavaPush/vibe-studio/pulls/1/merge"
+    assert put.url.path == "/repos/SlavaPush/vibe-chat-app/pulls/1/merge"
     assert json.loads(put.content) == {"sha": setup.head, "merge_method": "squash", "commit_title": f"{MODEL_TITLE} (#1)"}
     assert git(setup.origin.bare, "rev-parse", "main~1") == setup.published
     assert [event.payload for event in setup.events(TaskEventType.pr_merged)] == [{"pr_number": 1, "merge_sha": sha}]
@@ -828,7 +825,7 @@ def test_new_head_during_refused_merge_needs_attention(setup, monkeypatch):
 def test_refused_merge_needs_attention_and_retry_merges(setup, status):
     worker = opened(setup)
     setup.fake.add_pr_runs(setup.head, 1)
-    setup.fake.status[("PUT", "/repos/SlavaPush/vibe-studio/pulls/1/merge")] = status
+    setup.fake.status[("PUT", "/repos/SlavaPush/vibe-chat-app/pulls/1/merge")] = status
     drive(worker, setup.task_id)
     task = setup.task()
     assert task.status == TaskStatus.needs_attention
@@ -970,7 +967,7 @@ def test_cancel_is_forbidden_during_and_after_merge(setup):
     assert setup.task().status == TaskStatus.needs_attention
     assert decide(setup, "cancel", "cancel-after-merge").status_code == 409
     assert setup.task().status == TaskStatus.needs_attention
-    assert setup.fake.mutations().count(("PATCH", "/repos/SlavaPush/vibe-studio/pulls/1")) == 0
+    assert setup.fake.mutations().count(("PATCH", "/repos/SlavaPush/vibe-chat-app/pulls/1")) == 0
 
 
 def test_cancel_racing_merge_keeps_pr_and_records_merge(setup, monkeypatch):
@@ -987,7 +984,7 @@ def test_cancel_racing_merge_keeps_pr_and_records_merge(setup, monkeypatch):
     task = setup.task()
     assert (task.status, task.merge_sha) == (TaskStatus.cancelled, setup.origin.main())
     assert worker.candidates() == []
-    assert setup.fake.mutations().count(("PATCH", "/repos/SlavaPush/vibe-studio/pulls/1")) == 0
+    assert setup.fake.mutations().count(("PATCH", "/repos/SlavaPush/vibe-chat-app/pulls/1")) == 0
 
 
 def blocked_by_checks(setup):

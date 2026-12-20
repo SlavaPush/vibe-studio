@@ -35,7 +35,7 @@ systemd перезагружаются при каждом запуске):
   5. Клонирует репозиторий в /home/factory/vibe-studio (или обновляет до --ref),
      выполняет uv sync --locked и сборку панели.
   6. Собирает образы vibe-factory-sandbox:p4 и factory-python-sandbox:p5
-     (повторная сборка берёт слои из кэша) и загружает postgres:16-alpine.
+     (повторная сборка берёт слои из кэша) и загружает postgres:17-alpine.
   7. Создаёт /home/factory/factory (права 700) и vps.env из infra/vps.env.example.
      Если vps.env уже есть, в нём заменяются только строки FACTORY_ALLOWED_HOSTS
      и FACTORY_ALLOWED_ORIGINS, остальные строки не меняются.
@@ -202,10 +202,10 @@ echo "Клон на commit $(git -C "$CLONE_DIR" rev-parse HEAD)"
 log "Образы Docker"
 (cd "$CLONE_DIR" && docker_cmd build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox)
 (cd "$CLONE_DIR" && docker_cmd build -t factory-python-sandbox:p5 apps/factory/docker/sandbox-python)
-if docker_cmd image inspect postgres:16-alpine >/dev/null 2>&1; then
-  echo "Образ postgres:16-alpine уже загружен"
+if docker_cmd image inspect postgres:17-alpine >/dev/null 2>&1; then
+  echo "Образ postgres:17-alpine уже загружен"
 else
-  docker_cmd pull postgres:16-alpine
+  docker_cmd pull postgres:17-alpine
 fi
 
 log "Каталог состояния и vps.env"
@@ -259,7 +259,7 @@ MISSING=""
 [ -s "$STATE_DIR/vibe-factory.private-key.pem" ] || MISSING="$MISSING $STATE_DIR/vibe-factory.private-key.pem"
 if [ -n "$MISSING" ]; then
   echo "Не хватает файлов:$MISSING"
-  echo "Скопировать их с компьютера владельца (из корня монорепозитория): bash apps/factory/infra/restore.sh --host <ssh-хост этого сервера> [--backup <копия>/factory]"
+  echo "Скопировать их с компьютера владельца (из корня vibe-studio): bash apps/factory/infra/restore.sh --host <ssh-хост этого сервера> [--backup <копия>/factory]"
 fi
 cat <<EOF
 Дальнейшие шаги:

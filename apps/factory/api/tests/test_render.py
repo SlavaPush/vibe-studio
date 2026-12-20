@@ -117,10 +117,10 @@ def test_push_activity_sample_and_pages(app_key):
         calls.append(dict(request.url.params))
         if "after" in request.url.params:
             return httpx.Response(200, json=sample)
-        link = '<https://api.github.com/repos/SlavaPush/vibe-studio/activity?per_page=100&after=Y3Vyc29y>; rel="next"'
+        link = '<https://api.github.com/repos/SlavaPush/vibe-chat-app/activity?per_page=100&after=Y3Vyc29y>; rel="next"'
         return httpx.Response(200, json=sample, headers={"Link": link})
 
-    github = github_client("1", "2", app_key.path, "SlavaPush/vibe-studio", transport=httpx.MockTransport(handler))
+    github = github_client("1", "2", app_key.path, "SlavaPush/vibe-chat-app", transport=httpx.MockTransport(handler))
     items = list(github.push_activity(3))
     assert [item["actor"]["login"] for item in items] == ["SlavaPush", "SlavaPush"]
     assert calls == [
