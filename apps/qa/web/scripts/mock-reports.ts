@@ -8,6 +8,7 @@ export const emptyReport = (runId: string): Json => ({
   results: [],
   files: [],
   explanation: null,
+  analysis: { human_review: false, failures: [], explanation_state: 'none', explanation_reason: null },
   usage: { calls: [], cost_usd: 0, chat: null },
   timing: { queue_ms: null, generation_ms: null, execution_ms: null, human_wait_ms: null },
 })
@@ -62,7 +63,15 @@ export function sampleReport(examples: Json): Json {
         status: 'available',
       }),
     ],
-    explanation: null,
+    explanation: 'После обновления вкладки в обеих попытках вместо «Модель 2» выбрано «Авто».',
+    analysis: {
+      human_review: false,
+      failures: [first, second].map((item) => ({
+        scenario_id: item.scenario_id, attempt_id: item.id, number: item.number, cause: 'product', step: null,
+      })),
+      explanation_state: 'ready',
+      explanation_reason: null,
+    },
     usage: {
       calls: [
         { model: 'qa-model-a', input_tokens: 1200, output_tokens: 300, cost_usd: 0.0123, outcome: 'ok' },

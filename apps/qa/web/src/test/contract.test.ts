@@ -10,9 +10,12 @@ import {
   EVIDENCE_STATUSES,
   SCENARIO_CATEGORIES,
   SCENARIO_RESULTS,
+  EXPLANATION_STATES,
+  type Analysis,
   type Attempt,
   type ChatCall,
   type Evidence,
+  type Failure,
   type ModelCall,
   type Report,
   type ScenarioResult,
@@ -85,8 +88,10 @@ const CALL: Keys<ModelCall> = { model: true, input_tokens: true, output_tokens: 
 const CHAT: Keys<ChatCall> = { attempt_id: true, model: true, sent: true, response_ms: true, cost_usd: true }
 const USAGE: Keys<Usage> = { calls: true, cost_usd: true, chat: true }
 const TIMING: Keys<Timing> = { queue_ms: true, generation_ms: true, execution_ms: true, human_wait_ms: true }
+const FAILURE: Keys<Failure> = { scenario_id: true, attempt_id: true, number: true, cause: true, step: true }
+const ANALYSIS: Keys<Analysis> = { human_review: true, failures: true, explanation_state: true, explanation_reason: true }
 const REPORT: Keys<Report> = {
-  run_id: true, attempts: true, results: true, files: true, explanation: true, usage: true, timing: true,
+  run_id: true, attempts: true, results: true, files: true, explanation: true, analysis: true, usage: true, timing: true,
 }
 const API_ERROR: Keys<ApiError> = { code: true, message: true, retryable: true, operation_id: true }
 const KEYED = { idempotency_key: true }
@@ -159,6 +164,28 @@ describe('типы панели и примеры contracts/api.md', () => {
     for (const event of events) {
       expectKeys(event, EVENT)
       expectActor(event.actor)
+    }
+  })
+
+  it('связывает разбор с записанной попыткой и шагом, различает все состояния пояснения', () => {
+    const reports = [...all('Report'), sampleReport(examples), emptyReport('run_9')] as Report[]
+    const analyses = [...all('Analysis'), ...reports.map((report) => report.analysis)] as Analysis[]
+    expect(new Set(analyses.map((entry) => entry.explanation_state))).toEqual(new Set(EXPLANATION_STATES))
+    for (const analysis of analyses) {
+      expectKeys(analysis, ANALYSIS)
+      expect(analysis.explanation_reason !== null).toBe(analysis.explanation_state === 'failed')
+      for (const failure of analysis.failures) {
+        expectKeys(failure, FAILURE)
+        if (failure.cause !== null) expect(SCENARIO_CATEGORIES).toContain(failure.cause)
+      }
+    }
+    for (const report of reports) {
+      expect(report.explanation !== null).toBe(report.analysis.explanation_state === 'ready')
+      for (const failure of report.analysis.failures) {
+        const attempt = report.attempts.find((item) => item.id === failure.attempt_id)
+        expect(attempt).toMatchObject({ scenario_id: failure.scenario_id, number: failure.number })
+        if (failure.step !== null) expect(attempt?.steps[failure.step - 1]).toContain(` ${attempt?.assertion_id} `)
+      }
     }
   })
 

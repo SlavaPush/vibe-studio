@@ -1,9 +1,11 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Attempt, Evidence, Overview, QaEvent, Report, Run, Task } from '@/api/types'
 import App from '@/App'
 import { DOWNLOAD_ERROR } from '@/lib/labels'
+import { POLL_MS } from '@/lib/use-live'
+import { useRunReport } from '@/lib/use-report'
 import { apiError, example, examples, fakeApi, json, signedIn, unauthorized, type FakeApi } from '@/test/fake-api'
 import { emptyReport, sampleReport } from '../../scripts/mock-reports.ts'
 
@@ -346,10 +348,28 @@ describe('файлы доказательств', () => {
 })
 
 describe('обновление отчёта', () => {
-  async function opened(runs: Run[] = [finishedRun()]) {
+  it('завершает ожидание без события при остановленном обработчике и прекращает опрос', async () => {
+    vi.useFakeTimers()
+    const api = fakeApi()
+    const report = sample()
+    report.explanation = null
+    report.analysis.explanation_state = 'pending'
+    api.on(REPORT_1, report)
+    const run = finishedRun()
+    const { result } = renderHook(() => useRunReport({ run, tick: 0, onLoaded: vi.fn() }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(result.current.report?.analysis.explanation_state).toBe('pending')
+    report.analysis.explanation_state = 'none'
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS) })
+    expect(result.current.report?.analysis.explanation_state).toBe('none')
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS * 2) })
+    expect(api.count(REPORT_1)).toBe(2)
+  })
+
+  async function opened(runs: Run[] = [finishedRun()], report = sample()) {
     const api = fakeApi()
     signedIn(api)
-    card(api, runs, { run_1: sample(), run_2: empty('run_2') })
+    card(api, runs, { run_1: report, run_2: empty('run_2') })
     render(<App />)
     await reportSection('run_1')
     await waitFor(() => expect(api.count(REPORT_1)).toBe(1))
@@ -359,6 +379,36 @@ describe('обновление отчёта', () => {
     await waitFor(() => expect(api.count(REPORT_1)).toBe(2))
     return api
   }
+
+  it.each(['ready', 'failed', 'none'] as const)('показывает факты до пояснения и применяет report_updated при %s', async (state) => {
+    const report = sample()
+    report.analysis.explanation_state = 'pending'
+    report.explanation = null
+    const api = await opened([finishedRun()], report)
+    const section = within(await reportSection('run_1'))
+    expect(await section.findByText(/Пояснение модели ещё не готово/)).toBeVisible()
+    expect(section.getByText('Попытки и файлы')).toBeVisible()
+    expect(section.getAllByText('дефект продукта')).toHaveLength(3)
+    const next = sample()
+    next.analysis.explanation_state = state
+    next.analysis.explanation_reason = state === 'failed' ? 'invalid_response' : null
+    next.explanation = state === 'ready' ? '<b>Пояснение</b> по двум попыткам.' : null
+    next.usage.calls.push({ model: 'qa-model-b', input_tokens: 12, output_tokens: 2, cost_usd: 0, outcome: 'ok' })
+    api.on(REPORT_1, next)
+    api.stream(TASK_EVENTS).send(event('report_updated', 'run_1', 13))
+    expect(await section.findByText('qa-model-b')).toBeVisible()
+    expect(section.queryByText(/ещё не готово/)).toBeNull()
+    if (state === 'ready') {
+      expect(section.getByText('<b>Пояснение</b> по двум попыткам.')).toBeVisible()
+      expect(section.getByText(/Модель может ошибаться/)).toBeVisible()
+    } else if (state === 'failed') {
+      expect(section.getByText(/ответ модели не прошёл проверку/)).not.toHaveTextContent('после повтора')
+    } else {
+      expect(section.queryByText(/Пояснение модели/)).toBeNull()
+    }
+    expect(section.getAllByText('дефект продукта')).toHaveLength(3)
+    expect(api.count(REPORT_1)).toBe(3)
+  })
 
   it.each([
     ['run_changed', 'run_1'],

@@ -11,7 +11,11 @@ const task = example<Task>('Task', 4)
 const run: Run = { ...example<Run>('Run', 1), conclusion: 'blocked', reasons: ['retry_missing'] }
 const repeat = example<Run>('Run', 2)
 const test = example<TestRecord>('Test')
-const first = { ...examples['Attempt[]'][0][0], assertion_id: 'a6' } as Attempt
+const first: Attempt = {
+  ...examples['Attempt[]'][0][0], assertion_id: 'a6',
+  steps: ['1. Открыть чат', '2. Проверить список', '3. Выбрать «Модель 2»', '4. Проверить выбор',
+    '5. Обновить вкладку', '6. a6 c1: проверить выбор после обновления'],
+}
 const file = { ...example<Evidence>('Evidence'), attempt_id: first.id }
 
 function setup() {
@@ -20,6 +24,10 @@ function setup() {
   const report: Report = {
     ...emptyReport(run.id) as Report,
     attempts: [first],
+    analysis: {
+      human_review: true, explanation_state: 'none', explanation_reason: null,
+      failures: [{ attempt_id: first.id, scenario_id: first.scenario_id, number: 1, step: 6, cause: 'unknown' }],
+    },
     results: [{ scenario_id: first.scenario_id, result: 'blocked', category: 'unknown', flaky: false, reasons: ['retry_missing'] }],
     files: [file],
   }
@@ -39,6 +47,13 @@ describe('карточка запуска', () => {
     const user = userEvent.setup()
     render(<App />)
     expect(await screen.findByRole('heading', { name: 'Расхождение на шаге 6 a6' })).toBeVisible()
+    expect(screen.getByText('Нужен разбор человеком.')).toBeVisible()
+    expect(screen.queryByText(/Пояснение модели/)).toBeNull()
+    const summary = screen.getByText(/Шаги воспроизведения/)
+    await user.click(summary)
+    const steps = within(summary.closest('details')!).getByRole('list', { name: 'Шаги: сценарий model-reload, попытка 1' })
+    expect(within(steps).getAllByRole('listitem')).toHaveLength(6)
+    expect(within(steps).getByText(/Проверенное утверждение/)).toHaveTextContent(first.steps[5])
     expect(screen.getByText('Второй попытки не было.')).toHaveTextContent('Любой участник QA может создать новый запуск с отдельным отчётом.')
     expect(screen.getByText('Попытка 1 не пройдена')).toBeVisible()
     const about = within(screen.getByRole('complementary'))
@@ -74,21 +89,37 @@ describe('карточка запуска', () => {
 
   it.each([
     { scenario_id: 'smoke' }, { id: 'tst_other' }, { plan_version: 2 }, { file_sha256: 'a'.repeat(64) }, { assertions: [] },
-  ])('не вычисляет номер шага без подтверждения теста %o', async (record) => {
-    const { api } = setup()
+  ])('не добавляет условие из чужого теста и не угадывает недостающий шаг %o', async (record) => {
+    const { api, report } = setup()
+    report.analysis.failures[0].step = null
     api.on('GET /api/tasks/tsk_1/tests', [{ ...test, ...record }])
     render(<App />)
     expect(await screen.findByRole('heading', { name: 'Расхождение a6' })).toBeVisible()
     expect(screen.queryByRole('heading', { name: /на шаге/ })).toBeNull()
+    expect(screen.queryByText(/После обновления: combobox/)).toBeNull()
     expect(screen.getByRole('button', { name: /Сведения о попытке/ })).toBeEnabled()
   })
 
+  it.each([{ step: null }, { step: 7 }, { number: 2 as const }, { attempt_id: 'att_other' }, { scenario_id: 'smoke' }])(
+    'не подставляет шаг из плана при отсутствии подтверждённой строки %o', async (change) => {
+      const { report } = setup()
+      Object.assign(report.analysis.failures[0], change)
+      render(<App />)
+      expect(await screen.findByRole('heading', { name: 'Расхождение a6' })).toBeVisible()
+      expect(screen.getByText(/Номер шага не установлен/)).toBeVisible()
+      expect(screen.queryByText(/Проверенное утверждение/)).toBeNull()
+    },
+  )
+
   it('показывает все попытки в сценарии и не объединяет их доказательства', async () => {
     const { api, report } = setup()
-    const second: Attempt = { ...first, id: 'att_3', number: 2 }
+    const second: Attempt = { ...first, id: 'att_3', number: 2, steps: [] }
     report.attempts.push(second)
+    report.analysis.human_review = false
+    report.analysis.failures[0].cause = 'product'
+    report.analysis.failures.push({ ...report.analysis.failures[0], attempt_id: second.id, number: 2, step: null })
     report.files.push({ ...file, id: 'fil_2', attempt_id: second.id, kind: 'screenshot', status: 'expired', reason: 'expired' })
-    report.results[0] = { ...report.results[0], result: 'failed', reasons: [] }
+    report.results[0] = { ...report.results[0], result: 'failed', category: 'product', reasons: [] }
     api.on('GET /api/runs?task_id=tsk_1', [example<Run>('Run', 1)])
     const user = userEvent.setup()
     render(<App />)
@@ -97,6 +128,9 @@ describe('карточка запуска', () => {
     await user.click(screen.getByRole('button', { name: /Не пройден/ }))
     const scenario = within(screen.getByRole('dialog'))
     expect(scenario.getByText('Попытка 2 не пройдена')).toBeVisible()
+    expect(scenario.getByRole('heading', { name: 'Расхождение на шаге 6 a6' })).toBeVisible()
+    expect(scenario.getByRole('heading', { name: 'Расхождение a6' })).toBeVisible()
+    expect(scenario.getAllByText(/Итог сценария · дефект продукта/)).toHaveLength(2)
     await user.click(scenario.getByRole('button', { name: /Снимок экрана.*Срок хранения истёк/ }))
     const expired = within(screen.getByRole('dialog', { name: 'Снимок экрана' }))
     expect(expired.queryByRole('link')).toBeNull()
@@ -110,6 +144,8 @@ describe('карточка запуска', () => {
     report.attempts.push({ ...first, id: 'att_3', number: 2, status: 'running', result: null, finished_at: null,
       duration_ms: null, assertion_id: null, expected: null, actual: null, category: null, reasons: [], steps: [] })
     report.results = []
+    report.analysis.human_review = false
+    report.analysis.failures[0].cause = null
     api.on('GET /api/runs?task_id=tsk_1', [active])
     const user = userEvent.setup()
     render(<App />)

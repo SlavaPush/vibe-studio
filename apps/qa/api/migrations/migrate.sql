@@ -50,3 +50,9 @@ SELECT NOT EXISTS (SELECT FROM qa.migrations WHERE name = '0008_flow') AS pendin
 \ir 0008_flow.sql
 INSERT INTO qa.migrations (name) VALUES ('0008_flow');
 \endif
+
+SELECT NOT EXISTS (SELECT FROM qa.migrations WHERE name = '0009_explanations') AS pending \gset
+\if :pending
+\ir 0009_explanations.sql
+INSERT INTO qa.migrations (name) VALUES ('0009_explanations');
+\endif

@@ -320,12 +320,30 @@ export interface Timing {
   human_wait_ms: number | null
 }
 
+export const EXPLANATION_STATES = ['none', 'pending', 'ready', 'failed'] as const
+
+export interface Failure {
+  scenario_id: string
+  attempt_id: string
+  number: Attempt['number']
+  cause: ScenarioCategory | null
+  step: number | null
+}
+
+export interface Analysis {
+  human_review: boolean
+  failures: Failure[]
+  explanation_state: (typeof EXPLANATION_STATES)[number]
+  explanation_reason: string | null
+}
+
 export interface Report {
   run_id: string
   attempts: Attempt[]
   results: ScenarioResult[]
   files: Evidence[]
   explanation: string | null
+  analysis: Analysis
   usage: Usage
   timing: Timing
 }

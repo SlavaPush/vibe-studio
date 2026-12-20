@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime
 
 from apps.qa.runner import files, verdict
@@ -188,19 +189,26 @@ async def overview(conn, participant_id):
     )
 
 
-async def report(conn, run_id):
-    row = await one(conn, """
-        SELECT t.scenario_id, t.content IS NOT NULL AS generated, p.checks, p.blocks_if_missing, r.status,
-               r.task_id, r.source_run_id, k.kind,
-               round(extract(epoch FROM r.started_at - r.created_at) * 1000)::bigint AS queue_ms,
-               round(extract(epoch FROM r.finished_at - r.started_at) * 1000)::bigint AS execution_ms
-        FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
-        JOIN qa.plans p ON p.task_id = r.task_id AND p.version = r.plan_version
-        JOIN qa.tasks k ON k.id = r.task_id WHERE r.id = %s
-    """, (run_id,))
+EXPLAIN_WINDOW = "10 minutes"
+FACTS = f"""
+    SELECT r.id, r.task_id, r.status, r.source_run_id, r.conclusion, r.reasons, r.target, r.observations,
+           r.finished_at > clock_timestamp() - interval '{EXPLAIN_WINDOW}' AS recent,
+           round(extract(epoch FROM r.started_at - r.created_at) * 1000)::bigint AS queue_ms,
+           round(extract(epoch FROM r.finished_at - r.started_at) * 1000)::bigint AS execution_ms,
+           t.scenario_id, t.content IS NOT NULL AS generated, p.checks, p.blocks_if_missing,
+           k.kind, k.mode, k.first_run_id, k.version AS task_version, k.author_id,
+           e.status AS explanation, e.reason AS explanation_reason, e.text AS explanation_text
+    FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
+    JOIN qa.plans p ON p.task_id = r.task_id AND p.version = r.plan_version
+    JOIN qa.tasks k ON k.id = r.task_id LEFT JOIN qa.explanations e ON e.run_id = r.id
+    WHERE r.id = %s
+"""
+
+
+async def facts(conn, run_id):
+    row = await one(conn, FACTS, (run_id,))
     if not row:
         raise Error("not_found")
-    unmeasured = None if row["kind"] == "text" and not row["source_run_id"] else 0
     attempts = await many(conn, """
         SELECT id, run_id, scenario_id, number, status, result, started_at, finished_at, duration_ms,
                assertion_id, expected, actual, category, reasons, steps, omission
@@ -210,6 +218,72 @@ async def report(conn, run_id):
         row["checks"], attempts, finished=row["status"] == "finished", blocking=row["blocks_if_missing"],
         present=verdict.available(row["checks"], row["scenario_id"], row["generated"], SCENARIOS),
     )
+    return row, attempts, results
+
+
+def checked_step(attempt):
+    if not attempt["assertion_id"]:
+        return None
+    marker = re.compile(rf"\d+\. {re.escape(attempt['assertion_id'])} ")
+    found = [index for index, step in enumerate(attempt["steps"], 1) if marker.match(step)]
+    return found[0] if len(found) == 1 else None
+
+
+def failures(checks, attempts, results):
+    causes = {row["scenario_id"]: row["category"] for row in results}
+    items = []
+    for scenario in verdict.required(checks):
+        own = [item for item in attempts if item["scenario_id"] == scenario
+               and item["status"] == "finished" and item["result"] != "passed"]
+        for attempt in sorted(own, key=lambda item: item["number"]):
+            items.append({"scenario_id": scenario, "attempt_id": attempt["id"], "number": attempt["number"],
+                          "cause": causes.get(scenario), "step": checked_step(attempt)})
+    return items
+
+
+def human_review(results):
+    return any(row["category"] == "unknown" for row in results)
+
+
+def ineligible(row, attempts):
+    if row["kind"] != "text" or row["first_run_id"] != row["id"] or row["source_run_id"]:
+        return "not_first_run"
+    if row["status"] == "cancelled":
+        return "cancelled"
+    if row["status"] != "finished":
+        return "unfinished"
+    if row["conclusion"] not in ("fail", "blocked"):
+        return "passed" if row["conclusion"] == "pass" else "stale"
+    stale, unconfirmed = verdict.version(row["observations"], row["target"]["commit_sha"])
+    if not row["observations"] or stale or unconfirmed or any(
+            item["result"] == "stale" or verdict.INTERRUPTED in item["reasons"] or verdict.UNCONFIRMED in item["reasons"]
+            for item in attempts):
+        return "unreliable"
+    required = set(verdict.required(row["checks"]))
+    if not any(item["scenario_id"] in required and item["status"] == "finished" and item["result"] == "failed"
+               and item["category"] == "assertion" for item in attempts):
+        return "no_violation"
+    if not row["recent"]:
+        return "expired"
+    return None
+
+
+def explanation_state(row, attempts):
+    if row["explanation"] == "accepted":
+        return "ready", None
+    if row["explanation"] == "failed":
+        return "failed", row["explanation_reason"]
+    if row["explanation"] == "requested" or row["explanation"] == "waiting" and not ineligible(row, attempts):
+        return "pending", None
+    return "none", None
+
+
+async def report(conn, run_id):
+    row, attempts, results = await facts(conn, run_id)
+    unmeasured = None if row["kind"] == "text" and not row["source_run_id"] else 0
+    state, reason = explanation_state(row, attempts)
+    analysis = {"human_review": human_review(results), "failures": failures(row["checks"], attempts, results),
+                "explanation_state": state, "explanation_reason": reason}
     for attempt in attempts:
         del attempt["omission"]
     files = await many(conn, """
@@ -227,8 +301,10 @@ async def report(conn, run_id):
         FROM qa.model_calls WHERE task_id = %s AND state NOT IN ('reserved', 'cancelled') ORDER BY id
     """, (row["task_id"],))
     costs = [call["cost_usd"] for call in calls]
+    text = row["explanation_text"] if state == "ready" else None
     return Report(
-        run_id=run_id, attempts=attempts, results=results, files=files, explanation=None,
+        run_id=run_id, attempts=attempts, results=results, files=files,
+        explanation=REDACTED if text and unsafe(text) else text, analysis=analysis,
         usage={"calls": calls, "cost_usd": None if None in costs else sum(costs),
                "chat": [] if row["scenario_id"] == "chat-reply" else None},
         timing={"queue_ms": row["queue_ms"], "generation_ms": unmeasured, "execution_ms": row["execution_ms"],

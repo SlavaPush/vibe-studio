@@ -324,12 +324,28 @@ class Timing(Model):
     human_wait_ms: int | None
 
 
+class Failure(Model):
+    scenario_id: Scenario
+    attempt_id: AttemptId
+    number: Literal[1, 2]
+    cause: Literal["product", "test", "environment", "unknown"] | None
+    step: PositiveInt | None
+
+
+class Analysis(Model):
+    human_review: bool
+    failures: list[Failure]
+    explanation_state: Literal["none", "pending", "ready", "failed"]
+    explanation_reason: Annotated[str, Field(pattern=r"^[a-z][a-z_]{0,63}$")] | None
+
+
 class Report(Model):
     run_id: RunId
     attempts: list[Attempt]
     results: list[ScenarioResult]
     files: list[Evidence]
-    explanation: str | None
+    explanation: Annotated[str, Field(min_length=1, max_length=500)] | None
+    analysis: Analysis
     usage: Usage
     timing: Timing
 

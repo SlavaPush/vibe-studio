@@ -214,7 +214,7 @@ def test_expiry_and_registry_timeout(user, db):
 def test_permissions_and_migration(db):
     assert db.execute("SELECT name FROM qa.migrations ORDER BY name").fetchall() == [
         ("0001_qa",), ("0002_queue",), ("0003_results",), ("0004_model_calls",), ("0005_research",),
-        ("0006_planning",), ("0007_tests",), ("0008_flow",),
+        ("0006_planning",), ("0007_tests",), ("0008_flow",), ("0009_explanations",),
     ]
     assert db.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_owner'").fetchone() == (False,)
     assert db.execute("""
@@ -262,6 +262,11 @@ def test_permissions_and_migration(db):
         ("qa_runner", "UPDATE qa.tasks SET suspension_seq = 0"), ("qa_runner", "UPDATE qa.tasks SET text = 'x'"),
         ("qa_runner", "UPDATE qa.plans SET approved_by = NULL"), ("qa_runner", "UPDATE qa.plans SET criteria = '[]'"),
         ("qa_runner", "UPDATE qa.plans SET blocks_if_missing = '{}'"),
+        ("qa_api", "INSERT INTO qa.explanations (run_id, task_id) VALUES ('run_x', 'tsk_x')"),
+        ("qa_api", "UPDATE qa.explanations SET status = 'skipped'"), ("qa_api", "DELETE FROM qa.explanations"),
+        ("qa_runner", "DELETE FROM qa.explanations"), ("qa_runner", "UPDATE qa.explanations SET created_at = now()"),
+        ("qa_runner", "UPDATE qa.explanations SET run_id = 'run_x'"),
+        ("qa_runner", "INSERT INTO qa.explanations (run_id, task_id, status) VALUES ('run_x', 'tsk_x', 'accepted')"),
     ):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             registry.run(role, query)
