@@ -76,6 +76,25 @@ export function taskUrl(id: string): string {
   return '#/tasks/' + encodeURIComponent(id)
 }
 
+export function focusSection(id: string) {
+  const section = document.getElementById(id)
+  section?.focus({ preventScroll: true })
+  section?.scrollIntoView?.({ block: 'start' })
+}
+
+export function focusWhenUnavailable(id?: string) {
+  return (control: HTMLElement | null) => {
+    if (!control || !id) return
+    return () => {
+      if (control !== document.activeElement) return
+      queueMicrotask(() => {
+        if (control.isConnected && !control.matches(':disabled')) return
+        if (document.activeElement === document.body || document.activeElement === control) focusSection(id)
+      })
+    }
+  }
+}
+
 export function qaUrl(value: string | undefined): string | null {
   if (!value || /[\\\s]/.test(value) || !/^https?:\/\/[^/?#]/i.test(value)) return null
   try {

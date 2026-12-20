@@ -213,6 +213,26 @@ describe('TaskCard: PR задачи', () => {
     expect(screen.getByText('Решение агента для другой редакции')).toBeInTheDocument()
   })
 
+  it.each(['approved', 'changes_requested'] as const)('сохраняет фокус ссылки PR после решения владельца %s', (state) => {
+    fakeApi()
+    const { rerender } = renderCard(maria, server)
+    fireEvent.click(screen.getByRole('button', { name: 'Как проходит проверка PR' }))
+    expect(screen.getByRole('heading', { name: 'Проверка PR' })).toHaveFocus()
+    const owner = screen.getByRole('region', { name: 'Одобрение владельца' })
+    const link = within(owner).getByRole('link', { name: 'PR #7' })
+    link.focus()
+    rerender({
+      ...server,
+      status: state === 'approved' ? 'awaiting_integration' : 'failed',
+      merge_pending: state === 'approved',
+      owner_review: { state, head_sha: server.head_sha as string, login: 'owner', comment: null },
+      version: server.version + 1,
+    })
+    expect(link).toHaveFocus()
+    expect(owner).toHaveTextContent(state === 'approved' ? 'одобрил версию' : 'отклонил изменения')
+    expect(screen.queryByRole('heading', { name: 'Нужно решение владельца' })).not.toBeInTheDocument()
+  })
+
   it('при смене редакции скрывает старый отчёт до получения нового, различает commit и требования', async () => {
     const api = fakeApi()
     const endpoint = 'GET /api/tasks/' + server.id + '/checks'
@@ -379,6 +399,16 @@ describe('TaskCard: PR задачи', () => {
 })
 
 describe('TaskCard: действия', () => {
+  it('не переносит фокус, если пользователь перешёл к описанию версии до обновления', async () => {
+    const { rerender } = renderCard(maria, { ...developing, status: 'awaiting_spec_approval' })
+    screen.getByRole('button', { name: 'Утвердить требования' }).focus()
+    const versions = screen.getByRole('button', { name: 'Версии и идентификаторы' })
+    versions.focus()
+    rerender({ ...developing, version: developing.version + 1 })
+    await Promise.resolve()
+    expect(versions).toHaveFocus()
+  })
+
   it('владелец отменяет задачу только после подтверждения в диалоге', async () => {
     const api = fakeApi()
     api.on('POST /api/tasks/tsk_101/decisions', { decision_id: 'dec_1' })
@@ -388,6 +418,7 @@ describe('TaskCard: действия', () => {
     expect(api.count('POST /api/tasks/tsk_101/decisions')).toBe(0)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Отменить задачу' }))
     await screen.findByText('Решение записано.')
+    await waitFor(() => expect(screen.getByText('Решение записано.').closest('section')).toHaveFocus())
     const [body] = api.bodies('POST /api/tasks/tsk_101/decisions') as Record<string, unknown>[]
     expect(body.decision).toBe('cancel')
     expect(body.expected_version).toBe(developing.version)
@@ -1187,11 +1218,22 @@ describe('ReleaseQueue', () => {
     expect(screen.getByText(halted.blocked_reason)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Возобновить выпуск' }))
     const dialog = await screen.findByRole('alertdialog', { name: `Возобновить выпуск ${pending.id}?` })
+    expect(dialog).toHaveTextContent('Factory вернёт выпуск в очередь.')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Возобновить выпуск' }))
     await screen.findByText('Решение записано.')
+    await waitFor(() => expect(screen.getByText('Остановлен').parentElement).toHaveFocus())
     const [body] = api.bodies(`POST /api/releases/${pending.id}/decisions`) as Record<string, unknown>[]
     expect(body).toMatchObject({ decision: 'resume_releases', expected_version: pending.version })
     expect(body).not.toHaveProperty('fix_sha')
+  })
+
+  it('возвращает фокус к выпуску, если другой администратор уже возобновил его', async () => {
+    const api = fakeApi()
+    const { rerender } = renderQueue(admin, [{ ...pending, blocked_reason: 'Остановлен выпуск.' }])
+    screen.getByRole('button', { name: 'Возобновить выпуск' }).focus()
+    rerender([{ ...pending, version: pending.version + 1 }])
+    await waitFor(() => expect(screen.getByText('Ждёт очереди').parentElement).toHaveFocus())
+    expect(api.calls).toHaveLength(0)
   })
 
   it('после возобновления кнопка неактивна до новой версии кандидата', async () => {

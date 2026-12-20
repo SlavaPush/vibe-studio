@@ -90,7 +90,7 @@ function Waiting({ task, participant, readOnly, releases }: Pick<TaskStackProps,
           </>
         )}
       </div>
-      <a className="textlink" href={taskUrl(task.id)}>
+      <a className="textlink" href={taskUrl(task.id) + (spec ? '/spec' : '')}>
         {spec ? 'К требованиям' : 'Открыть задачу'}<Icon name="arrow" />
       </a>
     </div>
@@ -165,7 +165,7 @@ export function TaskStack({ tasks, slots, pulses, participant, releases, queue, 
               {entries.map((task) => (
                 <tr key={task.id}>
                   <th scope="row">
-                    <a href={taskUrl(task.id)} className="rowlink" title={task.title}>{task.title}</a>
+                    <a id={`task-link-${task.id}`} href={taskUrl(task.id)} className="rowlink" title={task.title}>{task.title}</a>
                     {task.status === 'rejected' && <p className="summary">{task.rejection_reason}</p>}
                     {(task.status === 'failed' || task.status === 'needs_attention') && (
                       <p className="summary">{task.halt_reason || failureLabel(task)}</p>
