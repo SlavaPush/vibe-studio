@@ -48,6 +48,7 @@ jobs:
         with:
           enable-cache: true
           working-directory: vibe-studio/apps/factory/api
+      - run: docker pull postgres:17-alpine
       - run: uv sync --locked
       - run: uv run pytest
 
