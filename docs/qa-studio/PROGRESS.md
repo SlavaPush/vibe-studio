@@ -84,7 +84,7 @@
 | `UX-1` Аудит и макеты | готово | 20.12.2026. [Решения по интерфейсу](UX-1.md) сохранены в `9b8f9e5`. [Приёмка](#приёмка-ux-1). |
 | `UX-2` Интерфейс обеих панелей | готово | 20.12.2026. [Реализация](#приёмка-ux-2) `ffcd6db`, [исправления](#приёмка-ux-3) `1e0955c` и слияние `ef17286` в `docs/qa-studio`. Прошли 407 тестов. |
 | `UX-3` Независимая приёмка интерфейса | готово | 20.12.2026. Независимый проверяющий и Dot [подтвердили исправления](#приёмка-ux-3) в `1e0955c`. [Функциональный долг Office](#функциональный-долг-office) открыт отдельно. |
-| `REN-1` Переименование в Vibe Factory | в работе | 20.12.2026. См. [запись передачи](#ren-1-переименование-в-vibe-factory). |
+| `REN-1` Переименование в Vibe Factory | готово | 20.12.2026, `vibe-studio` `d9e181a`, слияние `7f42ae4`; `vibe-chat-app` `7e3c4cb`, слияние `deb853f`. [Приёмка `REN-1`](#приёмка-ren-1). На `stage` версия 6 |
 
 ## Решения владельца
 
@@ -597,15 +597,38 @@
 Следующее действие
 ```
 
-### `REN-1` «Переименование в Vibe Factory»
+## Приёмка `REN-1`
 
-20.12.2026, в работе. Выполняет сессия Claude «GitHub и переименование» по прямому поручению владельца в окне между `QA-4.1` и `QA-4.2`. Основные сессии Codex и Claude уведомлены и до завершения не меняют `vibe-studio` и `vibe-chat-app`.
+20.12.2026. Vibe Office переименован в Vibe Factory, «офис» и Back-office в «фабрику агентов». Выполнила сессия Claude «GitHub и переименование» по поручению владельца между `QA-4.1` и `QA-4.2`. Таблица замен: `final-project/VIBE_FACTORY_RENAME_MAP.md`.
 
-Репозитории: `vibe-studio`, ветка `ren-1-vibe-factory` от `docs/qa-studio` `c0d5581`, рабочая копия `final-project/worktrees/ren-1/vibe-studio`. `vibe-chat-app`, ветка `ren-1-vibe-factory` от `main` `97d4bc9`, рабочая копия `final-project/worktrees/ren-1/vibe-chat-app`. `vibe-chat-e2e` `690ac9e` не меняется. Журнал ведётся в основной рабочей копии `vibe-studio`.
+### Что изменено
 
-Объём и таблица замен: `final-project/VIBE_FACTORY_RENAME_MAP.md`. Порядок: замена идентификаторов, русские тексты, тесты, обновление стенда (база, сборка `stage`, узел `factory.test`), слияние, отправка в GitHub.
+1. `vibe-studio`, коммит `d9e181a`, слияние в `docs/qa-studio` `7f42ae4`. Каталог `apps/office` стал `apps/factory`. Переменные `OFFICE_*` стали `FACTORY_*`, cookie `factory_session`, ветки задач `factory/*`, проверка `factory-paths`, trailer `Factory-Role`, `Factory-Round`, `Factory-Rework`, автор коммитов `vibe-factory`, образ `vibe-factory-sandbox:p4`, slug GitHub App по умолчанию `vibe-factory`, узел `factory.test`.
+2. Реестр доступа: роль PostgreSQL `factory`, значения `app = 'factory'` и `source = 'factory'`, столбец `last_login_factory`. Файлы `0001_access.sql` и `0002_environments.sql` изменены на месте. Существующую базу преобразует миграция `0006_factory_rename.sql`, роль переименовывает `infra/local/prepare-db.sql`.
+3. `vibe-chat-app`, коммит `7e3c4cb`, слияние в `main` `deb853f`. Каталоги `apps/chat/web/e2e/factory` и `apps/chat/api/tests/factory`, workflow `factory-paths.yml`, правило `factory-paths` в `rulesets/main.json`. Workflow читает политику из `vibe-studio` `d9e181a`.
+4. Записи этого журнала и `AUDIT.md` о завершённых подэтапах сохранены с прежними названиями. В них обновлены только пути в ссылках.
 
-Следующее действие: выполнить замену в рабочих копиях и пройти тесты.
+### Проверки
+
+1. В отслеживаемых файлах двух репозиториев нет `office` и «офис», кроме этого журнала, `AUDIT.md`, миграции `0006_factory_rename.sql`, условия в `prepare-db.sql` и одной поясняющей строки плана.
+2. Фабрика: `uv run pytest` с `FACTORY_TEST_POSTGRES_URL`, 1507 прошли, 10 тестов с Docker пропущены. Панель фабрики: `npm run lint`, 282 теста, `npm run build`.
+3. QA Studio: API 324, контракт 9, инфраструктура 27, реестр 73, панель 125 с `npm run lint` и `npm run build`. Исполнитель: 95 из 96 при первом запуске, параллельно с набором фабрики. `test_research.Access.test_cancel_while_waiting` получил `lost` вместо `cancelled`. Два отдельных повтора этого теста прошли.
+4. Чат в `vibe-chat-app`: API 322 на отдельной PostgreSQL, интерфейс 230, `npm run lint`, `npm run build`.
+5. Миграция `0006_factory_rename` проверена на копии базы стенда в отдельном контейнере: 352 события сохранены, в ограничениях и функциях схем `access` и `environments` нет `office`, права на функции сохранены.
+
+### Стенд
+
+1. Перед изменением снята копия базы командой `pg_dumpall`. `docker compose run --rm prepare-db` переименовал роль и применил `0006_factory_rename`.
+2. Из `git archive deb853f apps/chat` собран образ `vibe-chat:deb853f59e7f5cc179d0a133380566ff731f6a51`. Обновлён только контейнер `stage`. `/api/version` возвращает `deb853f`. Команда `env` админки с `--base 97d4bc9` зарегистрировала версию 6. У `demo-a` сохранились версия 4 и `b2fdf51`.
+3. `build-chat.sh` читает `CHAT_SHA` из `.env` и не учитывает значение из окружения. При первой попытке скрипт повторно собрал образ `b2fdf51` из кеша, идентификатор образа совпал с работающим `demo-a`. Образ `stage` собран теми же командами вручную.
+
+### Не проверено и ограничения
+
+1. Попытка `smoke` на версии 6 не выполнялась: очередь запущена другой сессией и не останавливалась. Отличие `deb853f` от `97d4bc9` ограничено тестами `e2e`, `tests`, `.github` и документацией.
+2. Тесты фабрики с Docker (`FACTORY_TEST_DOCKER`) и Playwright чата не запускались.
+3. Фабрика не распознаёт прежние trailer `Office-*`, автора `back-office` и ветки `office/*`. Совместимость не добавлялась: фабрика на новой базе прежнюю историю не обрабатывает.
+4. Прежняя копия чата в `apps/chat` репозитория `vibe-studio` изменена вместе с фабрикой: столбцы `factory_role` и `factory_used_at`, каталоги тестов. Причина: фабрика читает эти столбцы до `QA-5.1`.
+5. За владельцем: запись `factory.test` в `/etc/hosts`, переименование `OFFICE_DATABASE_URL` и `OFFICE_CODES_DATABASE_URL` в локальном `apps/factory/.env`, создание GitHub App `vibe-factory`.
 
 ## Приёмка `QA-4.1`
 
