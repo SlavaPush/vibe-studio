@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiRequestError, asApiError, getReport } from '@/api/client'
 import type { Report, Run } from '@/api/types'
+import { POLL_MS } from '@/lib/use-live'
 
 export interface ReportProps {
   run: Run
@@ -12,6 +13,7 @@ export function useRunReport({ run, tick, onLoaded }: ReportProps) {
   const [report, setReport] = useState<Report | null>(null)
   const [error, setError] = useState<ApiRequestError | null>(null)
   const [again, setAgain] = useState(0)
+  const reload = useCallback(() => setAgain((value) => value + 1), [])
   const notify = useRef(onLoaded)
 
   useEffect(() => {
@@ -20,6 +22,7 @@ export function useRunReport({ run, tick, onLoaded }: ReportProps) {
 
   useEffect(() => {
     let active = true
+    let timer: ReturnType<typeof setTimeout> | undefined
     getReport(run.id).then(
       (value) => {
         if (!active) return
@@ -34,6 +37,7 @@ export function useRunReport({ run, tick, onLoaded }: ReportProps) {
         setReport(value)
         setError(null)
         notify.current(value)
+        if (value.analysis?.explanation_state === 'pending') timer = setTimeout(reload, POLL_MS)
       },
       (failure: unknown) => {
         const problem = asApiError(failure)
@@ -42,9 +46,9 @@ export function useRunReport({ run, tick, onLoaded }: ReportProps) {
     )
     return () => {
       active = false
+      clearTimeout(timer)
     }
-  }, [run.id, tick, again])
+  }, [run.id, tick, again, reload])
 
-  const reload = useCallback(() => setAgain((value) => value + 1), [])
   return { report, error, reload }
 }

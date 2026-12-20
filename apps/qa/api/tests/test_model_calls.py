@@ -16,7 +16,7 @@ from psycopg.types.json import Jsonb
 from access.tests import test_registry as registry
 from apps.qa.changes.rules import select_checks
 from apps.qa.changes.tests.test_rules import changes
-from app import actions, generator, model_calls, planner, providers
+from app import actions, explain, generator, model_calls, planner, providers
 from app.errors import Error
 from conftest import STAGE_SHA
 
@@ -674,7 +674,7 @@ def schema_nodes(node, depth=1):
 
 @pytest.mark.parametrize("schema,limit", [
     (planner.SCHEMA, planner.MAX_TOKENS), (generator.RESEARCH_SCHEMA, generator.RESEARCH_TOKENS),
-    (generator.SCHEMA, generator.MAX_TOKENS),
+    (generator.SCHEMA, generator.MAX_TOKENS), (explain.SCHEMA, explain.MAX_TOKENS),
 ])
 def test_step_schemas_follow_strict_output_rules(schema, limit):
     providers.validator(schema)

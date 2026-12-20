@@ -677,6 +677,7 @@ async def start_once(conn, task_id, lease_no):
         try:
             async with conn.transaction():
                 await actions.enqueue(conn, author, run_id, test["id"], Jsonb(plan["target"]), test["scenario_id"])
+                await conn.execute("INSERT INTO qa.explanations (run_id, task_id) VALUES (%s, %s)", (run_id, task.id))
                 if not await one(conn, """
                     SELECT 1 FROM qa.tasks WHERE id = %s AND lease_no = %s AND lease_until > clock_timestamp()
                 """, (task.id, lease_no)):

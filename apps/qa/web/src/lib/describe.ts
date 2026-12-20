@@ -1,4 +1,4 @@
-import type { EnvironmentName, EnvironmentState, Overview, Run, StageRequest } from '@/api/types'
+import type { Attempt, EnvironmentName, EnvironmentState, Overview, Report, Run, StageRequest } from '@/api/types'
 import { ENVIRONMENT_STATUS, REASON, QUEUE_KIND, shortSha } from '@/lib/labels'
 
 export function environmentLabel(state: EnvironmentState): string {
@@ -32,4 +32,9 @@ export function waitingReason(run: Run, overview: Overview | null): string | nul
 
 export function reasonText(reason: string): string {
   return REASON[reason] ?? reason
+}
+
+export function attemptFailure(report: Report, attempt: Attempt) {
+  return report.analysis?.failures.find((item) => item.attempt_id === attempt.id
+    && item.scenario_id === attempt.scenario_id && item.number === attempt.number)
 }

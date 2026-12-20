@@ -296,6 +296,7 @@
   .restart { margin-top: 1.18rem; border-top: 1px solid var(--line); padding-top: 1.18rem }
   .restart p { margin-bottom: .85rem; color: var(--muted); font-size: .88rem }
   .fold ol { list-style: decimal; padding-left: 1.35rem; margin-top: .65rem; font-size: .92rem; display: grid; gap: .45rem; color: var(--body) }
+  .fold ol.numbered-steps { list-style: none; padding-left: 0 }
   .proofs .sectionhead { margin-bottom: .45rem }
   .file { font-weight: 560 }
   .file .summary { margin-left: auto; font-weight: 400 }

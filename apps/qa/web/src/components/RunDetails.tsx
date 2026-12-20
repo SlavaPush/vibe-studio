@@ -5,14 +5,14 @@ import { Icon } from '@/components/Icon'
 import { RunCancel, RunRepeat } from '@/components/RunActions'
 import { Conclusion } from '@/components/RunHistory'
 import { useRunReport } from '@/lib/use-report'
-import { ReportBody, ReportStatus } from '@/components/RunReport'
+import { AttemptSteps, ReportBody, ReportExplanation, ReportStatus } from '@/components/RunReport'
 import type { CardData } from '@/components/TaskCard'
 import { CopyLine, Dialog, PageTitle } from '@/components/Workspace'
-import { reasonText, waitingReason } from '@/lib/describe'
+import { attemptFailure, reasonText, waitingReason } from '@/lib/describe'
 import { runPath, taskPath, taskTitle, utcTime } from '@/lib/history'
 import {
   ATTEMPT_CATEGORY, ATTEMPT_RESULT, ATTEMPT_STATUS, CONCLUSION, OBSERVATION_PHASE, RUN_STATUS, SCENARIO_RESULT,
-  TASK_STATUS, formatDuration, formatTime, shortSha,
+  SCENARIO_CATEGORY, TASK_STATUS, formatDuration, formatTime, shortSha,
 } from '@/lib/labels'
 import { canRepeat, runActive } from '@/lib/permissions'
 
@@ -77,13 +77,16 @@ function VersionDialog({ run }: { run: Run }) {
 const observedText = (value: string | null) => value === null ? 'Нет данных' : value === '' ? 'Пустая строка' : value
 
 function AttemptDetails({ attempt, report, test, onStale }: Details & { attempt: Attempt }) {
+  const failure = attemptFailure(report, attempt)
+  const step = failure?.step
+  const checked = step && attempt.steps[step - 1] ? step : null
   const assertion = test?.scenario_id === attempt.scenario_id
     ? test.assertions.find((item) => item.assertion_id === attempt.assertion_id)
     : null
   const failed = attempt.result === 'failed'
   const passed = attempt.result === 'passed'
   const status = attempt.result ? ATTEMPT_RESULT[attempt.result] : ATTEMPT_STATUS[attempt.status]
-  const category = attempt.category && ATTEMPT_CATEGORY[attempt.category]
+  const category = attempt.category && attempt.category !== failure?.cause && ATTEMPT_CATEGORY[attempt.category]
   const files = report.files.filter((file) => file.attempt_id === attempt.id)
   const discrepancy = failed && (attempt.category === 'assertion' || attempt.assertion_id)
   return (
@@ -91,14 +94,18 @@ function AttemptDetails({ attempt, report, test, onStale }: Details & { attempt:
       <div className="flagrow">
         <h2>
           {discrepancy ? 'Расхождение' : 'Результат попытки'}
-          {assertion && ` на шаге ${assertion.step}`}
+          {checked && ` на шаге ${checked}`}
           {attempt.assertion_id && <> <code>{attempt.assertion_id}</code></>}
         </h2>
         <span className={`signal ${failed ? 'bad' : passed ? 'good' : 'warn'}`}>
           <Icon name={failed ? 'bad' : passed ? 'good' : 'alert'} />Попытка {attempt.number} {status.toLowerCase()}
         </span>
       </div>
-      <p>{assertion?.condition || [attempt.scenario_id, category, ...attempt.reasons.map(reasonText)].filter(Boolean).join(' · ')}</p>
+      <p>
+        {failure?.cause && <strong className="block">Итог сценария · {SCENARIO_CATEGORY[failure.cause]}</strong>}
+        {assertion ? `Критерий · ${assertion.condition}` : [category, ...attempt.reasons.map(reasonText)].filter(Boolean).join(' · ')}
+        {discrepancy && !checked && ' Номер шага не установлен.'}
+      </p>
       {(failed || attempt.expected !== null || attempt.actual !== null) && (
         <div className="comparison">
           <div><span>Ожидалось</span><strong>{observedText(attempt.expected)}</strong></div><Icon name="arrow" />
@@ -106,9 +113,10 @@ function AttemptDetails({ attempt, report, test, onStale }: Details & { attempt:
         </div>
       )}
       <details className="fold steps">
-        <summary>Шаги попытки · {formatDuration(attempt.duration_ms)}</summary>
+        <summary>{failure ? 'Шаги воспроизведения' : 'Шаги попытки'} · {formatDuration(attempt.duration_ms)}</summary>
         <p>Сценарий {attempt.scenario_id} · {ATTEMPT_STATUS[attempt.status]}</p>
-        {attempt.steps.length ? <ol>{attempt.steps.map((step, index) => <li key={index}>{step}</li>)}</ol> : <p>Шаги не записаны.</p>}
+        <AttemptSteps attempt={attempt} step={checked} />
+        {assertion && attempt.reasons.length > 0 && <p>{attempt.reasons.map(reasonText).join(' · ')}</p>}
         <CopyLine label="ID попытки" value={attempt.id} />
       </details>
       <Proofs files={files} number={attempt.number} onStale={onStale} />
@@ -153,7 +161,7 @@ function Scenarios({ data, run, ...details }: Details & { data: CardData; run: R
       })}</ul>
       {selected && (
         <Dialog title={name(selected)} open onClose={() => setSelected(undefined)} wide>
-          {result && <p>{[SCENARIO_RESULT[result.result], ...result.reasons.map(reasonText)].join(' · ')}</p>}
+          {result && <p>{[SCENARIO_RESULT[result.result], ...(result.flaky ? ['Нестабильный результат'] : []), ...result.reasons.map(reasonText)].join(' · ')}</p>}
           {attempts.length ? attempts.map((attempt) => (
             <AttemptDetails key={attempt.id} attempt={attempt} {...details} />
           )) : <p>Попыток нет.</p>}
@@ -202,7 +210,7 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
         <div>
           <PageTitle title={title} />
           <div className="meta">
-            <Icon name="database" />{run.target.environment} · Версия {run.target.version_no} · <code>{shortSha(run.target.commit_sha)}</code> ·
+            <Icon name="database" />{run.target.environment} · Версия {run.target.version_no} · Ожидаемый SHA <code>{shortSha(run.target.commit_sha)}</code> ·
             <span>{utcTime(run.created_at)} UTC</span>
           </div>
         </div>
@@ -229,6 +237,7 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
           {problem && report
             ? <AttemptDetails attempt={problem} report={report} test={test} onStale={reload} />
             : <Status run={run} data={data} />}
+          {report && <ReportExplanation report={report} />}
           {report && <Scenarios data={data} run={run} report={report} test={test} onStale={reload} />}
         </div>
         <aside className="panel pad about">

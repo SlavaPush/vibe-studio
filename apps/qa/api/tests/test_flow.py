@@ -318,6 +318,7 @@ def test_mock_answers_follow_purpose_and_clarification(tmp_path):
         {"match": "текст задачи", "answers": [{"answer": {"kind": "plan"}}]},
         {"purpose": "research", "match": "критерий", "answers": [{"answer": {"step": 0}}, {"answer": {"step": 1}}]},
         {"purpose": "verify", "match": "критерий", "answers": [{"answer": {"accepted": True}}]},
+        {"purpose": "explain", "match": "a6", "answers": [{"answer": {"summary": "Пояснение"}}]},
     ]
     path = tmp_path / "answers.json"
     path.write_text(json.dumps({"rules": rules}, ensure_ascii=False))
@@ -334,7 +335,8 @@ def test_mock_answers_follow_purpose_and_clarification(tmp_path):
         assert asyncio.run(ask({"criteria": criteria, "clarification": clarification})) == {"step": 1 if number else 0}
     assert asyncio.run(ask({"file": "", "criteria": criteria})) == {"accepted": True}
     assert asyncio.run(ask({"task": "Текст задачи", "history": []})) == {"kind": "plan"}
-    path.write_text(json.dumps({"rules": [{"purpose": "explain", "match": "x", "answers": [{"answer": {}}]}]}))
+    assert asyncio.run(ask({"failures": [{"attempts": [{"assertion_id": "a6"}]}]})) == {"summary": "Пояснение"}
+    path.write_text(json.dumps({"rules": [{"purpose": "start", "match": "x", "answers": [{"answer": {}}]}]}))
     with pytest.raises(SystemExit):
         planner.load_mock(path)
 

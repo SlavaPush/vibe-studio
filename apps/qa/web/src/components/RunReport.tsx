@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 're
 import { ApiRequestError, asApiError, downloadFile, fileUrl } from '@/api/client'
 import type { Attempt, Evidence, Report, Run, ScenarioResult } from '@/api/types'
 import { Button, Muted } from '@/components/ui'
-import { reasonText } from '@/lib/describe'
+import { attemptFailure, reasonText } from '@/lib/describe'
 import {
   ATTEMPT_CATEGORY,
   ATTEMPT_RESULT,
@@ -237,7 +237,21 @@ function Files({ caption, files, onStale }: { caption: string; files: Evidence[]
   )
 }
 
-export function AttemptItem({ attempt, files, onStale }: { attempt: Attempt; files: Evidence[]; onStale: () => void }) {
+export function AttemptSteps({ attempt, step }: { attempt: Attempt; step?: number | null }) {
+  if (!attempt.steps.length) return <>Шаги не записаны.</>
+  const numbered = attempt.steps.every((line) => /^\d+\. /.test(line))
+  return (
+    <ol className={numbered ? 'numbered-steps' : 'list-decimal pl-5'} aria-label={`Шаги: сценарий ${attempt.scenario_id}, попытка ${attempt.number}`}>
+      {attempt.steps.map((line, index) => (
+        <li key={index}>{index + 1 === step ? <strong>{line} · Проверенное утверждение</strong> : line}</li>
+      ))}
+    </ol>
+  )
+}
+
+function AttemptItem({ attempt, report, onStale }: { attempt: Attempt; report: Report; onStale: () => void }) {
+  const failure = attemptFailure(report, attempt)
+  const files = report.files.filter((file) => file.attempt_id === attempt.id)
   const showCheck = attempt.result !== 'passed' || attempt.assertion_id !== null || attempt.expected !== null || attempt.actual !== null
   const title = `Сценарий ${attempt.scenario_id}, попытка ${attempt.number}`
   return (
@@ -261,19 +275,12 @@ export function AttemptItem({ attempt, files, onStale }: { attempt: Attempt; fil
           </>
         )}
         <Field name="Категория">{attempt.category ? (ATTEMPT_CATEGORY[attempt.category] ?? attempt.category) : NOT_SET}</Field>
+        {failure?.cause && <Field name="Причина по сценарию">{SCENARIO_CATEGORY[failure.cause]}</Field>}
         <Field name="Причины">
           <Reasons reasons={attempt.reasons} />
         </Field>
         <Field name="Шаги">
-          {attempt.steps.length === 0 ? (
-            'не записаны'
-          ) : (
-            <ol className="list-decimal pl-5" aria-label={`Шаги: ${title.toLowerCase()}`}>
-              {attempt.steps.map((step, index) => (
-                <li key={index}>{step}</li>
-              ))}
-            </ol>
-          )}
+          <AttemptSteps attempt={attempt} step={failure?.step} />
         </Field>
       </dl>
       <Files caption={`Файлы: ${title.toLowerCase()}`} files={files} onStale={onStale} />
@@ -301,7 +308,7 @@ function Attempts({ report, run, onStale }: { report: Report; run: Run; onStale:
             <AttemptItem
               key={attempt.id}
               attempt={attempt}
-              files={report.files.filter((file) => file.attempt_id === attempt.id)}
+              report={report}
               onStale={onStale}
             />
           ))}
@@ -416,6 +423,38 @@ export function ReportStatus({ report, error, reload }: ReturnType<typeof useRun
   )
 }
 
+const EXPLANATION_REASON: Record<string, string> = {
+  invalid_response: 'ответ модели не прошёл проверку',
+  result_not_saved: 'ответ получен, но не сохранён',
+  interrupted: 'обработка пояснения прервана',
+  access_unavailable: 'не удалось проверить доступ автора',
+  decision_not_allowed: 'условия для обращения к модели изменились',
+}
+
+export function ReportExplanation({ report }: { report: Report }) {
+  const analysis = report.analysis
+  if (!analysis || (!analysis.human_review && analysis.explanation_state === 'none')) return null
+  const { explanation_state: state, explanation_reason: reason } = analysis
+  return (
+    <div role="status" className="panel pad grid gap-2 text-sm">
+      {analysis.human_review && (
+        <p><strong>Нужен разбор человеком.</strong> Причина не установлена. Проверьте попытки и доказательства по сценарию.</p>
+      )}
+      {state === 'pending' && <p>Пояснение модели ещё не готово. Результаты проверки уже доступны.</p>}
+      {state === 'ready' && report.explanation && (
+        <div>
+          <strong>Пояснение модели</strong>
+          <p className="mt-1 whitespace-pre-line">{report.explanation}</p>
+          <Muted>Заключение основано на результатах проверки. Модель может ошибаться.</Muted>
+        </div>
+      )}
+      {state === 'failed' && (
+        <p>Пояснение модели недоступно{reason && ` · ${EXPLANATION_REASON[reason] ?? reasonText(reason)}`}. Результаты проверки сохранены.</p>
+      )}
+    </div>
+  )
+}
+
 export function ReportBody({ run, report, reload }: { run: Run; report: Report; reload: () => void }) {
   return (
     <>
@@ -439,6 +478,7 @@ export function RunReport(props: ReportProps) {
         Отчёт запуска {run.id}
       </h4>
       <ReportStatus {...state} />
+      {state.report && <ReportExplanation report={state.report} />}
       {state.report && <ReportBody run={run} report={state.report} reload={state.reload} />}
     </section>
   )

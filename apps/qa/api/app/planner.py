@@ -17,12 +17,13 @@ from psycopg.types.json import Jsonb
 from apps.qa.changes import reader
 from apps.qa.changes.reader import ChangesError
 from apps.qa.changes.rules import select_checks
-from app import actions, model_calls, queries
+from app import actions, explain, model_calls, queries
 from app.db import access_timeout, many, one
 from app.errors import Error
 from app.schemas import Plan
 
 JOBS = 3
+EXPLAIN_JOBS = 1
 LEASE = "15 seconds"
 BACKOFF = "5 seconds"
 CHECK_SECONDS = 5
@@ -34,7 +35,7 @@ ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 SOURCES = ("text", "answer", "catalog")
-PURPOSES = ("plan", "research", "verify")
+PURPOSES = ("plan", "research", "verify", "explain")
 SUPPORTED = (
     "Выбранная текстовая модель сохраняется после обновления вкладки.",
     "Неотправленный текст в поле «Сообщение» сохраняется после обновления вкладки.",
@@ -470,12 +471,25 @@ async def finish_cancellations(conn):
                 await actions.finish_cancel(conn, task, task.cancel.reason)
 
 
+async def explanation(context, item):
+    async with await connect(context.dsn) as conn:
+        try:
+            await explain.process(conn, context, item)
+        except Exception as error:
+            print(f"Ошибка пояснения {item['run_id']}: {type(error).__name__}", file=sys.stderr)
+            if not conn.closed and not conn.broken:
+                with suppress(Error, psycopg.Error):
+                    async with conn.transaction():
+                        await explain.fail(conn, item["run_id"], "internal_error")
+
+
 async def serve(context, stop: asyncio.Event):
     async with await connect(context.dsn) as conn:
         if not (await one(conn, "SELECT pg_try_advisory_lock(hashtext('qa.planner')) AS free"))["free"]:
             raise SystemExit("Обработчик планирования уже работает.")
         await conn.execute("UPDATE qa.tasks SET lease_until = NULL WHERE lease_until IS NOT NULL AND status = 'planning'")
         jobs = {}
+        explaining = {}
         next_check = 0
         loop = asyncio.get_running_loop()
         try:
@@ -483,6 +497,7 @@ async def serve(context, stop: asyncio.Event):
                 try:
                     if loop.time() >= next_check:
                         await model_calls.recover_calls(conn)
+                        await explain.recover(conn, explaining)
                         await check_waiting(conn)
                         await finish_cancellations(conn)
                         next_check = loop.time() + CHECK_SECONDS
@@ -492,9 +507,13 @@ async def serve(context, stop: asyncio.Event):
                         if not running.cancelled() and running.exception():
                             error = running.exception()
                             print(f"Ошибка планирования {task_id}: {type(error).__name__}", file=sys.stderr)
+                    for run_id in [key for key, running in explaining.items() if running.done()]:
+                        explaining.pop(run_id)
                     while len(jobs) < JOBS and (row := await claim(conn, jobs)):
                         jobs[row["id"]] = (row["lease_no"], asyncio.create_task(
                             job(context, row["id"], row["lease_no"], row["status"])))
+                    while len(explaining) < EXPLAIN_JOBS and (item := await explain.claim(conn, context.mode)):
+                        explaining[item["run_id"]] = asyncio.create_task(explanation(context, item))
                 except (Error, psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable):
                     print("Реестр или база недоступны. Повтор через секунду.", file=sys.stderr)
                     next_check = 0
@@ -503,12 +522,15 @@ async def serve(context, stop: asyncio.Event):
                 except TimeoutError:
                     pass
         finally:
-            for _, running in jobs.values():
-                running.cancel()
-            await asyncio.gather(*(running for _, running in jobs.values()), return_exceptions=True)
+            running = [task for _, task in jobs.values()] + list(explaining.values())
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
             if not conn.closed:
                 with suppress(Error, psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable):
                     await model_calls.recover_calls(conn)
+                with suppress(Error, psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable):
+                    await explain.recover(conn)
                 await conn.execute("SELECT pg_advisory_unlock(hashtext('qa.planner'))")
 
 
@@ -540,11 +562,12 @@ def mock_transport(rules):
         body = json.loads(request.content)
         anthropic = "messages" in body
         data = json.loads(body["messages"][0]["content"] if anthropic else body["input"])
-        purpose = "plan" if "task" in data else "research" if "clarification" in data else "verify"
+        purpose = "plan" if "task" in data else "research" if "clarification" in data \
+            else "explain" if "failures" in data else "verify"
         if purpose == "plan":
             latest = (data["history"][-1]["text"] if data["history"] else data["task"]).casefold()
         else:
-            latest = json.dumps(data["criteria"], ensure_ascii=False).casefold()
+            latest = json.dumps(data["failures" if purpose == "explain" else "criteria"], ensure_ascii=False).casefold()
         index = next((i for i, rule in enumerate(rules) if rule.get("purpose", "plan") == purpose
                       and rule["match"].casefold() in latest), None)
         if index is None:
