@@ -294,6 +294,24 @@ def write(path, rel, content="export {}\n"):
     return target
 
 
+def test_index_copy_preserves_mtime_for_same_size_edits(factory, app, owner, tmp_path):
+    [task_id] = factory.start_tasks(app, owner)
+    workspace = app.state.workspace
+    path = workspace.worktree_path(task_id)
+    index = path / git(path, "rev-parse", "--git-path", "index")
+    os.utime(index, (1, 1))
+    _, copied = workspace._index_copy(path, tmp_path)
+    assert copied.stat().st_mtime_ns == index.stat().st_mtime_ns
+
+    rel = "apps/chat/web/src/value.ts"
+    file = write(path, rel, "export const value = 1\n")
+    assert workspace.commit(task_id, "first value")
+    file.write_text("export const value = 2\n")
+    assert b"+export const value = 2" in workspace.diff(app.state.store.get_task(task_id))
+    assert workspace.commit(task_id, "second value")
+    assert git(path, "show", f"HEAD:{rel}") == "export const value = 2"
+
+
 def test_commit_updates_changed_files(factory, app, owner):
     [task_id] = factory.start_tasks(app, owner)
     store = app.state.store

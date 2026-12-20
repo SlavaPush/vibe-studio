@@ -463,7 +463,7 @@ class Workspace:
         real = path / self.git("rev-parse", "--git-path", "index", cwd=path)
         copy = directory / "index"
         if real.exists():
-            shutil.copyfile(real, copy)
+            shutil.copy2(real, copy)
         return real, copy
 
     def _check_change(self, path: Path, change: RawChange, env: dict[str, str], change_class: ChangeClass) -> None:
