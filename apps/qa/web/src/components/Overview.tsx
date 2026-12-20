@@ -12,8 +12,6 @@ interface OverviewProps {
   name: (run: Run) => string
 }
 
-const availability = { ...ENVIRONMENT_STATUS, ready: 'Можно запускать' }
-
 function runIssue(run: Run, name: string) {
   const retry = run.conclusion === 'blocked' && run.reasons.includes('retry_missing')
   const details = run.reasons.filter((item) => run.conclusion !== 'fail' || item !== 'Тест не пройден.')
@@ -110,14 +108,14 @@ export function Environments({ data, onFilter }: { data: HistoryData; onFilter: 
             {!common && <span>{item.checked_at ? `${utcTime(item.checked_at, data.now)} UTC` : 'Нет замера'}</span>}
           </span>
           <span className={`signal ${item.status === 'ready' ? 'good' : 'warn'}`}>
-            <Icon name={item.status === 'ready' ? 'good' : 'alert'} />{availability[item.status]}
+            <Icon name={item.status === 'ready' ? 'good' : 'alert'} />{ENVIRONMENT_STATUS[item.status]}
           </span>
           <Icon name="next" />
         </button>
       ))}
       {active && (
         <Dialog title={`Среда ${active.environment}`} open onClose={() => setSelected(undefined)}>
-          <p>{availability[active.status]} · {active.target && `Версия ${active.target.version_no} · `}{formatTime(active.checked_at)}</p>
+          <p>{ENVIRONMENT_STATUS[active.status]} · {active.target && `Версия ${active.target.version_no} · `}{formatTime(active.checked_at)}</p>
           <CopyLine label="Ожидаемый SHA" value={active.target?.commit_sha ?? null} />
           <CopyLine label="Фактический SHA" value={active.commit} />
           {active.commit && <p>Все запуски сборки <BuildLink sha={active.commit} /></p>}

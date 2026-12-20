@@ -3,7 +3,8 @@ import { ENVIRONMENT_STATUS, REASON, QUEUE_KIND, shortSha } from '@/lib/labels'
 
 export function environmentLabel(state: EnvironmentState): string {
   const version = state.target ? `версия ${state.target.version_no}, ${shortSha(state.target.commit_sha)}` : 'версия не зарегистрирована'
-  return `${state.environment}: ${version}. ${ENVIRONMENT_STATUS[state.status]}`
+  const detail = state.status === 'ready' ? version : ENVIRONMENT_STATUS[state.status]
+  return `${state.environment}: ${detail}`
 }
 
 export function readyTarget(environments: EnvironmentState[], name: EnvironmentName | '') {

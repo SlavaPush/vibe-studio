@@ -14,8 +14,10 @@ import type {
   TestRecord,
 } from '@/api/types'
 import { LoadProblem, StreamStatus } from '@/components/common'
+import { Icon } from '@/components/Icon'
 import { RunCancel, RunRepeat } from '@/components/RunActions'
 import { RunDetails } from '@/components/RunDetails'
+import { Conclusion } from '@/components/RunHistory'
 import { BackLink, CopyLine, PageTitle } from '@/components/Workspace'
 import { RunReport } from '@/components/RunReport'
 import { TestSection } from '@/components/TestView'
@@ -149,10 +151,17 @@ function SimpleDecision({ task, me, onDone, onRefresh, body, label, sending, don
   done: string
 }) {
   const hint = useId()
-  const decision = useAction<TaskDecision, Task>(`${body.action}:${task.id}`, (value) => decideTask(task.id, value), () => onDone(done))
+  const controls = useRef<HTMLDivElement>(null)
+  const decision = useAction<TaskDecision, Task>(`${body.action}:${task.id}`, (value) => decideTask(task.id, value), () => {
+    if (body.action === 'approve' && window.location.hash === taskPath(task.id)
+      && (controls.current?.contains(document.activeElement) || document.activeElement === document.body)) {
+      document.getElementById('task-title')?.focus()
+    }
+    onDone(done)
+  })
   const allowed = isAuthor(task, me)
   return (
-    <div className="grid gap-2">
+    <div ref={controls} className="grid gap-2">
       <Button
         disabled={!allowed}
         aria-disabled={decision.sending || decision.awaiting || undefined}
@@ -416,7 +425,7 @@ function RunItem({ run, first, repeats, me, overview, tick, writable, onChanged,
           {run.target.environment}, версия {run.target.version_no}, ожидаемый SHA{' '}
           <span className="font-mono">{shortSha(run.target.commit_sha)}</span>
         </Field>
-        {first && <Field name="Связь с задачей">Первый запуск, создан при переходе задачи в «готово»</Field>}
+        {first && <Field name="Связь с задачей">Первый запуск задачи</Field>}
         {run.source_run_id && <Field name="Повтор запуска">{run.source_run_id}</Field>}
         {repeats.length > 0 && <Field name="Повторы этого запуска">{repeats.map((item) => item.id).join(', ')}</Field>}
         <Field name="Создан">{formatTime(run.created_at)}</Field>
@@ -432,7 +441,7 @@ function RunItem({ run, first, repeats, me, overview, tick, writable, onChanged,
         )}
         {run.reasons.length > 0 && <Field name="Основания">{run.reasons.map(reasonText).join('; ')}</Field>}
       </dl>
-      <a className="textlink" href={runPath(run)}>Открыть запуск</a>
+      {!first && <a className="textlink" href={runPath(run)}>Открыть запуск</a>}
       <fieldset disabled={!writable} className="grid gap-3">
         <RunCancel
           run={run}
@@ -446,6 +455,7 @@ function RunItem({ run, first, repeats, me, overview, tick, writable, onChanged,
         <RunRepeat
           run={run}
           overview={overview}
+          writable={writable}
           onDone={(created) => onChanged(`Создан запуск ${created.id}.`)}
           onRefresh={() => onChanged('')}
         />
@@ -604,6 +614,7 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
     )
   }
   const cancelling = task.cancel !== null && task.status !== 'cancelled'
+  const first = runs.find((run) => run.id === task.first_run_id && run.task_id === task.id && task.id === taskId && !run.source_run_id)
   const decisions = { task, me, onDone: changed, onRefresh: () => changed('') }
 
   return (
@@ -614,6 +625,15 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
       {announce && <p role="status" className="text-sm">{announce}</p>}
       <LoadProblem error={live.error} hasData onRetry={live.refresh} />
       <Section id="task-title" title={`${TASK_STATUS[task.status]}${task.step ? `, шаг: ${TASK_STEP[task.step]}` : ''}`}>
+        {first && (
+          <div className="note first-run">
+            <div role="status" aria-atomic="true">
+              <strong>Первый запуск · {RUN_STATUS[first.status]}</strong>
+              <span>Результат · <Conclusion run={first} /></span>
+            </div>
+            <a className="btn solid" href={runPath(first)}>Открыть запуск<Icon name="arrow" /></a>
+          </div>
+        )}
         <dl className="grid gap-1 text-sm">
           <Field name="Автор">{task.author.display_name}</Field>
           <Field name="Содержание">{task.kind === 'saved' ? `Сохранённый сценарий ${task.scenario_id}` : task.text}</Field>
@@ -691,7 +711,7 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
               <RunItem
                 key={run.id}
                 run={run}
-                first={task.kind === 'text' && run.id === task.first_run_id}
+                first={run === first}
                 repeats={runs.filter((item) => item.source_run_id === run.id)}
                 me={me}
                 overview={overview}
