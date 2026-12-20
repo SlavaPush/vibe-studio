@@ -23,8 +23,8 @@ from app.errors import Error
 
 LEASE = "15 seconds"
 TICK = 0.5
-MAX_TOKENS = 1500
-RESEARCH_TOKENS = 3000
+MAX_TOKENS = 8000
+RESEARCH_TOKENS = 12000
 REASON_LIMIT = 2000
 RESEARCH_TRIES = 3
 STEPS = ("research", "generate", "verify")

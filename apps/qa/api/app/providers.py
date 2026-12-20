@@ -12,12 +12,14 @@ from referencing import Registry
 from apps.qa.changes.reader import ChangesError
 from app.errors import Error
 
-PRICE_VERSION = "2026-12-18"
-TIMEOUT = 60
+PRICE_VERSION = "2026-12-20"
+TIMEOUT = 180
+EFFORT = "medium"
 ENDPOINTS = {
     "openai": "https://api.openai.com/v1/responses",
     "anthropic": "https://api.anthropic.com/v1/messages",
 }
+REASONING = {"openai": ("reasoning",), "anthropic": ("thinking", "redacted_thinking")}
 
 
 @dataclass(frozen=True)
@@ -42,8 +44,8 @@ class Model:
         return key
 
 
-PRIMARY = Model("openai", "gpt-5.4-mini-2026-03-17", Decimal("0.75"), Decimal("0.075"), Decimal("4.50"))
-FALLBACK = Model("anthropic", "claude-haiku-4-5-20251001", Decimal("1"), Decimal("0.10"), Decimal("5"))
+PRIMARY = Model("anthropic", "claude-sonnet-5-5", Decimal("2"), Decimal("0.10"), Decimal("10"))
+FALLBACK = Model("openai", "gpt-6.3-astra", Decimal("8"), Decimal("0.40"), Decimal("40"))
 
 
 @dataclass
@@ -75,11 +77,13 @@ def payload(model, prompt, data, schema, max_tokens, correction):
     if model.provider == "openai":
         return {
             "model": model.name, "store": False, "instructions": instructions, "input": content,
-            "max_output_tokens": max_tokens, "text": {"format": {**output, "name": "answer", "strict": True}},
+            "max_output_tokens": max_tokens, "reasoning": {"effort": EFFORT},
+            "prompt_cache_options": {"mode": "explicit"},
+            "text": {"format": {**output, "name": "answer", "strict": True}},
         }
     return {
         "model": model.name, "system": instructions, "messages": [{"role": "user", "content": content}],
-        "max_tokens": max_tokens, "output_config": {"format": output},
+        "max_tokens": max_tokens, "output_config": {"effort": EFFORT, "format": output},
     }
 
 
@@ -131,8 +135,10 @@ def usage(provider, raw):
     inputs, outputs = tokens(raw.get("input_tokens")), tokens(raw.get("output_tokens"))
     if provider == "openai":
         details = raw.get("input_tokens_details", {})
-        cached = tokens(details.get("cached_tokens", 0)) if isinstance(details, dict) else None
-        if not isinstance(details, dict) or details.get("cache_write_tokens", 0) or (cached and cached > (inputs or 0)):
+        if not isinstance(details, dict):
+            return inputs, None, outputs
+        cached = tokens(details.get("cached_tokens", 0))
+        if tokens(details.get("cache_write_tokens", 0)) != 0 or (cached and cached > (inputs or 0)):
             cached = None
     else:
         cached = tokens(raw.get("cache_read_input_tokens", 0))
@@ -141,6 +147,14 @@ def usage(provider, raw):
         if writes:
             cached = None
     return inputs, cached, outputs
+
+
+def final_item(provider, items):
+    if not isinstance(items, list) or not items or not all(isinstance(item, dict) for item in items):
+        return None
+    if any(item.get("type") not in REASONING[provider] for item in items[:-1]):
+        return None
+    return items[-1]
 
 
 def output_text(provider, body):
@@ -153,25 +167,19 @@ def output_text(provider, body):
             return "invalid_response", None
         if body.get("stop_reason") != "end_turn":
             return "outcome_unknown", None
-        blocks, kind = body.get("content"), "text"
+        block, kind = final_item(provider, body.get("content")), "text"
     else:
         if body.get("status") == "incomplete":
             return "invalid_response", None
         if body.get("status") != "completed":
             return "outcome_unknown", None
-        output = body.get("output")
-        if not isinstance(output, list) or not all(
-            isinstance(item, dict) and isinstance(item.get("type"), str) and item["type"] for item in output
-        ):
+        message = final_item(provider, body.get("output"))
+        blocks = message.get("content") if message and message.get("type") == "message" else None
+        if not isinstance(blocks, list) or len(blocks) != 1:
             return "outcome_unknown", None
-        messages = [item for item in output if item["type"] == "message"]
-        if len(messages) != 1:
-            return "outcome_unknown", None
-        blocks = messages[0].get("content")
-        kind = "output_text"
-    if not isinstance(blocks, list) or len(blocks) != 1 or not isinstance(blocks[0], dict):
+        block, kind = blocks[0], "output_text"
+    if not isinstance(block, dict):
         return "outcome_unknown", None
-    block = blocks[0]
     if provider == "openai" and block.get("type") == "refusal":
         return "refusal", None
     if block.get("type") != kind or not isinstance(block.get("text"), str):

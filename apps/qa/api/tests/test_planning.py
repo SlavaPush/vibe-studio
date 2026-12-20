@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -20,7 +21,7 @@ from access.tests import test_registry as registry
 from apps.qa.changes.reader import CHAT, TESTS, Repositories
 from apps.qa.changes.rules import RULES_SHA
 from apps.qa.changes.tests.test_reader import catalog, commit_files, git, init, scenario
-from app import model_calls, planner
+from app import model_calls, planner, providers
 from conftest import ROOT, add_scenario
 
 COVERAGE = {
@@ -33,6 +34,8 @@ COVERAGE = {
     ],
 }
 PERMANENT = ("auth-session", "conversation-isolation", "model-catalog", "model-session-boundary")
+RELOAD_TITLE = "Выбранная модель после обновления вкладки"
+SESSION_TITLE = "Выбор модели при смене пользователя"
 CRITERION = {
     "id": "c1", "source": "answer", "requirement": "После обновления вкладки выбранная модель сохраняется.",
     "precondition": "Выполнен вход.", "action": "Выбрать модель и обновить вкладку.",
@@ -76,8 +79,10 @@ def repos(tmp_path_factory):
             scenario("auth-session", "tests/auth-session.users.ts", **rules),
             scenario("conversation-isolation", "tests/conversation-isolation.users.ts", **rules),
             scenario("model-catalog", "tests/model-catalog.users.ts", **rules | {"areas": ["models"]}),
-            scenario("model-reload", None, required=False, permanent=False, trigger="task", areas=["models"]),
-            scenario("model-session-boundary", "tests/model-session-boundary.users.ts", **rules | {"areas": ["models"]}),
+            scenario("model-reload", None, required=False, permanent=False, trigger="task", areas=["models"],
+                     title=RELOAD_TITLE),
+            scenario("model-session-boundary", "tests/model-session-boundary.users.ts",
+                     **rules | {"areas": ["models"], "title": SESSION_TITLE}),
             scenario("chat-reply", None, required=False, permanent=False, trigger="separate_task", areas=["models"]),
         ),
         "coverage-map.json": json.dumps(COVERAGE, ensure_ascii=False).encode(),
@@ -126,7 +131,10 @@ def recording(rules):
 
     async def handle(request):
         body = json.loads(request.content)
-        seen.append(json.loads(body["input"]) | {"raw": request.content.decode()})
+        anthropic = "messages" in body
+        content = body["messages"][0]["content"] if anthropic else body["input"]
+        seen.append(json.loads(content) | {"raw": request.content.decode(),
+                                           "instructions": body["system" if anthropic else "instructions"]})
         return await inner.handler(request)
 
     return httpx.MockTransport(handle), seen
@@ -275,7 +283,7 @@ def test_unsupported_revision_and_competing_decisions(user, clients, db, repos, 
         assert refused["question"].startswith(UNSUPPORTED["question"]) and "Доступные проверки:" in refused["question"]
         assert all(item in refused["question"] for item in planner.SUPPORTED)
         assert user.request("GET", f"/api/tasks/{refused['id']}/plans") == []
-        contested = create(user, "Модель 2 при одновременных решениях", stand["version"])
+        contested = create(user, "Модель 2 после обновления вкладки при одновременных решениях", stand["version"])
         task = create(user, "Выбрать Модель 2 и обновить вкладку", stand["version"])
         contested = wait_for(task_of(user, contested["id"]), settled)
         first = wait_for(task_of(user, task["id"]), settled)
@@ -321,7 +329,7 @@ def test_additions_and_invalid_answers(user, db, repos, stand):
         {"match": "дважды", "answers": [{"answer": plan(scenario_id="chat-reply")}]},
     ]
     with planning(repos, rules):
-        accepted = create(user, "добавь сеанс", docs)
+        accepted = create(user, "добавь сеанс после обновления вкладки", docs)
         rejected = create(user, "обязательный повтор", docs)
         separate = create(user, "дважды неверно", docs)
         accepted, rejected, separate = (wait_for(task_of(user, item["id"]), settled) for item in (accepted, rejected, separate))
@@ -346,7 +354,7 @@ def test_commit_fetch_missing_and_unknown_diff(user, db, repos, stand):
     with planning(repos, rules, source=False):
         lost = create(user, "модель на stage", missing, "stage")
         lost = wait_for(task_of(user, lost["id"]), settled)
-        local = create(user, "модель без источника", routing)
+        local = create(user, "модель без источника после обновления вкладки", routing)
         local = wait_for(task_of(user, local["id"]), settled)
     assert lost["status"] == "failed" and lost["reason"] == "commit_missing" and calls(db, lost["id"]) == []
     assert local["reason"] == "commit_missing"
@@ -355,7 +363,7 @@ def test_commit_fetch_missing_and_unknown_diff(user, db, repos, stand):
         assert decide(user, local, "retry")["status"] == "planning"
         local = wait_for(task_of(user, local["id"]), settled)
         unknown = register(db, repos, "store", "f" * 40)
-        guess = create(user, "модель при неизвестной базе", unknown)
+        guess = create(user, "модель при неизвестной базе после обновления вкладки", unknown)
         guess = wait_for(task_of(user, guess["id"]), settled)
     assert git(repos["copy"], "cat-file", "-t", repos["routing"]) == "commit"
     assert git(repos["copy"], "for-each-ref") == "" and not (repos["copy"] / ".git" / "FETCH_HEAD").exists()
@@ -374,7 +382,7 @@ def test_access_loss_in_both_waiting_states(user, clients, db, repos, stand):
     rules = [{"match": "вопрос", "answers": [{"answer": QUESTION}]}, {"match": "план", "answers": [{"answer": plan()}]}]
     with planning(repos, rules):
         asking = create(user, "вопрос", stand["version"])
-        approving = create(user, "план", stand["version"])
+        approving = create(user, "план после обновления вкладки", stand["version"])
         for task in (asking, approving):
             wait_for(task_of(user, task["id"]), settled)
         before = db.execute("SELECT count(*) FROM qa.model_calls").fetchone()[0]
@@ -409,7 +417,7 @@ def test_paid_stop_quota_registry_and_target_change(user, db, repos, stand):
         decide(user, stopped, "retry")
         waiting = wait_for(task_of(user, task["id"]), settled)
     changed = register(db, repos, "store", "models")
-    decide(user, waiting, "answer", text="ответ")
+    decide(user, waiting, "answer", text="ответ: после обновления вкладки")
     with db.transaction():
         db.execute("LOCK TABLE access.accounts IN ACCESS EXCLUSIVE MODE")
         with planning(repos, rules):
@@ -595,7 +603,8 @@ def waiting_on_lock(db):
         """).fetchone()[0] > 0
 
 
-@pytest.mark.parametrize("text,table", [("Однозначный план", "qa.plans"), ("Нужен вопрос", "qa.events")])
+@pytest.mark.parametrize("text,table", [("Однозначный план после обновления вкладки", "qa.plans"),
+                                        ("Нужен вопрос", "qa.events")])
 def test_crash_after_answer_does_not_resend(user, db, repos, stand, tmp_path, text, table):
     rules = [{"match": "Однозначный", "answers": [{"answer": plan()}]}, {"match": "вопрос", "answers": [{"answer": QUESTION}]}]
     task = create(user, text, stand["version"])
@@ -620,7 +629,7 @@ def test_crash_after_answer_does_not_resend(user, db, repos, stand, tmp_path, te
 
 def test_timeout_after_answer_records_call_once(user, db, repos, stand):
     rules = [{"match": "Однозначный", "answers": [{"answer": plan()}]}, {"match": "вопрос", "answers": [{"answer": QUESTION}]}]
-    planned = create(user, "Однозначный план", stand["version"])
+    planned = create(user, "Однозначный план после обновления вкладки", stand["version"])
     with db.transaction():
         db.execute("LOCK TABLE qa.plans IN SHARE MODE")
         with planning(repos, rules):
@@ -663,7 +672,7 @@ def test_lost_lease_before_send(user, db, repos, stand, monkeypatch, stage):
         return await original(*args, **kwargs)
 
     monkeypatch.setattr(model_calls, stage, pause)
-    task = create(user, "Однозначный план", stand["version"])
+    task = create(user, "Однозначный план после обновления вкладки", stand["version"])
     with planning(repos, None, transport=transport):
         assert paused.wait(10)
         db.execute("UPDATE qa.tasks SET lease_no = lease_no + 1000, lease_until = clock_timestamp() - interval '1 second'"
@@ -691,7 +700,7 @@ def test_dialog_context_survives_restart(user, db, repos, stand):
     with planning(repos, None, transport=transport):
         direct = create(user, "Модель, порядок прямой", stand["version"])
         inverse = create(user, "Модель, порядок обратный", stand["version"])
-        revised = create(user, "Модель, два критерия", stand["version"])
+        revised = create(user, "Модель после обновления вкладки, два критерия", stand["version"])
         direct, inverse, revised = (wait_for(task_of(user, item["id"]), settled) for item in (direct, inverse, revised))
     with planning(repos, None, transport=transport):
         for item in (direct, inverse):
@@ -707,7 +716,7 @@ def test_dialog_context_survives_restart(user, db, repos, stand):
     assert first[0]["question"] != second[0]["question"]
     assert first[0]["question"].index(QUESTION["options"][0]) < first[0]["question"].index(QUESTION["options"][1])
     assert second[0]["question"].index(QUESTION["options"][1]) < second[0]["question"].index(QUESTION["options"][0])
-    edit = later["Модель, два критерия"]["history"]
+    edit = later["Модель после обновления вкладки, два критерия"]["history"]
     assert edit == [{"action": "revise", "text": "Во втором пункте уточнить границы", "plan": {
         "version": 1, "criteria": two["criteria"], "data": {"model": "Модель 2"},
     }}]
@@ -718,9 +727,165 @@ def test_dialog_context_survives_restart(user, db, repos, stand):
         assert user.me["id"] not in data["raw"] and user.me["display_name"] not in data["raw"]
 
 
+def test_author_choice_and_criterion_bounds_in_request(user, db, repos, stand):
+    ambiguous = "Проверь сохранение модели"
+    explicit = ("В чате введи в поле «Сообщение» текст «Черновик QA» и не отправляй его. Проверь, что сразу после ввода и "
+                "после обновления этой же вкладки в поле «Сообщение» остаётся ровно «Черновик QA»")
+    draft = {
+        "id": "draft", "source": "text", "requirement": "В поле «Сообщение» остаётся ровно «Черновик QA».",
+        "precondition": "Выполнен вход.", "action": "Ввести «Черновик QA» без отправки и обновить эту же вкладку.",
+        "expected": "Сразу после ввода и после обновления в поле «Сообщение» ровно «Черновик QA».",
+        "scope": "Эта же вкладка.",
+    }
+    rules = [
+        {"match": "после обновления той же вкладки", "answers": [{"answer": plan()}]},
+        {"match": "сохранение модели", "answers": [{"answer": QUESTION}]},
+        {"match": "черновик qa", "answers": [{"answer": plan(None, criteria=[draft],
+                                                          data=[{"name": "draft", "value": "Черновик QA"}])}]},
+    ]
+    transport, seen = recording(rules)
+    with planning(repos, None, transport=transport):
+        first, second = (create(user, text, stand["version"]) for text in (ambiguous, explicit))
+        first, second = (wait_for(task_of(user, item["id"]), settled) for item in (first, second))
+        assert (first["status"], first["plan_version"], second["status"]) == ("needs_input", None, "awaiting_approval")
+        assert all(option in first["question"] for option in QUESTION["options"])
+        decide(user, first, "answer", text="После обновления той же вкладки.")
+        answered = wait_for(task_of(user, first["id"]), settled)
+    assert answered["status"] == "awaiting_approval"
+    assert user.request("GET", f"/api/tasks/{first['id']}/plans")[0]["criteria"] == [CRITERION]
+    stored = user.request("GET", f"/api/tasks/{second['id']}/plans")[0]
+    assert stored["criteria"] == [draft] and stored["data"] == {"draft": "Черновик QA"}
+    assert (calls(db, first["id"]), calls(db, second["id"])) == ([("ok", None)] * 2, [("ok", None)])
+    requests = {(data["task"], len(data["history"])): data for data in seen}
+    assert set(requests) == {(ambiguous, 0), (explicit, 0), (ambiguous, 1)}
+    instructions = providers.payload(providers.PRIMARY, planner.PROMPT, {}, planner.SCHEMA, 1, None)["system"]
+    assert {data["instructions"] for data in seen} == {instructions}
+    question = requests[ambiguous, 0]
+    triggers = {item["scenario_id"]: item["trigger"] for item in question["catalog"]}
+    assert (triggers["model-reload"], triggers["model-session-boundary"]) == ("task", "rules")
+    assert "model-session-boundary" in question["required"] and "model-session-boundary" not in question["candidates"]
+    assert requests[ambiguous, 1]["history"] == [
+        {"action": "answer", "text": "После обновления той же вкладки.", "question": first["question"]},
+    ]
+    for rule in ("выбор автора не выражают", "в том числе к сценариям из", "Не выбирай вариант за автора",
+                 "названную автором проверку", "сохраняет названные автором границы", "Не добавляй сетевые запросы",
+                 "Логины и пароли в data не добавляй"):
+        assert rule in planner.PROMPT
+    assert ambiguous.casefold() not in planner.PROMPT.casefold() and "черновик" not in planner.PROMPT.casefold()
+    assert not any(scenario in planner.PROMPT for scenario in triggers)
+
+
+MODEL_QUESTION = planner.compose("question", planner.MODEL_QUESTION, [RELOAD_TITLE, SESSION_TITLE])
+SESSION = plan("model-session-boundary", criteria=[CRITERION | {
+    "requirement": "После входа второго пользователя в той же вкладке выбрано «Авто».",
+    "action": "Выбрать Модель 2, выйти и войти вторым пользователем.", "expected": "Выбрано «Авто».",
+}])
+
+
+class LiveTransport(httpx.AsyncBaseTransport):
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def handle_async_request(self, request):
+        return await self.inner.handle_async_request(request)
+
+
+def entry(action, text, question=None):
+    return SimpleNamespace(action=action, text=text, question=question)
+
+
+@pytest.mark.parametrize("text,history,chosen", [
+    ("Проверь сохранение модели", [], False),
+    ("Убедись, что выбранная модель не сбрасывается", [], False),
+    ("Проверь сохранение выбранной пользователем модели", [], False),
+    ("Проверь сохранение модели для пользователя", [], False),
+    ("Проверь входные данные выбора модели", [], False),
+    ("Сохраняется ли модель после смены аккаунта?", [], True),
+    ("Выбери модель, нажми F5 и проверь выбор", [], True),
+    ("Проверь, что выбранная модель сохраняется после обновления вкладки", [], True),
+    ("Перезагрузи вкладку и проверь выбранную модель", [], True),
+    ("Войди вторым пользователем в той же вкладке и проверь модель", [], True),
+    ("Проверь сохранение модели", [entry("answer", "Первый вариант", MODEL_QUESTION)], True),
+    ("Проверь сохранение модели", [entry("answer", "2", MODEL_QUESTION)], True),
+    ("Проверь сохранение модели", [entry("answer", "После смены пользователя")], True),
+    ("Проверь сохранение модели", [entry("revise", "Проверять после обновления вкладки")], True),
+    ("Проверь сохранение модели", [entry("answer", "Не знаю", MODEL_QUESTION)], False),
+    ("Проверь сохранение модели", [entry("answer", "Повторите вопрос", MODEL_QUESTION)], False),
+    ("Проверь сохранение модели", [entry("answer", "Первый вариант", "Какую модель выбрать?\n\n- Модель 1\n- Модель 2")],
+     False),
+])
+def test_model_boundary_named_by_author(text, history, chosen):
+    assert planner.boundary_chosen(SimpleNamespace(text=text, history=history)) is chosen
+
+
+@pytest.mark.parametrize("mode", ["mock", "live"])
+def test_model_boundary_from_proposal_becomes_question(user, db, repos, stand, monkeypatch, mode):
+    rules = [
+        {"match": "первый вариант", "answers": [{"answer": plan()}]},
+        {"match": "другим пользователем", "answers": [{"answer": SESSION}]},
+        {"match": "сохранение модели", "answers": [{"answer": plan()}]},
+        {"match": "не сбрасывается", "answers": [{"answer": SESSION}]},
+        {"match": "нажми f5", "answers": [{"answer": plan()}]},
+    ]
+    transport, seen = recording(rules)
+    if mode == "live":
+        monkeypatch.setenv("QA_MODEL_MODE", "live")
+        monkeypatch.setenv("QA_ANTHROPIC_API_KEY", "test-" + secrets.token_hex(8))
+        transport = LiveTransport(transport)
+    texts = ("Проверь сохранение модели", "Убедись, что выбранная модель не сбрасывается",
+             "Выбери модель, нажми F5 и проверь выбор")
+    with planning(repos, None, transport=transport):
+        reload, session, explicit = (create(user, text, stand["version"]) for text in texts)
+        reload, session, explicit = (wait_for(task_of(user, item["id"]), settled) for item in (reload, session, explicit))
+        for task in (reload, session):
+            assert (task["mode"], task["status"], task["plan_version"]) == (mode, "needs_input", None)
+            assert task["question"] == MODEL_QUESTION and calls(db, task["id"]) == [("ok", None)]
+            assert user.request("GET", f"/api/tasks/{task['id']}/plans") == []
+            assert events(db, task["id"]) == [("task_created", "planning"), ("task_changed", "needs_input")]
+        assert explicit["status"] == "awaiting_approval" and calls(db, explicit["id"]) == [("ok", None)]
+        assert len(seen) == 3
+        decide(user, reload, "answer", text="Первый вариант")
+        decide(user, session, "answer", text="После выхода и входа другим пользователем")
+        reload, session = (wait_for(task_of(user, item["id"]), settled) for item in (reload, session))
+    assert len(seen) == 5
+    for task, proposal in ((reload, plan()), (session, SESSION)):
+        assert task["status"] == "awaiting_approval" and calls(db, task["id"]) == [("ok", None)] * 2
+        plans = user.request("GET", f"/api/tasks/{task['id']}/plans")
+        assert len(plans) == 1 and plans[0]["criteria"] == proposal["criteria"]
+        assert proposal["scenario_id"] in {item["scenario_id"] for item in plans[0]["checks"]
+                                           if item["selection"] == "required"}
+    for table in ("qa.proposals", "qa.researches"):
+        assert db.execute(f"SELECT count(*) FROM {table} WHERE task_id = ANY(%s)",
+                          ([reload["id"], session["id"], explicit["id"]],)).fetchone() == (0,)
+
+
+def test_model_boundary_needs_both_catalog_variants(user, db, repos, stand):
+    coverage = json.loads(json.dumps(COVERAGE))
+    coverage["areas"][2]["scenarios"].remove("model-session-boundary")
+    rules = dict(required=True, permanent=True, trigger="rules", users=1, areas=[])
+    reduced = commit_files(repos["tests"], {
+        "specs/scenarios.json": catalog(
+            scenario("auth-session", "tests/auth-session.users.ts", **rules),
+            scenario("conversation-isolation", "tests/conversation-isolation.users.ts", **rules),
+            scenario("model-catalog", "tests/model-catalog.users.ts", **rules | {"areas": ["models"]}),
+            scenario("model-reload", None, required=False, permanent=False, trigger="task", areas=["models"],
+                     title=RELOAD_TITLE),
+            scenario("chat-reply", None, required=False, permanent=False, trigger="separate_task", areas=["models"]),
+        ),
+        "coverage-map.json": json.dumps(coverage, ensure_ascii=False).encode(),
+    }, "Каталог без смены пользователя")
+    db.execute("UPDATE qa.catalog SET catalog_sha = %s, scenario_ids = %s", (reduced, [
+        "auth-session", "conversation-isolation", "model-catalog", "model-reload", "chat-reply",
+    ]))
+    with planning(repos, [{"match": "сохранение модели", "answers": [{"answer": plan()}]}]):
+        task = wait_for(task_of(user, create(user, "Проверь сохранение модели", stand["version"])["id"]), settled)
+    assert task["status"] == "awaiting_approval" and calls(db, task["id"]) == [("ok", None)]
+    assert user.request("GET", f"/api/tasks/{task['id']}/plans")[0]["test_sha"] == reduced
+
+
 def test_mode_mismatch_is_refused(user, db, repos, stand, monkeypatch):
     rules = [{"match": "режим", "answers": [{"answer": plan()}]}]
-    mock = create(user, "режим mock", stand["version"])
+    mock = create(user, "режим mock после обновления вкладки", stand["version"])
     monkeypatch.setenv("QA_MODEL_MODE", "live")
     live = create(user, "режим live", stand["version"])
     assert (mock["mode"], live["mode"]) == ("mock", "live")
@@ -771,7 +936,7 @@ def test_lease_expires_while_waiting_for_lock(user, db, repos, stand, monkeypatc
         return await original(*args, **kwargs)
 
     monkeypatch.setattr(model_calls, stage, pause)
-    task = create(user, "Однозначный план", stand["version"])
+    task = create(user, "Однозначный план после обновления вкладки", stand["version"])
 
     async def stale():
         async with await planner.connect(dsn()) as conn:

@@ -13,7 +13,8 @@ from access.tests import test_registry as registry
 from apps.qa.changes.reader import CHAT, TESTS, Repositories
 from apps.qa.changes.tests.test_reader import commit_files, init
 from apps.qa.runner import generate as files
-from app import generator, planner
+from app import generator, planner, providers
+from conftest import ROOT
 from test_generation import ACCEPT, E2E, MESSAGE, REJECT, Model, add_research, calls, dsn, make_task, op, state
 
 SOURCES = (*files.CHECKER_FILES, "specs/product.md", "specs/scenarios.json", "coverage-map.json")
@@ -336,6 +337,29 @@ def test_mock_answers_follow_purpose_and_clarification(tmp_path):
     path.write_text(json.dumps({"rules": [{"purpose": "explain", "match": "x", "answers": [{"answer": {}}]}]}))
     with pytest.raises(SystemExit):
         planner.load_mock(path)
+
+
+def test_shipped_mock_answers_for_both_providers():
+    rules = planner.load_mock(ROOT / "infra/local/mock-answers.json")
+    schemas = {"plan": planner.SCHEMA, "research": generator.RESEARCH_SCHEMA, "verify": generator.SCHEMA}
+
+    async def ask(model, rule, position):
+        purpose = rule.get("purpose", "plan")
+        criteria = [{"requirement": rule["match"]}]
+        data = {"plan": {"task": rule["match"], "history": []},
+                "research": {"criteria": criteria, "clarification": {"number": position} if position else None},
+                "verify": {"file": "", "criteria": criteria}}[purpose]
+        body = providers.payload(model, "Инструкция", data, schemas[purpose], 100, None)
+        async with httpx.AsyncClient(transport=planner.mock_transport([rule])) as client:
+            for _ in range(1 if purpose == "research" else position + 1):
+                response = await client.post(providers.ENDPOINTS[model.provider], json=body)
+        return providers.parse(response, model.provider, "mock", providers.validator(schemas[purpose]), None)
+
+    for model in (providers.PRIMARY, providers.FALLBACK):
+        for rule in rules:
+            for position, entry in enumerate(rule["answers"]):
+                result = asyncio.run(ask(model, rule, position))
+                assert (result.reason, result.answer) == (None, entry["answer"]), (model.name, rule["match"], position)
 
 
 def retry(user, db, task_id):
