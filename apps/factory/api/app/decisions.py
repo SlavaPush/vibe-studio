@@ -28,10 +28,7 @@ from app.schemas import (
     TaskEventType,
     TaskStatus,
 )
-from app.tasks import SIGNAL_DECISION_RECORDED, TaskStore, new_id
-
-TASK_OPERATION = "task_decision"
-RELEASE_OPERATION = "release_decision"
+from app.tasks import RELEASE_OPERATION, SIGNAL_DECISION_RECORDED, TASK_OPERATION, TaskStore, new_id
 
 TASK_TARGETS = {
     TaskDecision.approve_spec: TaskStatus.developing,
@@ -53,6 +50,7 @@ def decision_from_row(row: dict[str, Any]) -> Decision:
         task_id=row["object_id"] if is_task else None,
         release_id=None if is_task else row["object_id"],
         participant_id=row["participant_id"],
+        participant_name=row["participant_name"],
         expected_version=row["expected_version"],
         idempotency_key=row["idempotency_key"],
         recorded_at=from_text(row["recorded_at"]),
@@ -63,7 +61,8 @@ def replay(
     conn: Connection, participant_id: str, key: str, operation: str, object_id: str, body_hash: str
 ) -> Decision | None:
     row = conn.fetchone(
-        "SELECT * FROM decisions WHERE participant_id = :participant AND idempotency_key = :key",
+        "SELECT d.*, p.display_name AS participant_name FROM decisions d JOIN participants p "
+        "ON p.id = d.participant_id WHERE d.participant_id = :participant AND d.idempotency_key = :key",
         {"participant": participant_id, "key": key},
     )
     if row is None:
@@ -80,7 +79,7 @@ def replay(
 def insert_decision(
     conn: Connection,
     *,
-    participant_id: str,
+    participant: Participant,
     operation: str,
     object_id: str,
     body_hash: str,
@@ -90,7 +89,7 @@ def insert_decision(
 ) -> Decision:
     row = {
         "id": new_id("dec"),
-        "participant_id": participant_id,
+        "participant_id": participant.id,
         "idempotency_key": key,
         "operation": operation,
         "object_id": object_id,
@@ -105,7 +104,16 @@ def insert_decision(
         ":operation, :object_id, :request_hash, :decision, :expected_version, :recorded_at)",
         row,
     )
-    return decision_from_row(row)
+    return decision_from_row(row | {"participant_name": participant.display_name})
+
+
+def decision_payload(decision: Decision) -> dict[str, Any]:
+    return {
+        "decision": decision.decision.value,
+        "decision_id": decision.decision_id,
+        "participant_id": decision.participant_id,
+        "participant_name": decision.participant_name,
+    }
 
 
 def version_mismatch(message: str) -> FactoryError:
@@ -120,10 +128,10 @@ def decide_task(
         task = store.load_task(conn, task_id)
         if task is None:
             raise not_found("Задача не найдена.")
-        require_task_owner(participant, task, request.decision)
         previous = replay(conn, participant.id, request.idempotency_key, TASK_OPERATION, task_id, body_hash)
         if previous is not None:
             return previous
+        require_task_owner(participant, task, request.decision)
         if task.version != request.expected_version:
             raise version_mismatch("Задача изменилась. Обновите карточку и примите решение заново.")
         integration = task.status == TaskStatus.needs_attention and task.integration_started
@@ -145,7 +153,7 @@ def decide_task(
                 raise not_allowed("Кандидат выпуска уже создан: выпуск продолжает администратор решением «Возобновить выпуск».")
         decision = insert_decision(
             conn,
-            participant_id=participant.id,
+            participant=participant,
             operation=TASK_OPERATION,
             object_id=task_id,
             body_hash=body_hash,
@@ -153,16 +161,7 @@ def decide_task(
             expected_version=request.expected_version,
             key=request.idempotency_key,
         )
-        store.record_event(
-            conn,
-            task_id,
-            TaskEventType.decision_recorded,
-            {
-                "decision": decision.decision.value,
-                "decision_id": decision.decision_id,
-                "participant_id": participant.id,
-            },
-        )
+        store.record_event(conn, task_id, TaskEventType.decision_recorded, decision_payload(decision))
         target = TASK_TARGETS[request.decision]
         if request.decision == TaskDecision.retry and integration:
             target = TaskStatus.awaiting_integration
@@ -189,12 +188,12 @@ def decide_release(
         candidate = store.load_candidate(conn, release_id)
         if candidate is None:
             raise not_found("Кандидат выпуска не найден.")
-        require_admin(participant)
         previous = replay(
             conn, participant.id, request.idempotency_key, RELEASE_OPERATION, release_id, body_hash
         )
         if previous is not None:
             return previous
+        require_admin(participant)
         if candidate.version != request.expected_version:
             raise version_mismatch(
                 "Кандидат выпуска изменился. Проверьте новую версию и примите решение заново."
@@ -221,7 +220,7 @@ def decide_release(
                 raise not_allowed("Откат этого выпуска уже ждёт в очереди.")
         decision = insert_decision(
             conn,
-            participant_id=participant.id,
+            participant=participant,
             operation=RELEASE_OPERATION,
             object_id=release_id,
             body_hash=body_hash,
@@ -229,11 +228,7 @@ def decide_release(
             expected_version=request.expected_version,
             key=request.idempotency_key,
         )
-        payload = {
-            "decision": decision.decision.value,
-            "decision_id": decision.decision_id,
-            "participant_id": participant.id,
-        }
+        payload = decision_payload(decision)
         if request.reason is not None:
             payload["reason"] = request.reason
         store.record_event(conn, candidate.task_id, TaskEventType.decision_recorded, payload)

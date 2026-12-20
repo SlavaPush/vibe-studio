@@ -17,7 +17,7 @@ def disabled(factory, setup, reason):
     assert app.state.release is None
     assert app.state.runner.materials.github is None
     assert app.state.runner.materials.render is None
-    admin, me = factory.login("Администратор", admin=True, app=app)
+    admin, me = factory.login("Администратор", app=app)
     queue = admin.get("/api/release-queue").json()
     assert not queue["configured"]
     assert reason in queue["configuration_error"]

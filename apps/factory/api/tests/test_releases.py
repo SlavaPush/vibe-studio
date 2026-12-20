@@ -1,6 +1,9 @@
 import pytest
 
-from app.schemas import ReleaseKind, ReleaseOrigin, ReleaseStatus
+from app.db import utcnow
+from app.errors import FactoryError
+from app.permissions import require_admin
+from app.schemas import Participant, ReleaseKind, ReleaseOrigin, ReleaseStatus
 
 pytestmark = pytest.mark.pg
 
@@ -15,21 +18,39 @@ def decide(client, release_id, decision, version, key, **extra):
 @pytest.fixture
 def setup(factory):
     owner, me = factory.login("Мария")
-    admin, admin_me = factory.login("Вячеслав", admin=True)
+    admin, admin_me = factory.login("Вячеслав")
     task_id = factory.queued_task(me["id"])
     return owner, admin, admin_me, task_id
 
 
-def test_participant_cannot_rollback_or_resume(factory, setup):
-    owner, _, _, task_id = setup
+def test_any_participant_decides_on_foreign_release(factory, setup):
+    _, other, other_me, task_id = setup
     pending = factory.add_candidate(task_id)
     published = factory.add_candidate(
         task_id, commit_sha="d" * 40, status=ReleaseStatus.released, is_published=True
     )
-    for release, decision in ((pending, "resume_releases"), (published, "rollback")):
-        response = decide(owner, release.id, decision, 1, f"{decision}-owner")
-        assert response.status_code == 403
-        assert response.json()["code"] == "forbidden_role"
+    rollback = decide(other, published.id, "rollback", 1, "rollback-foreign")
+    assert rollback.status_code == 200
+    assert (rollback.json()["participant_id"], rollback.json()["participant_name"]) == (other_me["id"], "Вячеслав")
+    resume = decide(other, pending.id, "resume_releases", 1, "resume-foreign")
+    assert (resume.status_code, resume.json()["code"]) == (409, "decision_not_allowed")
+    releases = {release["id"]: release for release in other.get("/api/releases").json()}
+    recorded = releases[published.id]["decisions"]
+    assert [(item["decision"], item["participant_id"], item["participant_name"]) for item in recorded] == [
+        ("rollback", other_me["id"], "Вячеслав"),
+    ]
+    assert recorded[0]["decision_id"] == rollback.json()["decision_id"]
+    assert recorded[0]["recorded_at"] == rollback.json()["recorded_at"]
+    created = next(release for release in releases.values() if release["origin"] == "manual_rollback")
+    assert created["origin_decision_id"] == rollback.json()["decision_id"] and created["decisions"] == []
+    assert releases[pending.id]["decisions"] == []
+
+
+def test_profile_without_admin_role_is_refused():
+    participant = Participant(id="prt_old", display_name="Мария", role="participant", expires_at=utcnow())
+    with pytest.raises(FactoryError) as error:
+        require_admin(participant)
+    assert (error.value.status, error.value.code) == (403, "forbidden_role")
 
 
 def test_approve_release_is_removed(factory, setup):

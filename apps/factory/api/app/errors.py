@@ -15,7 +15,7 @@ logger = logging.getLogger("factory")
 class ErrorCode(StrEnum):
     invalid_artifact_name = "invalid_artifact_name"
     unauthorized = "unauthorized"
-    invalid_access_code = "invalid_access_code"
+    invalid_credentials = "invalid_credentials"
     forbidden_not_owner = "forbidden_not_owner"
     forbidden_role = "forbidden_role"
     forbidden_origin = "forbidden_origin"
@@ -26,7 +26,7 @@ class ErrorCode(StrEnum):
     diff_too_large = "diff_too_large"
     validation_error = "validation_error"
     rate_limited = "rate_limited"
-    codes_unavailable = "codes_unavailable"
+    access_unavailable = "access_unavailable"
     internal_error = "internal_error"
 
 

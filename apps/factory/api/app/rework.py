@@ -52,7 +52,7 @@ LONG_VALUE = re.compile(r"[A-Za-z0-9+/_=-]{32,}")
 
 def secrets_of(settings: Settings, extra: Iterable[str | None] = ()) -> list[str]:
     values = [settings.anthropic_api_key, settings.openai_api_key, settings.render_api_key, *extra]
-    for url in (settings.database_url, settings.codes_database_url):
+    for url in (settings.database_url, settings.registry_url):
         values.append(url)
         try:
             values.append(urlsplit(url).password)

@@ -23,6 +23,7 @@ from app.schemas import (
     CheckReport,
     CheckResult,
     Contour,
+    DecisionRecord,
     FailureKind,
     PullRequestReview,
     ReleaseCandidate,
@@ -80,6 +81,12 @@ TASK_SELECT = (
     "JOIN participants p ON p.id = t.owner_id "
     "LEFT JOIN pr_reviews r ON r.id = (SELECT x.id FROM pr_reviews x WHERE x.task_id = t.id "
     "AND (t.head_sha IS NULL OR x.head_sha = t.head_sha) ORDER BY x.created_at DESC, x.id DESC LIMIT 1)"
+)
+TASK_OPERATION = "task_decision"
+RELEASE_OPERATION = "release_decision"
+DECISIONS_SELECT = (
+    "SELECT d.object_id, d.id AS decision_id, d.decision, d.participant_id, p.display_name AS participant_name, "
+    "d.recorded_at FROM decisions d JOIN participants p ON p.id = d.participant_id WHERE d.operation = :operation"
 )
 PR_REVIEW_CALLS_LIMIT = 2
 REWORK_LIMIT = 1
@@ -160,7 +167,19 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def task_from_row(row: dict[str, Any], rework_limit: int = REWORK_LIMIT) -> Task:
+def decision_record(row: dict[str, Any]) -> DecisionRecord:
+    return DecisionRecord(
+        decision_id=row["decision_id"],
+        decision=row["decision"],
+        participant_id=row["participant_id"],
+        participant_name=row["participant_name"],
+        recorded_at=from_text(row["recorded_at"]),
+    )
+
+
+def task_from_row(
+    row: dict[str, Any], rework_limit: int = REWORK_LIMIT, decisions: list[DecisionRecord] | None = None
+) -> Task:
     return Task(
         id=row["id"],
         title=row["title"],
@@ -202,6 +221,7 @@ def task_from_row(row: dict[str, Any], rework_limit: int = REWORK_LIMIT) -> Task
         change_class=row["change_class"],
         contour=row["contour"],
         owner_review=json.loads(row["owner_review"]) if row["owner_review"] else None,
+        decisions=decisions or [],
     )
 
 
@@ -232,7 +252,7 @@ def event_from_row(row: dict[str, Any]) -> TaskEvent:
     )
 
 
-def candidate_from_row(row: dict[str, Any]) -> ReleaseCandidate:
+def candidate_from_row(row: dict[str, Any], decisions: list[DecisionRecord] | None = None) -> ReleaseCandidate:
     return ReleaseCandidate(
         id=row["id"],
         task_id=row["task_id"],
@@ -258,6 +278,7 @@ def candidate_from_row(row: dict[str, Any]) -> ReleaseCandidate:
         rollback=json.loads(row["rollback"]) if row["rollback"] else None,
         revert=json.loads(row["revert"]) if row["revert"] else None,
         reason=row["reason"],
+        decisions=decisions or [],
     )
 
 
@@ -282,9 +303,21 @@ class TaskStore:
             except Exception:
                 logger.exception("signal handler failed: %s %s", name, task_id)
 
+    def decisions_of(
+        self, conn: Connection, operation: str, object_id: str | None = None
+    ) -> dict[str, list[DecisionRecord]]:
+        sql = DECISIONS_SELECT + (" AND d.object_id = :id" if object_id else "") + " ORDER BY d.recorded_at, d.id"
+        grouped: dict[str, list[DecisionRecord]] = {}
+        for row in conn.fetchall(sql, {"operation": operation, "id": object_id}):
+            grouped.setdefault(row["object_id"], []).append(decision_record(row))
+        return grouped
+
     def load_task(self, conn: Connection, task_id: str) -> Task | None:
         row = conn.fetchone(f"{TASK_SELECT} WHERE t.id = :id", {"id": task_id})
-        return None if row is None else task_from_row(row, self.rework_limit)
+        if row is None:
+            return None
+        decisions = self.decisions_of(conn, TASK_OPERATION, task_id).get(task_id)
+        return task_from_row(row, self.rework_limit, decisions)
 
     def get_task(self, task_id: str) -> Task:
         with self.db.connection() as conn:
@@ -296,7 +329,8 @@ class TaskStore:
     def list_tasks(self) -> list[Task]:
         with self.db.connection() as conn:
             rows = conn.fetchall(f"{TASK_SELECT} ORDER BY t.created_at DESC, t.id DESC")
-        return [task_from_row(row, self.rework_limit) for row in rows]
+            decisions = self.decisions_of(conn, TASK_OPERATION)
+        return [task_from_row(row, self.rework_limit, decisions.get(row["id"])) for row in rows]
 
     def slots_used(self, conn: Connection | None = None) -> int:
         statuses = {f"s{index}": status.value for index, status in enumerate(SLOT_STATUSES)}
@@ -837,6 +871,8 @@ class TaskStore:
         text: str,
         outcome: IntakeOutcome,
         reservation_id: str | None = None,
+        *,
+        suspension_seq: int | None = None,
     ) -> Task:
         task_id = new_id("tsk")
         now = to_text(utcnow())
@@ -848,9 +884,10 @@ class TaskStore:
             conn.execute(
                 "INSERT INTO tasks (id, owner_id, title, text, status, profile, version, created_at, updated_at, "
                 "rejection_reason, spec, branch, base_sha, pr_url, changed_files, fix_cycles, model_calls, "
-                "model_calls_limit, input_tokens, output_tokens, cost_usd, event_seq, change_class) VALUES (:id, "
-                ":owner, :title, :text, :status, :profile, :version, :now, :now, :reason, NULL, NULL, NULL, NULL, "
-                ":files, 0, :calls, :limit, :input_tokens, :output_tokens, :cost_usd, 0, :change_class)",
+                "model_calls_limit, input_tokens, output_tokens, cost_usd, event_seq, change_class, suspension_seq) "
+                "VALUES (:id, :owner, :title, :text, :status, :profile, :version, :now, :now, :reason, NULL, NULL, "
+                "NULL, NULL, :files, 0, :calls, :limit, :input_tokens, :output_tokens, :cost_usd, 0, :change_class, "
+                ":suspension_seq)",
                 {
                     "id": task_id,
                     "owner": owner_id,
@@ -868,6 +905,7 @@ class TaskStore:
                     "output_tokens": outcome.output_tokens,
                     "cost_usd": max(0.0, outcome.cost_usd),
                     "change_class": outcome.change_class.value,
+                    "suspension_seq": suspension_seq,
                 },
             )
             created: dict[str, Any] = {"title": title, "change_class": outcome.change_class.value}
@@ -974,12 +1012,15 @@ class TaskStore:
 
     def load_candidate(self, conn: Connection, release_id: str) -> ReleaseCandidate | None:
         row = conn.fetchone("SELECT * FROM release_candidates WHERE id = :id", {"id": release_id})
-        return None if row is None else candidate_from_row(row)
+        if row is None:
+            return None
+        return candidate_from_row(row, self.decisions_of(conn, RELEASE_OPERATION, release_id).get(release_id))
 
     def list_releases(self) -> list[ReleaseCandidate]:
         with self.db.connection() as conn:
             rows = conn.fetchall("SELECT * FROM release_candidates ORDER BY created_at DESC, id DESC")
-        return [candidate_from_row(row) for row in rows]
+            decisions = self.decisions_of(conn, RELEASE_OPERATION)
+        return [candidate_from_row(row, decisions.get(row["id"])) for row in rows]
 
     def get_candidate(self, release_id: str) -> ReleaseCandidate:
         with self.db.connection() as conn:

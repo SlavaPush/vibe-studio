@@ -1,26 +1,26 @@
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.access_codes import AccessCodes
 from app.artifacts import artifact_response
 from app.config import Settings
 from app.db import Database
 from app.decisions import decide_release, decide_task
-from app.errors import ErrorCode, FactoryError, error_response, install_error_handlers, not_found
-from app.events import EventNotifier, parse_last_event_id, stream_events
+from app.errors import ErrorCode, error_response, install_error_handlers, not_found
+from app.events import EventNotifier, EventStream, parse_last_event_id, stream_events
 from app.github import github_client
 from app.intake import UNAVAILABLE, IntakeFilter
 from app.models_gateway import ModelsGateway
+from app.registry import Registry
 from app.release import ReleaseWorker
 from app.release_config import ReleaseConfigError, prepare_release
 from app.runner import Checkpoints, Runner
@@ -39,14 +39,13 @@ from app.schemas import (
     TaskCreate,
     TaskDecisionRequest,
 )
-from app.sessions import COOKIE_NAME, SessionStore, unauthorized
+from app.sessions import Session, SessionStore, client_address
 from app.tasks import IntakeOutcome, TaskStore
 from app.workspace import Workspace
 
 logger = logging.getLogger("factory")
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 ASSET_CACHE = "public, max-age=31536000, immutable"
 
 
@@ -59,10 +58,10 @@ class OriginGuard:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             headers = Headers(scope=scope)
-            host = headers.get("host", "").lower()
-            origin = headers.get("origin", "").lower()
-            if host not in self.hosts or (
-                scope["method"] in UNSAFE_METHODS and origin not in self.origins
+            hosts = [host.lower() for host in headers.getlist("host")]
+            origins = [origin.lower() for origin in headers.getlist("origin")]
+            if len(hosts) != 1 or hosts[0] not in self.hosts or (
+                scope["method"] in UNSAFE_METHODS and (len(origins) != 1 or origins[0] not in self.origins)
             ):
                 response = error_response(
                     403, ErrorCode.forbidden_origin, "Запрос с недопустимого адреса отклонён."
@@ -101,6 +100,7 @@ def create_app(
     gateway: ModelsGateway | None = None,
     workspace: bool = True,
     runner: bool = True,
+    registry: Any = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     if workspace and not settings.target_repo_url:
@@ -109,7 +109,7 @@ def create_app(
     db.init_schema()
     notifier = EventNotifier()
     store = TaskStore(db, notifier.notify, settings.pr_review_calls, settings.rework_limit)
-    sessions = SessionStore(db, settings, AccessCodes(settings))
+    sessions = SessionStore(db, settings, registry if registry is not None else Registry(settings.registry_url))
     models = gateway or ModelsGateway(settings)
     intake = IntakeFilter(models, settings)
     store.clear_reservations()
@@ -157,7 +157,7 @@ def create_app(
             factory_runner.shutdown()
         if factory_workspace is not None:
             factory_workspace.shutdown()
-        sessions.codes.close()
+        sessions.registry.close()
         db.close()
 
     app = FastAPI(title="vibe-factory API", lifespan=lifespan)
@@ -172,24 +172,28 @@ def create_app(
     install_error_handlers(app)
     app.add_middleware(OriginGuard, hosts=settings.allowed_hosts, origins=settings.allowed_origins)
 
-    def current_participant(request: Request) -> Participant:
-        participant = sessions.participant(request.cookies.get(COOKIE_NAME))
-        if participant is None:
-            raise unauthorized()
-        return participant
+    def current_session(request: Request) -> Session:
+        return sessions.check(request.cookies.get(sessions.cookie))
+
+    CurrentSession = Annotated[Session, Depends(current_session)]
+
+    def current_participant(session: CurrentSession) -> Participant:
+        return session.participant
 
     CurrentParticipant = Annotated[Participant, Depends(current_participant)]
 
-    def session_check(request: Request) -> Callable[[], bool]:
-        token = request.cookies.get(COOKIE_NAME)
-
-        def active() -> bool:
-            try:
-                return sessions.participant(token) is not None
-            except FactoryError:
-                return False
-
-        return active
+    def event_stream(request: Request, task_id: str | None, after: int) -> EventStream:
+        guard = sessions.guard(request.cookies.get(sessions.cookie))
+        stream = stream_events(
+            store,
+            notifier,
+            task_id=task_id,
+            after=after,
+            ping_seconds=settings.sse_ping_seconds,
+            poll_seconds=settings.sse_poll_seconds,
+            guard=guard,
+        )
+        return EventStream(stream, guard, settings.sse_check_seconds)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -197,14 +201,15 @@ def create_app(
 
     @app.post("/api/factory-session")
     def create_session(body: FactorySessionRequest, request: Request, response: Response) -> Participant:
-        client = request.client.host if request.client else "unknown"
-        participant, token = sessions.login(body, client, request.cookies.get(COOKIE_NAME))
+        participant, token = sessions.login(
+            body, client_address(request, settings), request.cookies.get(sessions.cookie)
+        )
         response.set_cookie(
-            COOKIE_NAME,
+            sessions.cookie,
             token,
             max_age=settings.session_ttl_hours * 3600,
             path="/",
-            secure=True,
+            secure=sessions.secure,
             httponly=True,
             samesite="lax",
         )
@@ -212,9 +217,9 @@ def create_app(
 
     @app.delete("/api/factory-session", status_code=204)
     def delete_session(request: Request) -> Response:
-        sessions.logout(request.cookies.get(COOKIE_NAME))
+        sessions.logout(request.cookies.get(sessions.cookie))
         response = Response(status_code=204)
-        response.delete_cookie(COOKIE_NAME, path="/", secure=True, httponly=True, samesite="lax")
+        response.delete_cookie(sessions.cookie, path="/", secure=sessions.secure, httponly=True, samesite="lax")
         return response
 
     @app.get("/api/me")
@@ -226,7 +231,8 @@ def create_app(
         return store.list_tasks()
 
     @app.post("/api/tasks", status_code=201)
-    def create_task(body: TaskCreate, participant: CurrentParticipant, background: BackgroundTasks) -> Task:
+    def create_task(body: TaskCreate, session: CurrentSession, background: BackgroundTasks) -> Task:
+        participant = session.participant
         reservation = store.reserve_intake(participant.id, settings.tasks_per_hour)
         try:
             try:
@@ -234,7 +240,9 @@ def create_app(
             except Exception:
                 logger.exception("intake filter crashed")
                 outcome = IntakeOutcome(accepted=False, reason=UNAVAILABLE)
-            task = store.create_task(participant.id, body.text, outcome, reservation)
+            task = store.create_task(
+                participant.id, body.text, outcome, reservation, suspension_seq=session.suspension_seq
+            )
         except Exception:
             store.drop_reservation(reservation)
             raise
@@ -256,39 +264,20 @@ def create_app(
         request: Request,
         _: CurrentParticipant,
         last_event_id: Annotated[str | None, Header()] = None,
-    ) -> StreamingResponse:
+    ) -> EventStream:
         await asyncio.to_thread(store.get_task, task_id)
-        after = parse_last_event_id(last_event_id) or 0
-        stream = stream_events(
-            store,
-            notifier,
-            task_id=task_id,
-            after=after,
-            ping_seconds=settings.sse_ping_seconds,
-            poll_seconds=settings.sse_poll_seconds,
-            session_active=session_check(request),
-        )
-        return StreamingResponse(stream, media_type="text/event-stream", headers=SSE_HEADERS)
+        return event_stream(request, task_id, parse_last_event_id(last_event_id) or 0)
 
     @app.get("/api/events")
     async def all_events(
         request: Request,
         _: CurrentParticipant,
         last_event_id: Annotated[str | None, Header()] = None,
-    ) -> StreamingResponse:
+    ) -> EventStream:
         after = parse_last_event_id(last_event_id)
         if after is None:
             after = await asyncio.to_thread(store.last_event_id)
-        stream = stream_events(
-            store,
-            notifier,
-            task_id=None,
-            after=after,
-            ping_seconds=settings.sse_ping_seconds,
-            poll_seconds=settings.sse_poll_seconds,
-            session_active=session_check(request),
-        )
-        return StreamingResponse(stream, media_type="text/event-stream", headers=SSE_HEADERS)
+        return event_stream(request, None, after)
 
     @app.get("/api/tasks/{task_id}/diff")
     def task_diff(task_id: str, _: CurrentParticipant) -> Response:

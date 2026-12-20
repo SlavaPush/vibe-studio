@@ -1012,18 +1012,19 @@ class ReleaseQueue:
         return newer and older
 
     def decide(self, participant: Participant, release_id: str, request: ReleaseDecisionRequest) -> Decision:
-        require_admin(participant)
+        with self.store.db.connection() as conn:
+            replayed = conn.fetchone(
+                "SELECT id FROM decisions WHERE participant_id = :participant AND idempotency_key = :key",
+                {"participant": participant.id, "key": request.idempotency_key},
+            )
+            active = self.store.queue_state(conn)["active_release_id"]
         observed = None
-        if request.decision == ReleaseDecision.resume_releases:
+        if replayed is None:
+            require_admin(participant)
+        if replayed is None and request.decision == ReleaseDecision.resume_releases:
             if self.render is None:
                 raise not_allowed("Выпуск не настроен: RENDER_API_KEY и RENDER_SERVICE_ID не заданы.")
-            with self.store.db.connection() as conn:
-                replayed = conn.fetchone(
-                    "SELECT id FROM decisions WHERE participant_id = :participant AND idempotency_key = :key",
-                    {"participant": participant.id, "key": request.idempotency_key},
-                )
-                active = self.store.queue_state(conn)["active_release_id"]
-            if request.fix_sha is None and replayed is None and active == release_id:
+            if request.fix_sha is None and active == release_id:
                 live = self.observe()
                 try:
                     observed = (live, self.contained(self.store.get_candidate(release_id)))

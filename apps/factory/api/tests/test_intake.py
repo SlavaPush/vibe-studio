@@ -7,7 +7,6 @@ import openai
 import pytest
 
 from app.intake import CLASS_REASONS, REASON_FORBIDDEN, REASON_MODERATION, REASON_NO_LETTERS, UNAVAILABLE
-from app.sessions import COOKIE_NAME
 from app.tasks import TITLE_LIMIT, task_title
 from conftest import MODEL_TITLE, UI_TASK, classification, wait_for
 
@@ -377,10 +376,10 @@ def test_answer_during_task_creation_is_counted_once(factory, monkeypatch):
     store = app.state.store
     create = store.create_task
 
-    def creating(owner_id, text, outcome, reservation_id=None):
+    def creating(owner_id, text, outcome, reservation_id=None, **kwargs):
         release.set()
         wait_for(lambda: outcome.meter.snapshot()[0] == 120, 5, "answer before task row")
-        return create(owner_id, text, outcome, reservation_id)
+        return create(owner_id, text, outcome, reservation_id, **kwargs)
 
     monkeypatch.setattr(store, "create_task", creating)
     task = factory.post_task(client).json()
@@ -443,7 +442,8 @@ def test_leftover_reservations_are_removed_on_start(factory):
     app = factory.new_app()
     with app.state.store.db.connection() as conn:
         assert conn.fetchone("SELECT COUNT(*) AS n FROM intake_reservations")["n"] == 0
-    cookie = {"Cookie": f"{COOKIE_NAME}={client.cookies[COOKIE_NAME]}"}
+    name = app.state.sessions.cookie
+    cookie = {"Cookie": f"{name}={client.cookies[name]}"}
     response = factory.client(app).post("/api/tasks", json={"text": UI_TASK}, headers=cookie)
     assert response.status_code == 201
 

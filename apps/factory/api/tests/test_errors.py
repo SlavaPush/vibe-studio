@@ -28,7 +28,8 @@ def test_internal_error_hides_details(factory, monkeypatch):
         raise RuntimeError("secret internal path /Users/factory")
 
     monkeypatch.setattr(factory.store, "list_tasks", broken)
-    cookie = {"Cookie": f"factory_session={client.cookies['factory_session']}"}
+    name = factory.app.state.sessions.cookie
+    cookie = {"Cookie": f"{name}={client.cookies[name]}"}
     response = factory.client(raise_server_exceptions=False).get("/api/tasks", headers=cookie)
     assert response.status_code == 500
     body = response.json()

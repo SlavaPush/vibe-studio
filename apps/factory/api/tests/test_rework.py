@@ -95,6 +95,12 @@ def test_secrets_of_settings_include_database_password():
     assert sanitize("x dbpass123 y", found) == f"x {HIDDEN} y"
 
 
+def test_secrets_of_settings_include_registry_password():
+    found = secrets_of(replace_settings(registry_url="postgresql://factory:regpass456@h/vibe"))
+    assert {"postgresql://factory:regpass456@h/vibe", "regpass456"} <= set(found)
+    assert sanitize("x regpass456 y", found) == f"x {HIDDEN} y"
+
+
 def test_clip_limits_each_source_to_four_kilobytes():
     text = "строка лога\n" * 2000
     assert len(clip(text).encode("utf-8")) <= SOURCE_LIMIT
