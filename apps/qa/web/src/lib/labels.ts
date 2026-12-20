@@ -21,7 +21,7 @@ import type {
 } from '@/api/types'
 
 export const ENVIRONMENT_STATUS: Record<EnvironmentStatus, string> = {
-  ready: 'Готова',
+  ready: 'Можно запускать',
   unregistered: 'Версия не зарегистрирована',
   mismatch: 'Сборка отличается от реестра',
   unavailable: 'Версия не подтверждена',

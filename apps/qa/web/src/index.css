@@ -647,6 +647,16 @@
   .create-form .examples[open] { padding-bottom: .8rem }
   .create-form .examples > summary { color: var(--brand) }
   .create-form .examples > ul { margin-top: .5rem }
+  .check-target { display: grid; gap: .65rem; padding: .55rem .8rem; background: var(--accent); border-radius: .6rem; font-size: .88rem; scroll-margin-block: 5rem 1rem }
+  .check-target:has([role="alert"]) { color: var(--amber-ink); background: var(--attention); border: 1px solid var(--amber-edge); padding-block: .8rem }
+  .check-target strong { color: var(--amber) }
+  .check-target summary { color: var(--brand); font-weight: 550; line-height: 1.65 }
+  .check-target p { margin-top: .5rem }
+  .check-target p span,.check-target summary span + span { display: block }
+  .check-target code { overflow-wrap: anywhere }
+  .check-target button { justify-self: start; color: var(--ink) }
+  .note.first-run { justify-content: space-between; flex-wrap: wrap; margin-bottom: 1rem }
+  .first-run > div { display: grid; gap: .3rem; flex: 0 1 auto }
   @media(max-width: 61rem) {
     .data-table,.data-table tbody,.data-table td,.data-table tbody th { display: block }
     .data-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }

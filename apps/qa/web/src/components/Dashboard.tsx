@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { createTask, getOverview, listRuns, listTasks } from '@/api/client'
-import type { Comparison, CreateSavedTask, CreateTextTask, EnvironmentName, Overview, Remaining, Run, Task, TaskExample } from '@/api/types'
+import type { Comparison, CreateSavedTask, CreateTextTask, Overview, Remaining, Run, Task, TaskExample } from '@/api/types'
+import { CheckTarget } from '@/components/CheckTarget'
 import { EnvironmentSelect, LoadProblem, StreamStatus } from '@/components/common'
 import { Icon } from '@/components/Icon'
 import { Attention, Environments, Runner } from '@/components/Overview'
@@ -9,11 +10,11 @@ import { ChoosePair, RunComparison, Sample, type ComparisonNavigation } from '@/
 import { OverviewFilters, RunHistory, TaskHistory, type FilterProps, type HistoryData } from '@/components/RunHistory'
 import { BackLink, Dialog, PageTitle } from '@/components/Workspace'
 import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui'
-import { readyTarget } from '@/lib/describe'
 import { comparisonPath, defaultFilters, runSelection, taskTitle, updatedAt } from '@/lib/history'
 import { formatTime, shortSha } from '@/lib/labels'
 import type { StreamSession, StreamState } from '@/lib/stream'
 import { useAction } from '@/lib/use-action'
+import { useCheckTarget } from '@/lib/use-check-target'
 import { useLive } from '@/lib/use-live'
 
 async function loadDashboard(): Promise<HistoryData> {
@@ -53,10 +54,17 @@ function taskLimit(overview: Overview): string {
   return limits.paid_allowed ? left : `${left} Новые платные операции остановлены владельцем, задача не будет принята.`
 }
 
-function TextForm({ overview, onCreated, onRefresh }: { overview: Overview; onCreated: (task: Task) => void; onRefresh: () => void }) {
+interface FormProps {
+  overview: Overview
+  onCreated: (task: Task) => void
+  onRefresh: () => void
+  writable: boolean
+}
+
+function TextForm({ overview, onCreated, onRefresh, writable }: FormProps) {
   const textId = useId()
   const field = useRef<HTMLTextAreaElement>(null)
-  const [environment, setEnvironment] = useState<EnvironmentName | ''>('')
+  const choice = useCheckTarget(overview, writable)
   const [text, setText] = useState('')
   const [invalid, setInvalid] = useState<string | null>(null)
   const action = useAction<CreateTextTask, Task>('create-text', createTask, onCreated)
@@ -64,16 +72,17 @@ function TextForm({ overview, onCreated, onRefresh }: { overview: Overview; onCr
 
   const choose = (sample: TaskExample) => {
     setText(sample.text)
-    setEnvironment(sample.environment)
+    choice.chooseEnvironment(sample.environment)
     setInvalid(null)
     field.current?.focus()
   }
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const target = readyTarget(overview.environments, environment)
+    if (!writable || locked || choice.changed) return
+    const { target } = choice
     if (!target || !text.trim()) {
-      setInvalid('Выберите готовую среду и опишите задачу.')
+      setInvalid('Выберите доступную среду и опишите задачу.')
       return
     }
     setInvalid(null)
@@ -86,7 +95,7 @@ function TextForm({ overview, onCreated, onRefresh }: { overview: Overview; onCr
         {overview.examples.length > 0 && (
           <details className="examples">
             <summary>Образцы задач</summary>
-            <p className="text-sm">Выберите образец, при необходимости измените текст и среду, затем отправьте.</p>
+            <p className="text-sm">Образец заменит текст и среду задачи. Перед отправкой их можно изменить.</p>
             <ul className="flex flex-wrap gap-2">
               {overview.examples.map((sample) => (
                 <li key={`${sample.environment}-${sample.text}`}>
@@ -100,8 +109,8 @@ function TextForm({ overview, onCreated, onRefresh }: { overview: Overview; onCr
         )}
         <EnvironmentSelect
           environments={overview.environments}
-          value={environment}
-          onChange={setEnvironment}
+          value={choice.environment}
+          onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
           label="Среда задачи"
           disabled={locked}
         />
@@ -118,7 +127,7 @@ function TextForm({ overview, onCreated, onRefresh }: { overview: Overview; onCr
             value={text}
             disabled={locked}
             aria-describedby={`${textId}-limit`}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => { setText(event.target.value); setInvalid(null) }}
           />
           <p id={`${textId}-limit`} className="text-xs text-muted-foreground">
             {taskLimit(overview)}
@@ -136,7 +145,8 @@ function TextForm({ overview, onCreated, onRefresh }: { overview: Overview; onCr
           onRefresh={onRefresh}
           onDismiss={action.dismiss}
         />
-        <Button type="submit" disabled={locked} className="justify-self-start">
+        <CheckTarget choice={choice} locked={locked} />
+        <Button type="submit" disabled={locked || choice.changed} className="justify-self-start">
           {action.sending ? 'Ставим задачу…' : 'Поставить задачу'}
         </Button>
       </form>
@@ -144,20 +154,20 @@ function TextForm({ overview, onCreated, onRefresh }: { overview: Overview; onCr
   )
 }
 
-function SavedForm({ overview, onCreated, onRefresh }: { overview: Overview; onCreated: (task: Task) => void; onRefresh: () => void }) {
+function SavedForm({ overview, onCreated, onRefresh, writable }: FormProps) {
   const scenarioId = useId()
-  const [environment, setEnvironment] = useState<EnvironmentName | ''>('')
-  const [scenario, setScenario] = useState('')
-  const saved = overview.saved.find((item) => item.scenario_id === scenario)
+  const choice = useCheckTarget(overview, writable)
+  const { scenario, saved } = choice
   const [invalid, setInvalid] = useState<string | null>(null)
   const action = useAction<CreateSavedTask, Task>('create-saved', createTask, onCreated)
   const locked = action.sending || action.awaiting
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    const target = readyTarget(overview.environments, environment)
+    if (!writable || locked || choice.changed) return
+    const { target } = choice
     if (!target || !saved) {
-      setInvalid('Выберите готовую среду и сценарий.')
+      setInvalid('Выберите доступную среду и сценарий.')
       return
     }
     setInvalid(null)
@@ -172,14 +182,14 @@ function SavedForm({ overview, onCreated, onRefresh }: { overview: Overview; onC
 
   return (
     <Section id="saved-title" title="Запустить сохранённый сценарий">
-      {overview.saved.length === 0 ? (
+      {!overview.saved.length && !scenario && !locked ? (
         <Muted>Сохранённых сценариев нет.</Muted>
       ) : (
         <form className="grid gap-3" onSubmit={submit} aria-busy={action.sending} noValidate>
           <EnvironmentSelect
             environments={overview.environments}
-            value={environment}
-            onChange={setEnvironment}
+            value={choice.environment}
+            onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
             label="Среда сценария"
             disabled={locked}
           />
@@ -192,16 +202,19 @@ function SavedForm({ overview, onCreated, onRefresh }: { overview: Overview; onC
               className={fieldClass}
               value={scenario}
               disabled={locked}
-              onChange={(event) => setScenario(event.target.value)}
+              onChange={(event) => { choice.chooseScenario(event.target.value); setInvalid(null) }}
             >
               <option value="">Выберите сценарий</option>
+              {scenario && !overview.saved.some((item) => item.scenario_id === scenario) && (
+                <option value={scenario} disabled>{scenario} · Нет данных</option>
+              )}
               {overview.saved.map((item) => (
                 <option key={item.scenario_id} value={item.scenario_id}>
                   {item.title} ({item.scenario_id})
                 </option>
               ))}
             </select>
-            {saved && <Muted>{saved.title} · {saved.scenario_id}</Muted>}
+            {saved && <Muted>{saved.title}</Muted>}
           </div>
           {invalid && (
             <p role="alert" className="text-sm text-destructive">
@@ -215,7 +228,8 @@ function SavedForm({ overview, onCreated, onRefresh }: { overview: Overview; onC
             onRefresh={onRefresh}
             onDismiss={action.dismiss}
           />
-          <Button type="submit" disabled={locked} className="justify-self-start">
+          <CheckTarget choice={choice} locked={locked} />
+          <Button type="submit" disabled={locked || choice.changed} className="justify-self-start">
             {action.sending ? 'Ставим задачу…' : 'Запустить проверку'}
           </Button>
         </form>
@@ -290,8 +304,8 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
           <Dialog title="Новая проверка" open={creating} onClose={() => setCreating(false)} wide>
             {!writable && <p role="alert">Нет актуальных данных. Дождитесь восстановления связи.</p>}
             <fieldset className="create-form grid gap-3" disabled={!writable}>
-              <TextForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} />
-              <SavedForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} />
+              <TextForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} writable={writable} />
+              <SavedForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} writable={writable} />
             </fieldset>
           </Dialog>
         </>

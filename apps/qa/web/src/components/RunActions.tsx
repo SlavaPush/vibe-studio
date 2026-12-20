@@ -1,11 +1,12 @@
 import { useState, type FormEvent } from 'react'
 import { cancelRun, repeatRun } from '@/api/client'
-import type { Actor, CancelRun, EnvironmentName, Overview, RepeatRun, Run } from '@/api/types'
+import type { Actor, CancelRun, Overview, RepeatRun, Run } from '@/api/types'
+import { CheckTarget } from '@/components/CheckTarget'
 import { EnvironmentSelect } from '@/components/common'
 import { ActionAlert, Button } from '@/components/ui'
-import { readyTarget } from '@/lib/describe'
 import { canCancelRun, canRepeat, runActive } from '@/lib/permissions'
 import { useAction } from '@/lib/use-action'
+import { useCheckTarget } from '@/lib/use-check-target'
 
 export function RunCancel({ run, me, onDone, onRefresh, compact }: { run: Run; me: Actor; onDone: () => void; onRefresh: () => void; compact?: boolean }) {
   const action = useAction<CancelRun, Run>(`cancel-run:${run.id}`, (body) => cancelRun(run.id, body), onDone)
@@ -45,8 +46,8 @@ export function RunCancel({ run, me, onDone, onRefresh, compact }: { run: Run; m
   )
 }
 
-export function RunRepeat({ run, overview, onDone, onRefresh, compact }: { run: Run; overview: Overview; onDone: (run: Run) => void; onRefresh: () => void; compact?: boolean }) {
-  const [environment, setEnvironment] = useState<EnvironmentName | ''>('')
+export function RunRepeat({ run, overview, writable, onDone, onRefresh, compact }: { run: Run; overview: Overview; writable: boolean; onDone: (run: Run) => void; onRefresh: () => void; compact?: boolean }) {
+  const choice = useCheckTarget(overview, writable)
   const [invalid, setInvalid] = useState<string | null>(null)
   const action = useAction<RepeatRun, Run>(`repeat-run:${run.id}`, (body) => repeatRun(run.id, body), onDone)
   if (!canRepeat(run)) return null
@@ -54,10 +55,10 @@ export function RunRepeat({ run, overview, onDone, onRefresh, compact }: { run: 
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (locked) return
-    const target = readyTarget(overview.environments, environment)
+    if (!writable || locked || choice.changed) return
+    const { target } = choice
     if (!target) {
-      setInvalid('Выберите готовую среду.')
+      setInvalid('Выберите доступную среду.')
       return
     }
     setInvalid(null)
@@ -68,8 +69,8 @@ export function RunRepeat({ run, overview, onDone, onRefresh, compact }: { run: 
     <form className="grid gap-2" onSubmit={submit} noValidate aria-label={`Повтор запуска ${run.id}`}>
       <EnvironmentSelect
         environments={overview.environments}
-        value={environment}
-        onChange={setEnvironment}
+        value={choice.environment}
+        onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
         label={compact ? 'Среда для нового запуска' : `Среда для повтора ${run.id}`}
         disabled={locked}
       />
@@ -85,7 +86,8 @@ export function RunRepeat({ run, overview, onDone, onRefresh, compact }: { run: 
         onRefresh={onRefresh}
         onDismiss={action.dismiss}
       />
-      <Button type="submit" variant="outline" aria-disabled={locked || undefined} className="justify-self-start">
+      <CheckTarget choice={choice} locked={locked} />
+      <Button type="submit" variant="outline" disabled={choice.changed} aria-disabled={locked || undefined} className="justify-self-start">
         {action.sending ? 'Создаём запуск…' : compact ? 'Создать новый запуск' : 'Повторить на выбранной среде'}
       </Button>
     </form>

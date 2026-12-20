@@ -3,6 +3,7 @@ import type { ApiRequestError } from '@/api/client'
 import type { EnvironmentName, EnvironmentState } from '@/api/types'
 import { Button, fieldClass } from '@/components/ui'
 import { environmentLabel } from '@/lib/describe'
+import { ENVIRONMENT_STATUS } from '@/lib/labels'
 import type { StreamState } from '@/lib/stream'
 
 const STREAM_TEXT: Record<StreamState, string> = {
@@ -61,6 +62,7 @@ export function EnvironmentSelect({ environments, value, onChange, label, disabl
         onChange={(event) => onChange(event.target.value as EnvironmentName | '')}
       >
         <option value="">Выберите среду</option>
+        {value && !selected && <option value={value} disabled>{value} · Нет данных</option>}
         {environments.map((item) => (
           <option key={item.environment} value={item.environment} disabled={item.status !== 'ready' || !item.target}>
             {environmentLabel(item)}
@@ -68,7 +70,8 @@ export function EnvironmentSelect({ environments, value, onChange, label, disabl
         ))}
       </select>
       <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-        {selected ? environmentLabel(selected) : ready ? 'Доступна только среда в состоянии «Готова».' : 'Нет среды в состоянии «Готова». Постановка недоступна.'}
+        {selected ? ENVIRONMENT_STATUS[selected.status] : value ? `Нет данных о среде ${value}.` :
+          ready ? 'Можно запускать в доступных средах.' : 'Нет доступных сред. Дождитесь обновления данных.'}
       </p>
     </div>
   )

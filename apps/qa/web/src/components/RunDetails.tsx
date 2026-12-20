@@ -295,8 +295,8 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
         <Dialog title="Новый запуск" open={repeat} onClose={() => setRepeat(false)}>
           <p>{title}. Выберите среду для отдельного запуска. Предыдущий отчёт не изменится.</p>
           {!writable && <p role="alert">Дождитесь восстановления связи.</p>}
-          <fieldset disabled={!canStart}>
-            <RunRepeat run={run} overview={overview} compact onRefresh={() => onChanged('')} onDone={(created) => {
+          <fieldset disabled={!writable}>
+            <RunRepeat run={run} overview={overview} writable={writable} compact onRefresh={() => onChanged('')} onDone={(created) => {
               setRepeat(false)
               onChanged('Создан отдельный запуск.', created)
               window.location.hash = runPath(created)
