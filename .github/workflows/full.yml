@@ -7,73 +7,37 @@ permissions:
   contents: read
 
 jobs:
-  factory-api:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/factory/api
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: factory
-          POSTGRES_PASSWORD: factory
-          POSTGRES_DB: factory
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U factory"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      FACTORY_TEST_POSTGRES_URL: postgresql://factory:factory@127.0.0.1:5432/factory
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.3.2
-        with:
-          enable-cache: true
-          working-directory: apps/factory/api
-      - run: uv sync --locked
-      - run: uv run pytest
-
-  factory-web:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: apps/factory/web
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: apps/factory/web/package-lock.json
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run test
-      - run: npm run build
-
   factory-sandbox:
     runs-on: ubuntu-latest
+    env:
+      VIBE_CHAT_APP_DIR: ${{ github.workspace }}/vibe-chat-app
     steps:
       - uses: actions/checkout@v7
         with:
+          path: vibe-studio
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: SlavaPush/vibe-chat-app
+          ref: main
+          path: vibe-chat-app
           fetch-depth: 0
-      - run: git update-ref refs/heads/main HEAD
-      - run: test "$(git rev-parse refs/heads/main)" = "$(git rev-parse HEAD)"
-      - run: docker build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox
+          persist-credentials: false
+      - run: test "$(git -C "$VIBE_CHAT_APP_DIR" rev-parse refs/heads/main)" = "$(git -C "$VIBE_CHAT_APP_DIR" rev-parse refs/remotes/origin/main)"
+      - run: docker pull postgres:17-alpine
+      - run: docker build -t vibe-factory-sandbox:p4 vibe-studio/apps/factory/docker/sandbox
+      - run: docker build -t factory-python-sandbox:p5 vibe-studio/apps/factory/docker/sandbox-python
       - run: >-
-          docker run --rm -v "$PWD/apps/chat/web:/src:ro" -v "$PWD/apps/chat/contracts:/work/contracts:ro"
+          docker run --rm --pull never -v "$VIBE_CHAT_APP_DIR/apps/chat/web:/src:ro" -v "$VIBE_CHAT_APP_DIR/apps/chat/contracts:/work/contracts:ro"
           vibe-factory-sandbox:p4 sandbox-smoke /src
       - uses: astral-sh/setup-uv@v10.3.2
         with:
           enable-cache: true
-          working-directory: apps/factory/api
+          working-directory: vibe-studio/apps/factory/api
       - run: uv sync --locked
-        working-directory: apps/factory/api
+        working-directory: vibe-studio/apps/factory/api
       - run: uv run pytest -m docker
-        working-directory: apps/factory/api
+        working-directory: vibe-studio/apps/factory/api
         env:
           FACTORY_TEST_DOCKER: "1"
-          FACTORY_TEST_TARGET_REPO: ${{ github.workspace }}
+          FACTORY_TEST_PYTHON_SANDBOX: "1"
