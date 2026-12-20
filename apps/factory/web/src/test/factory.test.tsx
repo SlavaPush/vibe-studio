@@ -1129,7 +1129,7 @@ describe('ReleaseQueue', () => {
 
   it('участник не видит кнопок отката и возобновления, подтверждения выпуска нет', () => {
     fakeApi()
-    renderQueue(maria, [...releases, blockedRelease], releaseQueue)
+    renderQueue(ivan, [...releases, blockedRelease], releaseQueue)
     expect(screen.queryByRole('button', { name: 'Подтвердить выпуск' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Откатить' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Возобновить выпуск' })).not.toBeInTheDocument()

@@ -1,12 +1,14 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { ApiRequestError, NETWORK_MESSAGE, login, me } from '@/api/client'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { asApiError, isUnauthorized, login, me, type ApiRequestError } from '@/api/client'
 import type { Participant } from '@/api/types'
+import { Brand } from '@/components/factory/Icon'
+import { ThemeToggle } from '@/components/factory/ThemeToggle'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
-export const COOKIE_MISSING = 'Сеанс не создан, проверьте настройки браузера: панель должна быть открыта по http://localhost:5173, cookie должны быть разрешены.'
+export const COOKIE_MISSING = 'Сеанс не создан. Откройте панель по её основному адресу и разрешите cookie для этого сайта.'
 export const CHECK_AGAIN = 'Проверить сеанс снова'
 
 interface AccessGateProps {
@@ -14,65 +16,98 @@ interface AccessGateProps {
   onLogin: (participant: Participant) => void
 }
 
-function describe(error: unknown): { text: string; pause: number } {
-  if (!(error instanceof ApiRequestError)) return { text: NETWORK_MESSAGE, pause: 0 }
+interface LoginError {
+  text: string
+  invalid?: 'login' | 'password' | 'both'
+  pause?: number
+  checkOnly?: boolean
+}
+
+function describe(error: ApiRequestError): LoginError {
+  if (error.code === 'invalid_credentials') return { text: 'Неверный логин или пароль.', invalid: 'both' }
+  if (error.status === 403) return { text: 'Вход с этого адреса запрещён. Откройте панель по её основному адресу.' }
+  if (error.status === 422) return { text: 'Неверный формат данных входа. Обновите страницу и попробуйте снова.' }
   if (error.status === 429) {
     const seconds = error.retryAfter ?? 60
-    return { text: `${error.message} Повторить можно через ${seconds} с.`, pause: seconds }
+    return { text: `Слишком много попыток входа. Повторите через ${seconds} с.`, pause: seconds }
   }
-  return { text: error.message, pause: 0 }
+  return { text: error.message }
+}
+
+export function AccessCard({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <main className="flex min-h-svh items-center justify-center p-4">
+      <Card className="w-full max-w-sm">
+        <CardHeader>
+          <div className="mb-3 flex items-center justify-between">
+            <Brand />
+            <ThemeToggle />
+          </div>
+          <CardTitle>
+            <h1>{title}</h1>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-4">{children}</CardContent>
+      </Card>
+    </main>
+  )
 }
 
 export function AccessGate({ notice, onLogin }: AccessGateProps) {
-  const [code, setCode] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  const loginInput = useRef<HTMLInputElement>(null)
+  const passwordInput = useRef<HTMLInputElement>(null)
+  const retry = useRef<HTMLButtonElement>(null)
+  const [error, setError] = useState<LoginError | null>(null)
   const [pending, setPending] = useState(false)
-  const [pause, setPause] = useState(0)
-  const [loggedIn, setLoggedIn] = useState(false)
-  const message = error ?? notice
+  const message = error?.text ?? notice
 
   useEffect(() => {
-    if (pause <= 0) return
-    const timer = setTimeout(() => setPause(0), pause * 1000)
+    if (!error || pending) return
+    if (error.checkOnly) retry.current?.focus()
+    else if (error.invalid === 'login') loginInput.current?.focus()
+    else passwordInput.current?.focus()
+    if (!error.pause) return
+    const timer = setTimeout(() => setError(null), error.pause * 1000)
     return () => clearTimeout(timer)
-  }, [pause])
+  }, [error, pending])
 
   const verify = async (missingText = COOKIE_MISSING) => {
     setPending(true)
     try {
       onLogin(await me())
-      return
     } catch (failure) {
-      const missing = failure instanceof ApiRequestError && failure.status === 401
-      setError(
-        missing
-          ? missingText
-          : `${describe(failure).text} Код повторно не отправляется: проверьте сеанс снова.`,
-      )
-      setLoggedIn(!missing)
+      setError(isUnauthorized(failure)
+        ? { text: missingText }
+        : { text: `${asApiError(failure).message} Повторная проверка сеанса не отправит пароль.`, checkOnly: true })
+      setPending(false)
     }
-    setPending(false)
   }
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (pending || pause > 0 || loggedIn) return
-    if (!code.trim()) {
-      setError('Введите личный код участника.')
+    if (pending || error?.pause || error?.checkOnly) return
+    const username = loginInput.current!.value
+    const password = passwordInput.current!.value
+    if (!username || Array.from(username).length > 64) {
+      setError({ text: 'Введите логин длиной от 1 до 64 символов.', invalid: 'login' })
+      return
+    }
+    if (!password || Array.from(password).length > 128) {
+      setError({ text: 'Введите пароль длиной от 1 до 128 символов.', invalid: 'password' })
       return
     }
     setPending(true)
     setError(null)
+    passwordInput.current!.value = ''
     try {
-      await login({ access_code: code.trim() })
+      await login({ login: username, password })
     } catch (failure) {
-      const { text, pause: seconds } = describe(failure)
-      if (!(failure instanceof ApiRequestError) || failure.status === 0) {
-        await verify(text)
+      const problem = asApiError(failure)
+      if (problem.status === 0) {
+        await verify(problem.message)
         return
       }
-      setError(text)
-      setPause(seconds)
+      setError(describe(problem))
       setPending(false)
       return
     }
@@ -80,49 +115,56 @@ export function AccessGate({ notice, onLogin }: AccessGateProps) {
   }
 
   return (
-    <main className="flex min-h-svh items-center justify-center p-4">
-      <Card className="w-full max-w-sm">
-        <CardHeader>
-          <CardTitle>
-            <h1>Вход в панель фабрики</h1>
-          </CardTitle>
-          <CardDescription>
-            Введите личный код участника. Это тот же код, что и для чата. Вход по коду одноразовый: имя и роль
-            берутся из кода.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form className="grid gap-4" onSubmit={submit} aria-busy={pending} noValidate>
-            <div className="grid gap-2">
-              <Label htmlFor="access-code">Личный код участника</Label>
-              <Input
-                id="access-code"
-                value={code}
-                onChange={(event) => setCode(event.target.value)}
-                autoComplete="off"
-                disabled={loggedIn}
-                aria-invalid={error !== null && !loggedIn}
-                aria-describedby={message ? 'access-error' : undefined}
-                required
-              />
-            </div>
-            {message && (
-              <p id="access-error" role="alert" className="text-sm text-destructive">
-                {message}
-              </p>
-            )}
-            {loggedIn ? (
-              <Button type="button" disabled={pending} onClick={() => void verify()}>
-                {pending ? 'Проверяем…' : CHECK_AGAIN}
-              </Button>
-            ) : (
-              <Button type="submit" disabled={pending || pause > 0}>
-                {pending ? 'Входим…' : 'Войти'}
-              </Button>
-            )}
-          </form>
-        </CardContent>
-      </Card>
-    </main>
+    <AccessCard title="Вход в Factory">
+      <CardDescription>Логин и пароль выдаёт владелец.</CardDescription>
+      <form className="grid gap-4" method="post" onSubmit={submit} aria-busy={pending} noValidate>
+        <div className="grid gap-2">
+          <Label htmlFor="login">Логин</Label>
+          <Input
+            ref={loginInput}
+            className="border-muted-foreground disabled:text-muted-foreground disabled:opacity-100"
+            id="login"
+            autoFocus
+            autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+            readOnly={pending}
+            disabled={error?.checkOnly}
+            aria-invalid={error?.invalid === 'login' || error?.invalid === 'both'}
+            aria-describedby={message ? 'access-error' : undefined}
+            required
+          />
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="password">Пароль</Label>
+          <Input
+            ref={passwordInput}
+            className="border-muted-foreground disabled:text-muted-foreground disabled:opacity-100"
+            id="password"
+            type="password"
+            autoComplete="current-password"
+            readOnly={pending}
+            disabled={error?.checkOnly}
+            aria-invalid={error?.invalid === 'password' || error?.invalid === 'both'}
+            aria-describedby={message ? 'access-error' : undefined}
+            required
+          />
+        </div>
+        {message && (
+          <p id="access-error" role="alert" className="text-sm text-destructive">
+            {message}
+          </p>
+        )}
+        {error?.checkOnly ? (
+          <Button ref={retry} type="button" aria-describedby="access-error" disabled={pending} onClick={() => void verify()}>
+            {pending ? 'Проверяем…' : CHECK_AGAIN}
+          </Button>
+        ) : (
+          <Button type="submit" disabled={pending || Boolean(error?.pause)}>
+            {pending ? 'Входим…' : 'Войти'}
+          </Button>
+        )}
+      </form>
+    </AccessCard>
   )
 }
