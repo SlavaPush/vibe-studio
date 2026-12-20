@@ -44,10 +44,13 @@ class OriginGuard:
         await self.app(scope, receive, no_store)
 
 
+FRESH = ("/api/runs/{id}/publications", "/api/publications/{id}/retry")
+
+
 async def check_request(request: Request):
     route = request.scope["route"].path
     if route != "/api/session":
-        request.state.user = await auth.session(request, fresh=route.endswith("/files/{file_id}"))
+        request.state.user = await auth.session(request, fresh=route.endswith("/files/{file_id}") or route in FRESH)
     allowed = set()
     if request.method == "GET":
         if route == "/api/runs":
@@ -235,18 +238,20 @@ def create_app():
         })
 
     @app.get("/api/runs/{id}/publication-preview")
-    async def preview(id: schemas.RunId):
-        await run(id)
-        raise Error("decision_not_allowed")
+    async def preview(id: schemas.RunId) -> schemas.Preview:
+        async with app.state.pool.connection() as conn:
+            return await queries.preview(conn, id)
 
     @app.get("/api/tasks/{id}/publications")
     async def publications(id: schemas.TaskId) -> list[schemas.Publication]:
-        await task(id)
-        return []
+        async with app.state.pool.connection() as conn:
+            await queries.task(conn, id)
+            return await queries.publications(conn, id)
 
     @app.get("/api/publications/{id}")
-    async def publication(id: schemas.PublicationId):
-        raise Error("not_found")
+    async def publication(id: schemas.PublicationId) -> schemas.Publication:
+        async with app.state.pool.connection() as conn:
+            return await queries.publication(conn, id)
 
     @app.post("/api/tasks", status_code=201)
     async def create_task(request: Request, body=payload(schemas.CreateTask)):

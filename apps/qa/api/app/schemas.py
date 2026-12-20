@@ -354,8 +354,13 @@ class Preview(Model):
     run_id: RunId
     base_sha: Sha
     file_sha256: Digest
+    path: str
     diff_sha256: Digest | None
     diff: str | None
+    commit_sha: Sha | None
+    commit_message: str | None
+    pr_title: str | None
+    pr_body: str | None
     existing_url: str | None
 
 

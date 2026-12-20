@@ -341,14 +341,42 @@ async def repeat_run(conn, user, run_id, body):
     return run
 
 
+PUBLICATION_LOCK = "SELECT pg_advisory_xact_lock(hashtext('qa.publications'), hashtext(%s))"
+
+
 async def confirm_publication(conn, user, run_id, body):
-    run = await queries.run(conn, run_id, lock=True)
+    run = await queries.run(conn, run_id)
+    await conn.execute(PUBLICATION_LOCK, (run.file_sha256,))
     task = await queries.task(conn, run.task_id)
     if task.author.id != user.actor.id:
         raise Error("forbidden_not_owner")
     check_version(run, body)
-    raise Error("decision_not_allowed")
+    await queries.publishable(conn, run_id)
+    preview = await queries.current_preview(conn, run_id)
+    if preview["status"] != "ready":
+        raise Error("decision_not_allowed")
+    if (body.base_sha, body.file_sha256, body.diff_sha256) != (
+            preview["base_sha"], preview["file_sha256"], preview["diff_sha256"]):
+        raise Error("version_mismatch")
+    if await one(conn, """
+        SELECT 1 FROM qa.publications WHERE file_sha256 = %s AND status IN ('requested', 'unknown')
+    """, (run.file_sha256,)):
+        raise Error("decision_not_allowed")
+    publication_id = "pub_" + uuid4().hex
+    await conn.execute("""
+        INSERT INTO qa.publications (id, task_id, run_id, preview_id, file_sha256, initiator_id, initiator_name,
+                                     suspension_seq, branch)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+    """, (publication_id, run.task_id, run_id, preview["id"], run.file_sha256, user.actor.id,
+          user.actor.display_name, user.suspension_seq, "qa/" + publication_id))
+    await event(conn, user, run.task_id, "publication_changed", publication_id, "requested", "Публикация подтверждена.")
+    return await queries.publication(conn, publication_id)
 
 
 async def retry_publication(conn, user, publication_id, body):
-    raise Error("not_found")
+    publication = await queries.publication(conn, publication_id)
+    task = await queries.task(conn, publication.task_id)
+    if task.author.id != user.actor.id:
+        raise Error("forbidden_not_owner")
+    check_version(publication, body)
+    raise Error("decision_not_allowed")

@@ -498,9 +498,38 @@
 
 ### Публикация
 
-Исполнитель готовит предварительный просмотр для завершённого запуска нового теста. Публичный API не получает прав GitHub. `Preview` содержит `run_id`, `base_sha` репозитория тестов, `file_sha256`, `diff_sha256`, `diff` в формате unified diff и `existing_url`. При совпадении с существующим PR или файлом постоянного набора поля `diff_sha256` и `diff` равны `null`. Поле `existing_url` в этом случае содержит ссылку. Иначе ссылка равна `null`. Точный diff хранится и после подтверждения.
+Изменение для публикации готовит [обработчик планирования](#обработчик-планирования) под ролью `qa_runner`. У публичного API нет доступа к Git и прав GitHub. В `QA-6.1` реализованы просмотр изменения и подтверждение автора. Отправку ветки, черновик PR, журнал внешних операций и сверку с GitHub добавляет `QA-6.2`.
 
-`Publication` содержит `id`, `version`, `task_id`, `run_id`, `initiator` типа `Actor`, `created_at`, `updated_at`, `status`, `preview` типа `Preview`, `branch`, `report_url`, `pr_url`, `pr_status`, `ci_status`, `reason`. Последние четыре поля допускают `null`. Значения `pr_status` равны `draft`, `open`, `closed` или `merged`, значения `ci_status` равны `pending`, `passed` или `failed`. Изменения состояния PR и CI обновляют поля и версию публикации. Публикация остаётся `opened`.
+Просмотр готовится для запуска в `finished` с любым заключением. Запуск относится к задаче `text` в `ready` и выполняет её текущий тест. Этот тест создан генератором, имеет состояние `verified` и решение `qa.verifications` с обеими положительными частями. Редакция плана `approved`, хеш файла запуска равен хешу теста. Для остальных запусков просмотр недоступен. Подготовка, отказ и подтверждение не меняют запуск, его версию, отчёт, каталог, регресс и постоянный набор.
+
+1. Базой служит `catalog_sha` записи `qa.catalog`, то есть версия репозитория тестов, по которой работают план и запуск. Без записи просмотр не готовится. Обработчик раз в 5 секунд берёт до 20 подходящих запусков, у которых нет просмотра текущей базы. Подготовку включает переменная обработчика `VIBE_CHAT_E2E_URL` с адресом публичного репозитория тестов вида `https://<хост>/<владелец>/<репозиторий>`. Вместе с ней нужна `QA_ORIGIN` с адресом панели. Без `VIBE_CHAT_E2E_URL` просмотр не готовится. Если `QA_ORIGIN` не задана или один из адресов неверен, обработчик не запускается.
+2. До работы с Git проверяется файл. Путь равен `tests/<scenario_id>.generated.users.ts`, SHA-256 байтов совпадает с записью теста, байты декодируются как UTF-8 и проходят `files.scan`. Скрипт `generated/check.mjs` из базы и проверка структуры по подтверждённой редакции принимают файл. Код файла не выполняется.
+3. Изменение готовится во временном репозитории Git без рабочей копии. Исполнитель получает в него commit базы из копии `vibe-chat-e2e` командой `git fetch --depth=1`, разрешён только протокол `file`. Основная копия, её ветки и индекс не меняются. Commit создаётся поверх базы от имени `Vibe QA Studio <qa-studio@vibe-studio.invalid>` со временем подготовки, округлённым до секунды. Затем исполнитель читает объекты обратно. Байты объекта commit совпадают с ожидаемыми, родитель один и равен базе. Изменён ровно один путь, вид изменения `A` или `M`, режим `100644`, байты файла в commit равны проверенному файлу. Diff строится командой `git diff-tree -p --full-index` и сверяется с blob и байтами файла. После этого временный репозиторий удаляется.
+4. Публичные тексты составляет код. Заголовок PR равен первой строке сообщения commit: `QA <task_id>: <title>`. Название `title` берётся из каталога версии `test_sha` плана и сокращается до 200 символов, для нового сценария это «новый сценарий». Сообщение commit содержит ещё сценарий, путь и SHA-256 файла. Описание PR содержит те же сведения, базовый commit и ссылку на отчёт `<QA_ORIGIN>/#/tasks/<task_id>/runs/<run_id>`. Текст задачи, ответы и правки автора, имена и логины участников, ответы модели, журналы и доказательства в тексты не входят.
+5. Diff и тексты проходят `files.scan`. Затем код ищет в файле и текстах собственные тексты автора: текст задачи, каждый ответ и каждую правку. Текст проверяется целиком, если в нём есть хотя бы две буквы подряд. Отдельно проверяется каждое его предложение длиной от 40 символов, предложения выделяются по знакам `.`, `!`, `?`, `…` и переводам строк. Сравниваются последовательности слов без учёта регистра и знаков препинания, поэтому отдельная буква или цифра не совпадает с частью кода. Фрагмент не считается текстом автора, если та же последовательность слов есть в вопросе с вариантами ответа, каталоге, описании продукта, постоянных формулировках commit и PR или в подписях элементов и пунктов списка из операций теста. При совпадении просмотр получает отказ `source_text`. Diff, commit и тексты при этом не сохраняются, подтверждение невозможно, байты теста не меняются.
+6. Результат записывается в `qa.previews` один раз для пары «запуск, база» вместе с событием `preview_changed`. Запись не меняется. При отказе сохраняется только код причины, без diff и текстов. При временном сбое Git, каталога или скрипта проверки запись не создаётся. Обработчик откладывает такой запуск на 60 секунд и в следующих проходах берёт другие подходящие запуски. Список отложенных запусков хранится в памяти процесса между проходами, предел в 20 запусков за проход сохраняется.
+
+`Preview` содержит следующие поля.
+
+| Поле | Значение |
+|---|---|
+| `run_id`, `base_sha`, `file_sha256`, `path` | Запуск, SHA базы, SHA-256 и путь файла |
+| `diff`, `diff_sha256` | Unified diff ровно одного файла и SHA-256 его байтов в UTF-8 |
+| `commit_sha` | SHA подготовленного commit |
+| `commit_message`, `pr_title`, `pr_body` | Сообщение commit, заголовок и описание черновика PR |
+| `existing_url` | Ссылка на такой же файл в базе либо `null` |
+
+Если в базе по тому же пути лежат те же байты, нового diff нет. Тогда `existing_url` равен `<VIBE_CHAT_E2E_URL>/blob/<base_sha>/<path>`, остальные поля изменения равны `null`. Другое содержимое по тому же пути даёт diff изменения `M`.
+
+| Ответ просмотра | Условие |
+|---|---|
+| `200 Preview` | Есть просмотр текущей базы, хеш `diff` совпадает, `diff` и тексты проходят `files.scan` |
+| `404 not_found` | Запуска нет |
+| `409 decision_not_allowed` | Запуск не подходит для публикации |
+| `409 preview_pending` | Просмотра текущей базы ещё нет, в том числе без записи `qa.catalog` и сразу после смены базы |
+| `403 file_withheld` | Проверка отклонила файл, diff или тексты. Код хранится в `qa.previews.reason`: `unsafe`, `source_text`, `check_failed` или `composition` |
+
+`Publication` содержит `id`, `version`, `task_id`, `run_id`, `initiator` типа `Actor`, `created_at`, `updated_at`, `status`, `preview` типа `Preview`, `branch`, `report_url`, `pr_url`, `pr_status`, `ci_status`, `reason`. Последние четыре поля допускают `null`. `initiator` равен автору задачи на момент подтверждения, `branch` равна `qa/<id>`, `report_url` берётся из просмотра. В `preview` хранится подтверждённый просмотр, смена базы его не меняет. Значения `pr_status` равны `draft`, `open`, `closed` или `merged`, значения `ci_status` равны `pending`, `passed` или `failed`. Изменения состояния PR и CI обновляют поля и версию публикации. Публикация остаётся `opened`.
 
 | Из состояния | Действие или событие | В состояние | Кто может |
 |---|---|---|---|
@@ -514,10 +543,24 @@
 | `requested`, `failed` | Доступ утрачен до отправки или до повтора | `cancelled` | Исполнитель |
 | `unknown` | После потери доступа установлено, что PR не создан | `cancelled` | Исполнитель |
 
-1. Исполнитель допускает только файл проверенного теста в `vibe-chat-e2e`. Проверяет файл, путь, diff и тексты на секреты. В публичные данные не входят исходное задание, имена участников, журналы, доказательства или ответы модели.
-2. Для одного хеша файла в репозитории тестов сервер допускает только одну незавершённую публикацию. Пока есть `requested` или `unknown`, другое подтверждение получает `409 decision_not_allowed`. Исполнитель перед отправкой заново проверяет доступ, базу, хеш файла из отчёта и хеш diff. Если база или diff изменились после подтверждения, исполнитель ставит `failed`, указывает `reason = diff_changed` и обновляет просмотр. Нужен новый запрос подтверждения. Для другого хеша файла необходим отдельный проверенный тест с отчётом. Если совпадение обнаружено после принятия запроса, исполнитель ставит `failed` с `reason = already_exists` и обновляет `existing_url` в новом просмотре. Сохранённое подтверждение остаётся неизменным. Панель показывает ссылку. Нового PR нет.
-3. Внешняя операция имеет постоянный идентификатор публикации и ветку `qa/{id}`. До отправки исполнитель записывает намерение. При потере ответа сначала ищет ветку и PR, включая закрытые, и сверяет содержимое. Наличие одной ветки не подтверждает создание PR. Пока исход неизвестен, повтор запрещён. После потери доступа разрешена только сверка. Найденный PR сохраняется даже после отзыва.
-4. Черновик PR содержит ссылку на отчёт. Отчёт показывает ссылку на PR, его состояние и CI. Только владелец сливает PR и включает тест в постоянный набор. Проверка `chat-reply` в него не входит.
+В `QA-6.1` выполняются два перехода: создание публикации в `requested` и переход из `requested` в `failed`. Остальные переходы добавляет `QA-6.2`. Триггер `qa.check_publication` принимает новую публикацию только от автора задачи и только для просмотра `ready`. Переходы вне таблицы он отклоняет. При каждом изменении триггер требует рост версии на 1 и запрещает менять задачу, запуск, просмотр, автора, номер приостановки, время создания и ветку.
+
+Подтверждение `POST /api/runs/{id}/publications` проверяется в таком порядке.
+
+1. Сервер читает свежий статус автора в реестре, сохранённый статус не используется. Повтор с тем же `idempotency_key` возвращает сохранённый ответ, изменённый запрос с тем же ключом получает `409 idempotency_conflict` по [общим правилам](#версия-и-идемпотентность).
+2. Нет запуска: `404 not_found`. Затем сервер берёт блокировку транзакции по хешу файла, ту же, что обработчик при записи просмотра. Строка запуска не блокируется: завершённый запуск не меняется. Участник не автор задачи: `403 forbidden_not_owner`. `expected_version` не равна версии запуска: `409 version_mismatch`. Запуск не подходит для публикации: `409 decision_not_allowed`.
+3. Нет просмотра текущей базы: `409 preview_pending`. Просмотр отклонён или не прошёл повторную сверку хеша и `files.scan`: `403 file_withheld`. Нового diff нет: `409 decision_not_allowed`.
+4. `base_sha`, `file_sha256` или `diff_sha256` запроса отличаются от просмотра: `409 version_mismatch`. Панель перечитывает просмотр и предлагает подтвердить его заново с новым ключом.
+5. Для того же хеша файла есть публикация в `requested` или `unknown`, в том числе в другой задаче: `409 decision_not_allowed`. То же правило задаёт частичный уникальный индекс `qa.active_publication`.
+6. Одной транзакцией создаются событие `publication_changed` и публикация `requested` версии 1. Публикация ссылается на просмотр и хранит автора, его `suspension_seq` из сеанса и ветку `qa/<id>`.
+
+Когда обработчик записывает просмотр новой базы, в той же транзакции и под той же блокировкой он переводит публикации этого запуска из `requested` в `failed`. Если в новой базе уже есть такой же файл, причина `already_exists`, иначе `diff_changed`. В начале каждого прохода обработчик так же проверяет публикации в `requested`, у которых база просмотра отличается от текущей, а просмотр текущей базы уже записан. Так бывает, когда `qa.catalog` возвращается к прежнему SHA. Причину задаёт просмотр текущей базы, событие `publication_changed` записывается один раз. Публикации в `unknown` не меняются. Сохранённое подтверждение не меняется. Чтобы опубликовать тест, автор подтверждает новый просмотр. `POST /api/publications/{id}/retry` повторяет неизменённую публикацию после установленного отказа GitHub, это действие вводит `QA-6.2`. До `QA-6.2` запрос проверяет существование публикации, автора и версию, затем возвращает `409 decision_not_allowed`.
+
+Правила отправки, которые добавит `QA-6.2`:
+
+1. Для другого хеша файла необходим отдельный проверенный тест с отчётом. Перед отправкой исполнитель заново проверяет доступ автора, базу, хеш файла из отчёта, хеш diff и `commit_sha`. Если база или diff изменились, публикация получает `failed` с `reason = diff_changed`. Если совпадение обнаружено после принятия запроса, публикация получает `failed` с `reason = already_exists`, новый просмотр содержит `existing_url`. Панель показывает ссылку. Нового PR нет.
+2. Внешняя операция имеет постоянный идентификатор публикации и ветку `qa/{id}`. До отправки исполнитель записывает намерение. При потере ответа сначала ищет ветку и PR, включая закрытые, и сверяет содержимое. Наличие одной ветки не подтверждает создание PR. Пока исход неизвестен, повтор запрещён. После потери доступа разрешена только сверка. Найденный PR сохраняется даже после отзыва.
+3. Черновик PR содержит ссылку на отчёт. Отчёт показывает ссылку на PR, его состояние и CI. Только владелец сливает PR и включает тест в постоянный набор. Проверка `chat-reply` в него не входит.
 
 ## Операции
 
@@ -537,7 +580,7 @@
 | `GET /api/runs/{id}` | `Run` |
 | `GET /api/runs/{id}/report` | `Report` текущего состояния, включая неполный отчёт |
 | `GET /api/runs/{id}/files/{file_id}` | Байты `Evidence` данного запуска, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`. Возможны `409 file_pending`, `403 file_withheld`, `410 file_expired` |
-| `GET /api/runs/{id}/publication-preview` | `Preview`. Пока исполнитель готовит diff, `409 preview_pending`. При недопустимом запуске `409 decision_not_allowed`, при отказе проверки `403 file_withheld` |
+| `GET /api/runs/{id}/publication-preview` | `Preview` текущей базы по разделу [«Публикация»](#публикация). Пока исполнитель готовит diff, `409 preview_pending`. Для неподходящего запуска `409 decision_not_allowed`, при отказе проверки `403 file_withheld` |
 | `GET /api/tasks/{id}/publications` | `Publication[]` по времени создания |
 | `GET /api/publications/{id}` | `Publication` |
 | `GET /api/events`, `GET /api/tasks/{id}/events` | [Потоки событий](#события-и-sse) |
@@ -899,7 +942,7 @@
     {
       "id": "c1",
       "source": "text",
-      "requirement": "После обновления вкладки должна остаться выбранная текстовая модель.",
+      "requirement": "Выбранная текстовая модель сохраняется после обновления вкладки.",
       "precondition": "Выполнен вход, доступна другая модель.",
       "action": "Выбрать модель и обновить вкладку.",
       "expected": "После загрузки выбрана Модель 2.",
@@ -1005,7 +1048,7 @@
   "created_at": "2026-12-18T10:00:20Z",
   "status": "verified",
   "path": "tests/model-reload.generated.users.ts",
-  "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
+  "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
   "assertions": [
     {"assertion_id":"a4","criterion_id":"c1","step":4,"condition":"combobox «Модель» показывает «Модель 2»"},
     {"assertion_id":"a6","criterion_id":"c1","step":6,"condition":"После обновления: combobox «Модель» показывает «Модель 2»"}
@@ -1078,7 +1121,7 @@
     "release_ref": null
   },
   "test_sha": "cccccccccccccccccccccccccccccccccccccccc",
-  "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
+  "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
   "image": null,
   "playwright": null,
   "chromium": null,
@@ -1111,7 +1154,7 @@
     "release_ref": null
   },
   "test_sha": "cccccccccccccccccccccccccccccccccccccccc",
-  "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
+  "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
   "image": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "playwright": "1.60.0",
   "chromium": "148.0.0.0",
@@ -1196,7 +1239,7 @@
   "cancel": null,
   "target": {"environment":"stage","version_no":2,"commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","base_sha":null,"release_ref":null},
   "test_sha": "cccccccccccccccccccccccccccccccccccccccc",
-  "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
+  "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
   "image": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "playwright": "1.60.0",
   "chromium": "148.0.0.0",
@@ -1223,7 +1266,7 @@
   "cancel": null,
   "target": {"environment":"stage","version_no":2,"commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","base_sha":null,"release_ref":null},
   "test_sha": "cccccccccccccccccccccccccccccccccccccccc",
-  "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
+  "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
   "image": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "playwright": "1.60.0",
   "chromium": "148.0.0.0",
@@ -1603,7 +1646,7 @@
   "cancel": {"actor":{"id":"prt_2","display_name":"Участник 2"},"at":"2026-12-18T10:01:15Z","reason":"user_cancelled"},
   "target": {"environment":"stage","version_no":2,"commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","base_sha":null,"release_ref":null},
   "test_sha": "cccccccccccccccccccccccccccccccccccccccc",
-  "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
+  "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
   "image": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "playwright": "1.60.0",
   "chromium": "148.0.0.0",
@@ -1699,7 +1742,7 @@ data: {"event_id":103,"seq":82,"task_id":"tsk_1","at":"2026-12-18T10:01:15Z","ty
   "cancel": {"actor":{"id":"prt_2","display_name":"Участник 2"},"at":"2026-12-18T10:01:15Z","reason":"user_cancelled"},
   "target": {"environment":"stage","version_no":2,"commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","base_sha":null,"release_ref":null},
   "test_sha": "cccccccccccccccccccccccccccccccccccccccc",
-  "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
+  "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
   "image": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "playwright": "1.60.0",
   "chromium": "148.0.0.0",
@@ -1740,7 +1783,7 @@ data: {"event_id":103,"seq":82,"task_id":"tsk_1","at":"2026-12-18T10:01:15Z","ty
   "cancel": {"actor":null,"at":"2026-12-18T10:01:17Z","reason":"access_suspended"},
   "target": {"environment":"stage","version_no":2,"commit_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","base_sha":null,"release_ref":null},
   "test_sha": "cccccccccccccccccccccccccccccccccccccccc",
-  "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
+  "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
   "image": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "playwright": "1.60.0",
   "chromium": "148.0.0.0",
@@ -1752,29 +1795,34 @@ data: {"event_id":103,"seq":82,"task_id":"tsk_1","at":"2026-12-18T10:01:15Z","ty
 
 ### Подтверждение публикации
 
-`GET /api/runs/run_1/publication-preview` возвращает `200`. В примере используется условная фикстура. Текст diff и хеши соответствуют друг другу.
+`GET /api/runs/run_1/publication-preview` возвращает `200`. Файл совпадает с выводом генератора для теста `tst_1`, хеши соответствуют файлу и diff. База `cccc…` и `commit_sha` условные.
 
 <!-- example: Preview -->
 ```json
 {
   "run_id": "run_1",
   "base_sha": "cccccccccccccccccccccccccccccccccccccccc",
-  "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
-  "diff_sha256": "e5bf70d651a2d0933e233b785eadf9ea941e8332e924e291f72d2b03097334b3",
-  "diff": "diff --git a/tests/model-reload.spec.ts b/tests/model-reload.spec.ts\nnew file mode 100644\n--- /dev/null\n+++ b/tests/model-reload.spec.ts\n@@ -0,0 +1,10 @@\n+import { test, expect } from '../fixtures/chat'\n+\n+test('model-reload', async ({ page }) => {\n+  const model = page.getByRole('combobox', { name: 'Модель', exact: true })\n+  await model.click()\n+  await page.getByRole('option', { name: 'Модель 2', exact: true }).click()\n+  await expect(model).toHaveText('Модель 2')\n+  await page.reload()\n+  await expect(model).toHaveText('Модель 2')\n+})\n",
+  "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
+  "path": "tests/model-reload.generated.users.ts",
+  "diff_sha256": "d274bba0eaa1f30552a3e52dd89e7d3a17487c2025c5f909ead96de923799bb7",
+  "diff": "diff --git a/tests/model-reload.generated.users.ts b/tests/model-reload.generated.users.ts\nnew file mode 100644\nindex 0000000000000000000000000000000000000000..1cbc04a8a4f4e7cf8e50d96c98865ae03bd85296\n--- /dev/null\n+++ b/tests/model-reload.generated.users.ts\n@@ -0,0 +1,10 @@\n+import { test } from './qa'\n+\n+test(\"Выбранная текстовая модель сохраняется после обновления вкладки.\", async ({ chat }) => {\n+  await chat.open()\n+  await chat.click({\"role\":\"combobox\",\"name\":\"Модель\"})\n+  await chat.select({\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+  await chat.expectText(\"a4\", \"c1\", {\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+  await chat.reload()\n+  await chat.expectText(\"a6\", \"c1\", {\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+})\n",
+  "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+  "commit_message": "QA tsk_1: Выбранная модель после обновления вкладки\n\nСценарий: model-reload\nФайл: tests/model-reload.generated.users.ts\nSHA-256 файла: aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1\n",
+  "pr_title": "QA tsk_1: Выбранная модель после обновления вкладки",
+  "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://qa.test/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
   "existing_url": null
 }
 ```
 
-Автор подтверждает просмотр через `POST /api/runs/run_1/publications`. Ответ `201` содержит снимок подтверждённого diff.
+Автор подтверждает просмотр через `POST /api/runs/run_1/publications`. Ответ `201` содержит снимок подтверждённого просмотра.
 
 <!-- example: ConfirmPublication -->
 ```json
 {
   "expected_version": 3,
   "base_sha": "cccccccccccccccccccccccccccccccccccccccc",
-  "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
-  "diff_sha256": "e5bf70d651a2d0933e233b785eadf9ea941e8332e924e291f72d2b03097334b3",
+  "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
+  "diff_sha256": "d274bba0eaa1f30552a3e52dd89e7d3a17487c2025c5f909ead96de923799bb7",
   "idempotency_key": "publish-test-1"
 }
 ```
@@ -1793,13 +1841,18 @@ data: {"event_id":103,"seq":82,"task_id":"tsk_1","at":"2026-12-18T10:01:15Z","ty
   "preview": {
     "run_id": "run_1",
     "base_sha": "cccccccccccccccccccccccccccccccccccccccc",
-    "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
-    "diff_sha256": "e5bf70d651a2d0933e233b785eadf9ea941e8332e924e291f72d2b03097334b3",
-    "diff": "diff --git a/tests/model-reload.spec.ts b/tests/model-reload.spec.ts\nnew file mode 100644\n--- /dev/null\n+++ b/tests/model-reload.spec.ts\n@@ -0,0 +1,10 @@\n+import { test, expect } from '../fixtures/chat'\n+\n+test('model-reload', async ({ page }) => {\n+  const model = page.getByRole('combobox', { name: 'Модель', exact: true })\n+  await model.click()\n+  await page.getByRole('option', { name: 'Модель 2', exact: true }).click()\n+  await expect(model).toHaveText('Модель 2')\n+  await page.reload()\n+  await expect(model).toHaveText('Модель 2')\n+})\n",
+    "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
+    "path": "tests/model-reload.generated.users.ts",
+    "diff_sha256": "d274bba0eaa1f30552a3e52dd89e7d3a17487c2025c5f909ead96de923799bb7",
+    "diff": "diff --git a/tests/model-reload.generated.users.ts b/tests/model-reload.generated.users.ts\nnew file mode 100644\nindex 0000000000000000000000000000000000000000..1cbc04a8a4f4e7cf8e50d96c98865ae03bd85296\n--- /dev/null\n+++ b/tests/model-reload.generated.users.ts\n@@ -0,0 +1,10 @@\n+import { test } from './qa'\n+\n+test(\"Выбранная текстовая модель сохраняется после обновления вкладки.\", async ({ chat }) => {\n+  await chat.open()\n+  await chat.click({\"role\":\"combobox\",\"name\":\"Модель\"})\n+  await chat.select({\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+  await chat.expectText(\"a4\", \"c1\", {\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+  await chat.reload()\n+  await chat.expectText(\"a6\", \"c1\", {\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+})\n",
+    "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "commit_message": "QA tsk_1: Выбранная модель после обновления вкладки\n\nСценарий: model-reload\nФайл: tests/model-reload.generated.users.ts\nSHA-256 файла: aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1\n",
+    "pr_title": "QA tsk_1: Выбранная модель после обновления вкладки",
+    "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://qa.test/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
     "existing_url": null
   },
   "branch": "qa/pub_1",
-  "report_url": "https://qa.test/runs/run_1",
+  "report_url": "https://qa.test/#/tasks/tsk_1/runs/run_1",
   "pr_url": null,
   "pr_status": null,
   "ci_status": null,
@@ -1807,7 +1860,63 @@ data: {"event_id":103,"seq":82,"task_id":"tsk_1","at":"2026-12-18T10:01:15Z","ty
 }
 ```
 
-GitHub не ответил на запрос о создании PR. Исполнитель фиксирует `unknown` и находит ранее созданный PR. Повтор `publish-test-1` возвращает исходную публикацию версии 1. `GET /api/publications/pub_1` возвращает `200` с актуальной версией.
+Повтор `publish-test-1` с тем же телом возвращает `201` и ту же публикацию версии 1. Подтверждение с новым ключом, в том числе в другой задаче с тем же файлом, получает `409 decision_not_allowed`, пока публикация в `requested`. Другой участник получает `403 forbidden_not_owner`.
+
+Если до отправки сменится запись `qa.catalog`, обработчик подготовит просмотр новой базы. В той же транзакции `pub_1` получит `failed` с `reason = diff_changed` и версию 2. `GET /api/publications/pub_1` вернёт прежний подтверждённый просмотр.
+
+<!-- example: Publication -->
+```json
+{
+  "id": "pub_1",
+  "version": 2,
+  "task_id": "tsk_1",
+  "run_id": "run_1",
+  "initiator": {"id":"prt_1","display_name":"Участник 1"},
+  "created_at": "2026-12-18T10:02:00Z",
+  "updated_at": "2026-12-18T10:05:00Z",
+  "status": "failed",
+  "preview": {
+    "run_id": "run_1",
+    "base_sha": "cccccccccccccccccccccccccccccccccccccccc",
+    "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
+    "path": "tests/model-reload.generated.users.ts",
+    "diff_sha256": "d274bba0eaa1f30552a3e52dd89e7d3a17487c2025c5f909ead96de923799bb7",
+    "diff": "diff --git a/tests/model-reload.generated.users.ts b/tests/model-reload.generated.users.ts\nnew file mode 100644\nindex 0000000000000000000000000000000000000000..1cbc04a8a4f4e7cf8e50d96c98865ae03bd85296\n--- /dev/null\n+++ b/tests/model-reload.generated.users.ts\n@@ -0,0 +1,10 @@\n+import { test } from './qa'\n+\n+test(\"Выбранная текстовая модель сохраняется после обновления вкладки.\", async ({ chat }) => {\n+  await chat.open()\n+  await chat.click({\"role\":\"combobox\",\"name\":\"Модель\"})\n+  await chat.select({\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+  await chat.expectText(\"a4\", \"c1\", {\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+  await chat.reload()\n+  await chat.expectText(\"a6\", \"c1\", {\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+})\n",
+    "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "commit_message": "QA tsk_1: Выбранная модель после обновления вкладки\n\nСценарий: model-reload\nФайл: tests/model-reload.generated.users.ts\nSHA-256 файла: aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1\n",
+    "pr_title": "QA tsk_1: Выбранная модель после обновления вкладки",
+    "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://qa.test/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
+    "existing_url": null
+  },
+  "branch": "qa/pub_1",
+  "report_url": "https://qa.test/#/tasks/tsk_1/runs/run_1",
+  "pr_url": null,
+  "pr_status": null,
+  "ci_status": null,
+  "reason": "diff_changed"
+}
+```
+
+Если в новой базе по тому же пути лежит такой же файл, просмотр не содержит изменения. Подтверждение такого просмотра получает `409 decision_not_allowed`, а публикация прежней базы получает `reason = already_exists`.
+
+<!-- example: Preview -->
+```json
+{
+  "run_id": "run_1",
+  "base_sha": "ffffffffffffffffffffffffffffffffffffffff",
+  "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
+  "path": "tests/model-reload.generated.users.ts",
+  "diff_sha256": null,
+  "diff": null,
+  "commit_sha": null,
+  "commit_message": null,
+  "pr_title": null,
+  "pr_body": null,
+  "existing_url": "https://github.com/example/vibe-chat-e2e/blob/ffffffffffffffffffffffffffffffffffffffff/tests/model-reload.generated.users.ts"
+}
+```
+
+Пример для `QA-6.2`. База не менялась, но GitHub не ответил на запрос о создании PR. Исполнитель фиксирует `unknown` и находит ранее созданный PR. Повтор `publish-test-1` возвращает исходную публикацию версии 1. `GET /api/publications/pub_1` возвращает `200` с актуальной версией.
 
 <!-- example: Publication -->
 ```json
@@ -1823,13 +1932,18 @@ GitHub не ответил на запрос о создании PR. Испол�
   "preview": {
     "run_id": "run_1",
     "base_sha": "cccccccccccccccccccccccccccccccccccccccc",
-    "file_sha256": "efa8dd75a08397380470176cfd68105abeb79a229084519c73232b856b006a8e",
-    "diff_sha256": "e5bf70d651a2d0933e233b785eadf9ea941e8332e924e291f72d2b03097334b3",
-    "diff": "diff --git a/tests/model-reload.spec.ts b/tests/model-reload.spec.ts\nnew file mode 100644\n--- /dev/null\n+++ b/tests/model-reload.spec.ts\n@@ -0,0 +1,10 @@\n+import { test, expect } from '../fixtures/chat'\n+\n+test('model-reload', async ({ page }) => {\n+  const model = page.getByRole('combobox', { name: 'Модель', exact: true })\n+  await model.click()\n+  await page.getByRole('option', { name: 'Модель 2', exact: true }).click()\n+  await expect(model).toHaveText('Модель 2')\n+  await page.reload()\n+  await expect(model).toHaveText('Модель 2')\n+})\n",
+    "file_sha256": "aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1",
+    "path": "tests/model-reload.generated.users.ts",
+    "diff_sha256": "d274bba0eaa1f30552a3e52dd89e7d3a17487c2025c5f909ead96de923799bb7",
+    "diff": "diff --git a/tests/model-reload.generated.users.ts b/tests/model-reload.generated.users.ts\nnew file mode 100644\nindex 0000000000000000000000000000000000000000..1cbc04a8a4f4e7cf8e50d96c98865ae03bd85296\n--- /dev/null\n+++ b/tests/model-reload.generated.users.ts\n@@ -0,0 +1,10 @@\n+import { test } from './qa'\n+\n+test(\"Выбранная текстовая модель сохраняется после обновления вкладки.\", async ({ chat }) => {\n+  await chat.open()\n+  await chat.click({\"role\":\"combobox\",\"name\":\"Модель\"})\n+  await chat.select({\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+  await chat.expectText(\"a4\", \"c1\", {\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+  await chat.reload()\n+  await chat.expectText(\"a6\", \"c1\", {\"role\":\"combobox\",\"name\":\"Модель\"}, \"Модель 2\")\n+})\n",
+    "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "commit_message": "QA tsk_1: Выбранная модель после обновления вкладки\n\nСценарий: model-reload\nФайл: tests/model-reload.generated.users.ts\nSHA-256 файла: aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1\n",
+    "pr_title": "QA tsk_1: Выбранная модель после обновления вкладки",
+    "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://qa.test/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
     "existing_url": null
   },
   "branch": "qa/pub_1",
-  "report_url": "https://qa.test/runs/run_1",
+  "report_url": "https://qa.test/#/tasks/tsk_1/runs/run_1",
   "pr_url": "https://github.com/example/vibe-chat-e2e/pull/1",
   "pr_status": "draft",
   "ci_status": "pending",
@@ -2033,5 +2147,5 @@ GitHub не ответил на запрос о создании PR. Испол�
 | Пределы диска, задержка выдачи, проверка содержимого и удаление файлов | `QA-2.5`, `QA-2.7`, `QA-7.4`, `QA-7.5` |
 | Каталог, выбор регресса, лимиты, исследование, генерация, сверка и реальная модель | `QA-3.1` по `QA-3.9` |
 | Попытки, приоритет причин, показатели, сравнение версий и ответ чата | `QA-4.2` по `QA-4.7` |
-| Подготовка diff, восстановление публикации, права GitHub и CI | `QA-6.1` по `QA-6.4` |
+| Отправка ветки и черновика PR, восстановление публикации, отмена при потере доступа, права GitHub и CI | `QA-6.2` по `QA-6.4` |
 | Очередь `stage` совместно с фабрикой и проверка размещённых приложений | `QA-7.2`, `QA-8.3`, `QA-8.4` |
