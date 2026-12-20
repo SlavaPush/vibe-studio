@@ -151,7 +151,7 @@ def test_check_report_example_allows_missing_hashes():
 
 
 def test_routes_follow_schemas(factory):
-    client, me = factory.login("Вячеслав", admin=True)
+    client, me = factory.login("Вячеслав")
     assert schemas.Participant.model_validate(client.get("/api/me").json()).id == me["id"]
 
     created = factory.post_task(client)

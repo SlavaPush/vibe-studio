@@ -124,7 +124,7 @@ def q(factory, origin, tmp_path, app_key, monkeypatch):
         github=github, base=base, service=service, render=FakeRender(service, base), settings=settings,
         clock=Clock(), gateway=ScriptedGateway(settings), suite=FakeSuite(store), current=None,
     )
-    state.admin, admin_me = factory.login("Вячеслав", admin=True, app=app)
+    state.admin, admin_me = factory.login("Вячеслав", app=app)
     state.admin_participant = Participant.model_validate(admin_me)
     yield state
     if state.current is not None:
@@ -1289,6 +1289,11 @@ def test_resume_reconciles_only_after_render_finished(q):
     q.render.add(q.base, "build_in_progress")
     replay = q.decide(release.id, "resume_releases", "resume-done", expected_version=version)
     assert replay.json() == response.json()
+    render, q.current.queue.render = q.current.queue.render, None
+    try:
+        assert q.decide(release.id, "resume_releases", "resume-done", expected_version=version).json() == response.json()
+    finally:
+        q.current.queue.render = render
     current = q.release(release.id)
     assert (current.status, current.is_published) == ("released", True)
     assert q.task(release.task_id).status == "released"
@@ -1324,7 +1329,7 @@ def test_render_key_does_not_leak(q):
 def test_api_routes_release_decisions_to_worker(factory, release_setup, monkeypatch):
     monkeypatch.setattr(ReleaseWorker, "start", lambda self: None)
     app = factory.new_app(**release_setup.settings)
-    admin, me = factory.login("Вячеслав", admin=True, app=app)
+    admin, me = factory.login("Вячеслав", app=app)
     assert admin.get("/api/release-queue").json()["configured"] is True
     candidate = factory.add_candidate(factory.queued_task(me["id"]))
     response = admin.post(

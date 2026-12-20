@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import threading
 import time
@@ -20,12 +19,11 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.access_codes import access_code_hash
 from app.branch_check import run_git
 from app.config import REPO_ROOT, Settings
-from app.db import Database
 from app.main import create_app
 from app.models_gateway import ModelCall, ModelsGateway, ProviderReply
+from app.registry import access_unavailable
 from app.render import render_client
 from app.roles import SUPERVISOR_API
 from app.runner import Checkpoints, Runner
@@ -38,12 +36,14 @@ PG_URL = os.environ.get("FACTORY_TEST_POSTGRES_URL")
 BASE_URL = "https://testserver"
 CONTRACT = Path(__file__).resolve().parents[2] / "contracts" / "api.md"
 PRODUCT = Path(os.environ.get("VIBE_CHAT_APP_DIR", REPO_ROOT.parents[2] / "vibe-chat-app")).resolve()
-CODE_VECTORS = Path(__file__).with_name("access_code_vectors.json")
-CODES_TABLE = (
-    "CREATE TABLE access_codes (id UUID PRIMARY KEY, label TEXT NOT NULL UNIQUE, code_hash TEXT NOT NULL UNIQUE, "
-    "revoked_at TIMESTAMPTZ, used_at TIMESTAMPTZ, factory_role TEXT CHECK (factory_role IN ('participant', 'admin')), "
-    "factory_used_at TIMESTAMPTZ)"
+VIBE_STUDIO = REPO_ROOT.parents[1]
+PASSWORD_EXAMPLES = json.loads(
+    (VIBE_STUDIO / "access" / "contracts" / "password-examples.json").read_text(encoding="utf-8")
 )
+TEST_PASSWORD = PASSWORD_EXAMPLES["verify"][0]["password"]
+TEST_HASH = PASSWORD_EXAMPLES["verify"][0]["hash"]
+OTHER_PASSWORD = PASSWORD_EXAMPLES["verify"][1]["password"]
+OTHER_HASH = PASSWORD_EXAMPLES["verify"][1]["hash"]
 UI_TASK = "Добавить под каждым ответом ассистента кнопку копирования текста ответа в буфер обмена."
 
 
@@ -449,32 +449,154 @@ def check_error_body(response: Any) -> None:
             assert int(response.headers["Retry-After"]) >= 1
 
 
-def sqlite_codes_url(tmp_path: Path) -> str:
-    path = tmp_path / "codes.sqlite"
-    conn = sqlite3.connect(path)
-    try:
-        conn.execute(CODES_TABLE)
-        conn.commit()
-    finally:
-        conn.close()
-    return f"sqlite:///{path}"
+def new_login(prefix: str = "user") -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:12]}"
+
+
+class FakeRegistry:
+    TRANSITIONS = {
+        "suspend": ({"active"}, "suspended", 1, 1),
+        "resume": ({"suspended"}, "active", 0, 0),
+        "revoke": ({"active", "suspended"}, "revoked", 1, 1),
+    }
+
+    def __init__(self) -> None:
+        self.accounts: dict[str, dict[str, Any]] = {}
+        self.journal: list[dict[str, Any]] = []
+        self.calls: list[str] = []
+        self.lock = threading.Lock()
+        self.down = False
+        self.closed = False
+        self.before_finish: Callable[[], None] | None = None
+
+    def _enter(self, name: str) -> None:
+        self.calls.append(name)
+        if self.down:
+            raise access_unavailable()
+
+    def _event(self, event: str, account_id: str | None, reason: str | None = None) -> None:
+        result = "denied" if reason else "ok"
+        self.journal.append({"app": "factory", "event": event, "account_id": account_id, "result": result, "reason": reason})
+
+    def _visible(self, account_id: str | None) -> dict[str, Any] | None:
+        account = self.accounts.get(account_id) if account_id else None
+        return account if account is not None and account["kind"] == "participant" else None
+
+    def _by_login(self, login: str) -> dict[str, Any]:
+        return next(account for account in self.accounts.values() if account["login"] == login)
+
+    def create(
+        self, login: str | None = None, display_name: str | None = None, password_hash: str = TEST_HASH
+    ) -> tuple[str, str]:
+        login = login or new_login()
+        account_id = str(uuid.uuid4())
+        with self.lock:
+            self.accounts[account_id] = {
+                "id": account_id, "login": login, "display_name": display_name or login, "kind": "participant",
+                "state": "active", "access_version": 1, "suspension_seq": 0, "password_hash": password_hash,
+            }
+            self.journal.append({"app": "admin", "event": "create", "account_id": account_id, "result": "ok", "reason": None})
+        return login, account_id
+
+    def create_test_record(self) -> str:
+        login, account_id = self.create(f"test-{uuid.uuid4().hex[:16]}")
+        self.accounts[account_id]["kind"] = "test"
+        return login
+
+    def set_state(self, login: str, action: str) -> str:
+        allowed, state, version, seq = self.TRANSITIONS[action]
+        with self.lock:
+            account = self._by_login(login)
+            if account["state"] not in allowed:
+                return "invalid_state"
+            account["state"] = state
+            account["access_version"] += version
+            account["suspension_seq"] += seq
+            self.journal.append({"app": "admin", "event": action, "account_id": account["id"], "result": "ok", "reason": None})
+        return "ok"
+
+    def reset(self, login: str, password_hash: str) -> str:
+        with self.lock:
+            account = self._by_login(login)
+            if account["state"] not in ("active", "suspended"):
+                return "invalid_state"
+            account["password_hash"] = password_hash
+            account["access_version"] += 1
+            self.journal.append({"app": "admin", "event": "reset", "account_id": account["id"], "result": "ok", "reason": None})
+        return "ok"
+
+    def events(self, account_id: str | None = None) -> list[dict[str, Any]]:
+        return [event for event in self.journal if account_id is None or event["account_id"] == account_id]
+
+    def lookup(self, login: str) -> dict[str, Any] | None:
+        self._enter("lookup")
+        with self.lock:
+            account = next(
+                (item for item in self.accounts.values() if login and item["login"] == login and item["kind"] == "participant"),
+                None,
+            )
+            if account is None:
+                return None
+            return {"account_id": account["id"], "password_hash": account["password_hash"],
+                    "access_version": account["access_version"]}
+
+    def finish(self, account_id: str | None, access_version: int | None, password_ok: bool) -> dict[str, Any] | None:
+        self._enter("finish")
+        if self.before_finish is not None:
+            self.before_finish()
+        with self.lock:
+            account = self._visible(account_id)
+            if account is None:
+                self._event("login_denied", None, "unknown_login")
+                return None
+            reason = (
+                "wrong_password" if not password_ok
+                else account["state"] if account["state"] in ("suspended", "revoked")
+                else "changed" if access_version != account["access_version"]
+                else None
+            )
+            if reason:
+                self._event("login_denied", account["id"], reason)
+                return None
+            self._event("login", account["id"])
+            return self._status(account) | {"display_name": account["display_name"]}
+
+    def _status(self, account: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "account_id": account["id"], "state": account["state"], "access_version": account["access_version"],
+            "suspension_seq": account["suspension_seq"], "is_test": False,
+        }
+
+    def status(self, account_id: str) -> dict[str, Any] | None:
+        self._enter("status")
+        with self.lock:
+            account = self._visible(account_id)
+            return None if account is None else self._status(account)
+
+    def record_logout(self, account_id: str) -> None:
+        self._enter("record_logout")
+        with self.lock:
+            if self._visible(account_id) is not None:
+                self._event("logout", account_id)
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class Factory:
-    def __init__(self, database_url: str, tmp_path: Path, codes_url: str | None = None) -> None:
+    def __init__(
+        self, database_url: str, tmp_path: Path, registry: Any = None, admin: Any = None
+    ) -> None:
         self.anthropic = FakeAnthropic()
         self.openai = FakeOpenAI()
-        self.labels: set[str] = set()
-        codes_url = codes_url or sqlite_codes_url(tmp_path)
-        self.codes = Database(codes_url)
+        self.registry = registry if registry is not None else FakeRegistry()
+        self.admin = admin if admin is not None else self.registry
         self.settings = Settings(
             database_url=database_url,
             github_repo="SlavaPush/vibe-chat-app",
             service_url="https://stage.example.org",
             owner_login="SlavaPush",
             trusted_github_logins=("SlavaPush",),
-            codes_database_url=codes_url,
-            codes_check_seconds=0,
             allowed_hosts=("testserver",),
             allowed_origins=(BASE_URL,),
             artifacts_dir=tmp_path / "artifacts",
@@ -495,7 +617,7 @@ class Factory:
         settings = replace(self.settings, **overrides)
         if gateway is None:
             gateway = ModelsGateway(settings, anthropic_client=self.anthropic, openai_client=self.openai)
-        app = create_app(settings, gateway=gateway, workspace=workspace, runner=runner)
+        app = create_app(settings, gateway=gateway, workspace=workspace, runner=runner, registry=self.registry)
         self.apps.append(app)
         return app
 
@@ -508,37 +630,20 @@ class Factory:
         client.event_hooks["response"] = [check_error_body]
         return client
 
-    def add_code(self, label: str, role: str | None = "participant") -> str:
-        code = "-".join(uuid.uuid4().hex[index:index + 4] for index in range(0, 12, 4))
-        with self.codes.transaction() as conn:
-            conn.execute(
-                "INSERT INTO access_codes (id, label, code_hash, factory_role) VALUES (:id, :label, :hash, :role)",
-                {"id": str(uuid.uuid4()), "label": label, "hash": access_code_hash(code), "role": role},
-            )
-        self.labels.add(label)
-        return code
+    def account(self, name: str = "Мария") -> str:
+        login, _ = self.admin.create(display_name=name)
+        return login
 
-    def code_row(self, label: str) -> dict[str, Any]:
-        with self.codes.connection() as conn:
-            return conn.fetchone(
-                "SELECT CAST(id AS TEXT) AS id, label, factory_role, used_at, factory_used_at, revoked_at "
-                "FROM access_codes WHERE label = :label",
-                {"label": label},
-            )
-
-    def update_code(self, label: str, assignments: str) -> None:
-        with self.codes.transaction() as conn:
-            conn.execute(f"UPDATE access_codes SET {assignments} WHERE label = :label", {"label": label})
-
-    def login(self, name: str = "Мария", *, admin: bool = False, app: FastAPI | None = None) -> tuple[TestClient, dict]:
-        label = name
-        while label in self.labels:
-            label = f"{name} {uuid.uuid4().hex[:4]}"
-        code = self.add_code(label, "admin" if admin else "participant")
+    def sign_in(
+        self, login: str, password: str = TEST_PASSWORD, *, app: FastAPI | None = None
+    ) -> tuple[TestClient, dict]:
         client = self.client(app)
-        response = client.post("/api/factory-session", json={"access_code": code})
+        response = client.post("/api/factory-session", json={"login": login, "password": password})
         assert response.status_code == 200, response.text
         return client, response.json()
+
+    def login(self, name: str = "Мария", *, app: FastAPI | None = None) -> tuple[TestClient, dict]:
+        return self.sign_in(self.account(name), app=app)
 
     def post_task(self, client: TestClient, text: str = UI_TASK) -> Any:
         return client.post("/api/tasks", json={"text": text})
@@ -617,9 +722,8 @@ class Factory:
                 app.state.runner.shutdown(timeout=10)
             if app.state.workspace is not None:
                 app.state.workspace.shutdown()
-            app.state.sessions.codes.close()
             app.state.store.db.close()
-        self.codes.close()
+        self.registry.close()
 
 
 REPO_PATH = "/repos/SlavaPush/vibe-chat-app"
@@ -1027,25 +1131,73 @@ def database_url(request: pytest.FixtureRequest, tmp_path: Path):
         conn.execute(f"DROP SCHEMA {schema} CASCADE")
 
 
-@pytest.fixture
-def codes_url(database_url: str, tmp_path: Path):
-    if database_url.startswith("sqlite:///"):
-        yield sqlite_codes_url(tmp_path)
-        return
-    schema = f"c_{uuid.uuid4().hex[:12]}"
-    with psycopg.connect(PG_URL, autocommit=True) as conn:
-        conn.execute(f"CREATE SCHEMA {schema}")
-        conn.execute(f"SET search_path = {schema}")
-        conn.execute(CODES_TABLE)
-    separator = "&" if "?" in PG_URL else "?"
-    yield f"{PG_URL}{separator}options=-csearch_path%3D{schema}"
-    with psycopg.connect(PG_URL, autocommit=True) as conn:
-        conn.execute(f"DROP SCHEMA {schema} CASCADE")
+class PgAdmin:
+    def __init__(self, stand: Any) -> None:
+        self.stand = stand
+
+    def create(
+        self, login: str | None = None, display_name: str | None = None, password_hash: str = TEST_HASH
+    ) -> tuple[str, str]:
+        login = login or new_login()
+        rows = self.stand.run(
+            "registry_admin", "SELECT access.admin_create(%s, %s, %s)::text", (login, display_name, password_hash)
+        )
+        return login, rows[0][0]
+
+    def create_test_record(self) -> str:
+        return self.stand.run("qa_runner", "SELECT login FROM access.create_test_user('stage', 0, %s)", (TEST_HASH,))[0][0]
+
+    def set_state(self, login: str, action: str) -> str:
+        return self.stand.run("registry_admin", "SELECT access.admin_set_state(%s, %s)", (login, action))[0][0]
+
+    def reset(self, login: str, password_hash: str) -> str:
+        return self.stand.run("registry_admin", "SELECT access.admin_reset(%s, %s)", (login, password_hash))[0][0]
+
+    def events(self, account_id: str | None = None) -> list[dict[str, Any]]:
+        rows = self.stand.run(
+            "registry_owner",
+            "SELECT app, event, account_id::text, result, reason FROM access.events "
+            "WHERE %s::uuid IS NULL OR account_id = %s::uuid ORDER BY id",
+            (account_id, account_id),
+        )
+        return [dict(zip(("app", "event", "account_id", "result", "reason"), row)) for row in rows]
+
+
+@pytest.fixture(scope="session")
+def registry_stand():
+    from access.tests import test_registry as stand
+
+    container = stand.docker(
+        "run", "-d", "--rm", "--pull", "never", "--label", "vibe.factory.test", "--label", "codex.qa-5-3",
+        "-p", "127.0.0.1::5432", "--tmpfs", "/var/lib/postgresql/data",
+        "-e", "POSTGRES_DB=vibe", "-e", f"POSTGRES_PASSWORD={stand.PASSWORDS['postgres']}",
+        "-v", f"{VIBE_STUDIO / 'infra' / 'local' / 'prepare-db.sql'}:/prepare-db.sql:ro",
+        "-v", f"{VIBE_STUDIO / 'access' / 'migrations'}:/migrations:ro",
+        "postgres:17-alpine",
+    )
+    try:
+        port = int(stand.docker("port", container, "5432/tcp").splitlines()[0].rsplit(":", 1)[1])
+        stand.STAND.update(id=container, port=port)
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                stand.connect("postgres").close()
+                break
+            except psycopg.OperationalError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
+        stand.prepare()
+        stand.grant_logins()
+        url = f"postgresql://factory:{stand.PASSWORDS['factory']}@127.0.0.1:{port}/vibe"
+        yield SimpleNamespace(stand=stand, container=container, url=url)
+    finally:
+        stand.remove_container(container)
 
 
 @pytest.fixture
-def factory(database_url: str, codes_url: str, tmp_path: Path):
-    instance = Factory(database_url, tmp_path, codes_url)
+def factory(database_url: str, tmp_path: Path):
+    instance = Factory(database_url, tmp_path)
     yield instance
     instance.close()
 

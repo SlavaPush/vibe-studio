@@ -30,6 +30,7 @@ ADDED_COLUMNS = (
     ("tasks", "owner_review", "TEXT"),
     ("tasks", "cost_usd", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
     ("tasks", "halt_reason", "TEXT"),
+    ("tasks", "suspension_seq", "INTEGER"),
     ("pr_reviews", "owner_summary", "TEXT"),
     ("release_candidates", "pr_review_id", "TEXT"),
     ("release_candidates", "e2e", "TEXT"),
@@ -45,7 +46,9 @@ ADDED_COLUMNS = (
     ("scheduler", "release_blocked_by", "TEXT"),
     ("scheduler", "published_sha", "TEXT"),
     ("scheduler", "external_wait_since", "TEXT"),
-    ("participants", "access_code_id", "TEXT"),
+    ("participants", "account_id", "TEXT"),
+    ("sessions", "account_id", "TEXT"),
+    ("sessions", "access_version", "INTEGER"),
 )
 
 logger = logging.getLogger("factory.db")
@@ -194,6 +197,7 @@ class Database:
             names = {row["name"] for row in conn.fetchall(f"PRAGMA table_info({table})")}
             if column not in names:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS participants_account ON participants (account_id)")
         conn.execute(
             "UPDATE tasks SET status = 'needs_attention', version = version + 1 "
             "WHERE status = 'awaiting_release_approval'"

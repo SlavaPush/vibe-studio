@@ -1,0 +1,101 @@
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
+from typing import Any
+
+import psycopg
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+from app.errors import ErrorCode, FactoryError
+
+ACCESS_TIMEOUT = 2.0
+POOL_SIZE = 4
+STATUS_COLUMNS = "account_id::text AS account_id, state, access_version, suspension_seq, is_test"
+
+logger = logging.getLogger("factory.registry")
+
+
+def access_unavailable() -> FactoryError:
+    return FactoryError(
+        503,
+        ErrorCode.access_unavailable,
+        "Проверка доступа временно недоступна. Повторите позже.",
+        retryable=True,
+    )
+
+
+def limit_statements(conn: psycopg.Connection) -> None:
+    conn.execute(f"SET statement_timeout = {int(ACCESS_TIMEOUT * 1000)}")
+
+
+class Registry:
+    def __init__(self, url: str, timeout: float = ACCESS_TIMEOUT) -> None:
+        self.timeout = timeout
+        self._pool: ConnectionPool | None = None
+        self._executor: ThreadPoolExecutor | None = None
+        if not url:
+            logger.error("FACTORY_REGISTRY_URL не задан: вход в фабрику невозможен")
+            return
+        if not url.startswith(("postgresql://", "postgres://")):
+            raise ValueError("FACTORY_REGISTRY_URL: ожидается postgresql://")
+        self._pool = ConnectionPool(
+            url,
+            min_size=1,
+            max_size=POOL_SIZE,
+            timeout=timeout,
+            open=True,
+            configure=limit_statements,
+            check=ConnectionPool.check_connection,
+            kwargs={"autocommit": True, "row_factory": dict_row, "connect_timeout": 2},
+        )
+        self._executor = ThreadPoolExecutor(max_workers=POOL_SIZE, thread_name_prefix="factory-registry")
+
+    def _fetch(self, sql: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+        with self._pool.connection(timeout=self.timeout) as conn:
+            return conn.execute(sql, params).fetchall()
+
+    def _call(self, sql: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+        if self._pool is None or self._executor is None:
+            raise access_unavailable()
+        try:
+            future = self._executor.submit(self._fetch, sql, params)
+        except RuntimeError:
+            raise access_unavailable() from None
+        try:
+            return future.result(timeout=self.timeout)
+        except FutureTimeout:
+            future.cancel()
+            logger.warning("Реестр доступа не ответил за %s с", self.timeout)
+        except (psycopg.Error, OSError) as error:
+            logger.warning("Обращение к реестру доступа не выполнено: %s", type(error).__name__)
+        raise access_unavailable()
+
+    def _one(self, sql: str, params: tuple[Any, ...]) -> dict[str, Any] | None:
+        rows = self._call(sql, params)
+        return rows[0] if rows else None
+
+    def lookup(self, login: str) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT account_id::text AS account_id, password_hash, access_version FROM access.login_lookup(%s)",
+            (login,),
+        )
+
+    def finish(self, account_id: str | None, access_version: int | None, password_ok: bool) -> dict[str, Any] | None:
+        return self._one(
+            f"SELECT {STATUS_COLUMNS}, display_name "
+            "FROM access.login_finish(%s::uuid, %s::integer, %s::boolean)",
+            (account_id, access_version, password_ok),
+        )
+
+    def status(self, account_id: str) -> dict[str, Any] | None:
+        return self._one(f"SELECT {STATUS_COLUMNS} FROM access.account_status(%s::uuid)", (account_id,))
+
+    def record_logout(self, account_id: str) -> None:
+        self._call("SELECT access.record_logout(%s::uuid)", (account_id,))
+
+    def close(self) -> None:
+        if self._executor is not None:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+        if self._pool is not None:
+            self._pool.close()

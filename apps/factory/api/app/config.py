@@ -14,6 +14,7 @@ DEFAULT_ORIGINS = (
     "http://127.0.0.1:5173",
     "http://localhost:5173",
 )
+CLIENT_IP_SOURCES = ("xff_from_end", "xff_first", "true-client-ip", "cf-connecting-ip", "x-real-ip")
 
 
 def _list(value: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -22,11 +23,25 @@ def _list(value: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(item.strip() for item in value.split(",") if item.strip())
 
 
+def _proxy_hops(value: str) -> int:
+    if not value.isdigit() or int(value) < 1:
+        raise ValueError("PROXY_HOPS должна быть целым числом не меньше 1")
+    return int(value)
+
+
+def _client_ip_source(value: str) -> str:
+    if value not in CLIENT_IP_SOURCES:
+        raise ValueError(f"CLIENT_IP_SOURCE должна быть одним из значений: {', '.join(CLIENT_IP_SOURCES)}")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str = "sqlite:///./factory.sqlite"
-    codes_database_url: str = ""
-    codes_check_seconds: float = 10.0
+    registry_url: str = ""
+    trust_proxy_headers: bool = False
+    proxy_hops: int = 1
+    client_ip_source: str = "xff_from_end"
     allowed_hosts: tuple[str, ...] = DEFAULT_HOSTS
     allowed_origins: tuple[str, ...] = DEFAULT_ORIGINS
     artifacts_dir: Path = Path("../artifacts")
@@ -36,11 +51,11 @@ class Settings:
     models_policy: Path = POLICIES_DIR / "models.yaml"
     intake_policy: Path = POLICIES_DIR / "intake.yaml"
     session_ttl_hours: int = 168
-    login_failures_per_minute: int = 5
     tasks_per_hour: int = 5
     intake_timeout_seconds: float = 30.0
     sse_ping_seconds: float = 15.0
     sse_poll_seconds: float = 1.0
+    sse_check_seconds: float = 5.0
     target_repo_url: str = ""
     workspace_dir: Path = Path("../workspace")
     paths_policy: Path = POLICIES_DIR / "paths.yaml"
@@ -81,6 +96,10 @@ class Settings:
         return bool(self.render_api_key and self.render_api_key.strip() and self.render_service_id)
 
     @property
+    def cookie_secure(self) -> bool:
+        return any(origin.lower().startswith("https://") for origin in self.allowed_origins)
+
+    @property
     def push_url(self) -> str:
         return self.github_push_url or (f"https://github.com/{self.github_repo}.git" if self.github_repo else "")
 
@@ -89,7 +108,10 @@ class Settings:
         env = os.environ
         return cls(
             database_url=env.get("FACTORY_DATABASE_URL") or cls.database_url,
-            codes_database_url=env.get("FACTORY_CODES_DATABASE_URL", ""),
+            registry_url=env.get("FACTORY_REGISTRY_URL", ""),
+            trust_proxy_headers=(env.get("TRUST_PROXY_HEADERS") or "false").strip().lower() == "true",
+            proxy_hops=_proxy_hops((env.get("PROXY_HOPS") or "1").strip()),
+            client_ip_source=_client_ip_source((env.get("CLIENT_IP_SOURCE") or cls.client_ip_source).strip().lower()),
             allowed_hosts=_list(env.get("FACTORY_ALLOWED_HOSTS"), DEFAULT_HOSTS),
             allowed_origins=_list(env.get("FACTORY_ALLOWED_ORIGINS"), DEFAULT_ORIGINS),
             artifacts_dir=Path(env.get("FACTORY_ARTIFACTS_DIR") or "../artifacts"),

@@ -50,7 +50,7 @@ export function isStale(error: unknown): boolean {
 }
 
 export function isUnauthorized(error: unknown): boolean {
-  return error instanceof ApiRequestError && error.status === 401 && error.code !== 'invalid_access_code'
+  return error instanceof ApiRequestError && error.status === 401 && error.code !== 'invalid_credentials'
 }
 
 function parseRetryAfter(value: string | null): number | null {
@@ -66,7 +66,7 @@ async function toError(response: Response): Promise<ApiRequestError> {
     body = {}
   }
   const code = typeof body.code === 'string' ? body.code : 'internal_error'
-  const serverText = response.status < 500 || code === 'codes_unavailable'
+  const serverText = response.status < 500 || (response.status === 503 && code === 'access_unavailable')
   const message = serverText && typeof body.message === 'string' ? body.message : SERVER_MESSAGE
   return new ApiRequestError(
     response.status,
@@ -114,8 +114,8 @@ const taskPath = (id: string) => `/api/tasks/${encodeURIComponent(id)}`
 
 export const me = () => getJson<Participant>('/api/me')
 
-export const login = (body: FactorySessionRequest) =>
-  postJson<Participant>('/api/factory-session', body)
+export const login = ({ login, password }: FactorySessionRequest) =>
+  postJson<Participant>('/api/factory-session', { login, password })
 
 export async function logout(): Promise<void> {
   await request('/api/factory-session', { method: 'DELETE' })

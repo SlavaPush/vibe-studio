@@ -5,12 +5,13 @@ import {
   SERVER_MESSAGE,
   createTask,
   decideTask,
+  isUnauthorized,
   listTasks,
   login,
   me,
   taskDiff,
 } from '@/api/client'
-import { apiError, fakeApi, json } from '@/test/fake-api'
+import { apiError, fakeApi, json, unauthorized } from '@/test/fake-api'
 
 async function failure(promise: Promise<unknown>): Promise<ApiRequestError> {
   try {
@@ -59,23 +60,28 @@ describe('клиент API', () => {
     })
   })
 
-  it('показывает ошибку входа из ответа сервера', async () => {
+  it('отправляет только логин и пароль и отличает отказ во входе от потери сеанса', async () => {
     const api = fakeApi()
     api.on('POST /api/factory-session', () =>
-      apiError(401, 'invalid_access_code', 'Неверный код доступа фабрики.'),
+      apiError(401, 'invalid_credentials', 'Неверный логин или пароль.'),
     )
-    const error = await failure(login({ access_code: 'x' }))
-    expect(error).toMatchObject({ status: 401, code: 'invalid_access_code', retryAfter: null })
-    expect(api.bodies('POST /api/factory-session')).toEqual([{ access_code: 'x' }])
+    const body = { login: ' DEMO ', password: ' a-A 🌙 ' }
+    const extended = { ...body, role: 'admin' }
+    const error = await failure(login(extended))
+    expect(error).toMatchObject({ status: 401, code: 'invalid_credentials', retryAfter: null })
+    expect(api.bodies('POST /api/factory-session')).toEqual([body])
+    expect(isUnauthorized(error)).toBe(false)
+    api.on('GET /api/me', unauthorized)
+    expect(isUnauthorized(await failure(me()))).toBe(true)
   })
 
-  it('показывает текст сервера для 503 codes_unavailable', async () => {
+  it('показывает текст сервера для 503 access_unavailable', async () => {
     const api = fakeApi()
     api.on('GET /api/me', () =>
-      json(503, { code: 'codes_unavailable', message: 'Реестр недоступен.', retryable: true, operation_id: 'op_1' }),
+      json(503, { code: 'access_unavailable', message: 'Реестр недоступен.', retryable: true, operation_id: 'op_1' }),
     )
     const error = await failure(me())
-    expect(error).toMatchObject({ status: 503, code: 'codes_unavailable', retryable: true, message: 'Реестр недоступен.' })
+    expect(error).toMatchObject({ status: 503, code: 'access_unavailable', retryable: true, message: 'Реестр недоступен.' })
   })
 
   it('заменяет текст ошибки 500 фиксированным', async () => {

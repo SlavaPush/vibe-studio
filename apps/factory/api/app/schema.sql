@@ -12,14 +12,16 @@ CREATE TABLE IF NOT EXISTS participants (
     display_name TEXT NOT NULL,
     role TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    access_code_id TEXT
+    account_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     participant_id TEXT NOT NULL REFERENCES participants (id),
     created_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL
+    expires_at TEXT NOT NULL,
+    account_id TEXT,
+    access_version INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS sessions_participant ON sessions (participant_id);
@@ -61,7 +63,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     contour TEXT,
     owner_review TEXT,
     cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
-    halt_reason TEXT
+    halt_reason TEXT,
+    suspension_seq INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS tasks_status_created ON tasks (status, created_at);

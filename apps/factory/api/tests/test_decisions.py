@@ -1,4 +1,5 @@
 import json
+import threading
 
 import pytest
 
@@ -35,9 +36,9 @@ def version_of(factory, task_id):
     return factory.store.get_task(task_id).version
 
 
-def test_foreign_task_is_forbidden_even_for_admin(factory, owner):
+def test_foreign_task_is_forbidden_for_other_participants(factory, owner):
     _, _, task_id = owner
-    admin, _ = factory.login("Админ", admin=True)
+    admin, _ = factory.login("Админ")
     stranger, _ = factory.login("Иван")
     for client in (admin, stranger):
         response = decide(client, task_id, "cancel", version_of(factory, task_id), "foreign-key-1")
@@ -79,7 +80,9 @@ def test_approve_spec_requires_ready_spec(factory, owner):
         "decision": "approve_spec",
         "decision_id": decision["decision_id"],
         "participant_id": decision["participant_id"],
+        "participant_name": "Мария",
     }
+    assert decision["participant_name"] == "Мария"
     assert signals == [(SIGNAL_DECISION_RECORDED, task_id)]
 
 
@@ -145,23 +148,26 @@ def test_retry_with_pushed_head_returns_to_integration(factory, owner):
     assert factory.store.get_task(task_id).status == TaskStatus.awaiting_integration
 
 
-def test_admin_retries_foreign_task_only_after_integration_started(factory, owner):
+def test_other_participant_retries_only_after_integration_started(factory, owner):
     _, _, task_id = owner
-    admin, _ = factory.login("Админ", admin=True)
-    stranger, _ = factory.login("Иван")
+    first, _ = factory.login("Админ")
+    second, them = factory.login("Иван")
     factory.set_task(task_id, status="needs_attention")
-    response = decide(admin, task_id, "retry", version_of(factory, task_id), "admin-retry-graph")
-    assert response.status_code == 403
-    assert response.json()["code"] == "forbidden_not_owner"
+    for client, key in ((first, "first-retry-graph"), (second, "second-retry-graph")):
+        response = decide(client, task_id, "retry", version_of(factory, task_id), key)
+        assert response.status_code == 403
+        assert response.json()["code"] == "forbidden_not_owner"
     factory.set_task(task_id, head_sha="a" * 40)
-    response = decide(stranger, task_id, "retry", version_of(factory, task_id), "stranger-retry-pushed")
-    assert response.status_code == 403
-    assert response.json()["code"] == "forbidden_not_owner"
-    response = decide(admin, task_id, "cancel", version_of(factory, task_id), "admin-cancel-pushed")
-    assert response.status_code == 403
-    assert response.json()["code"] == "forbidden_not_owner"
-    response = decide(admin, task_id, "retry", version_of(factory, task_id), "admin-retry-pushed")
+    for decision in ("cancel", "approve_spec"):
+        response = decide(second, task_id, decision, version_of(factory, task_id), f"second-{decision}-pushed")
+        assert response.status_code == 403
+        assert response.json()["code"] == "forbidden_not_owner"
+    response = decide(second, task_id, "retry", version_of(factory, task_id) - 1, "second-retry-stale")
+    assert response.status_code == 409
+    assert response.json()["code"] == "version_mismatch"
+    response = decide(second, task_id, "retry", version_of(factory, task_id), "second-retry-pushed")
     assert response.status_code == 200
+    assert (response.json()["participant_id"], response.json()["participant_name"]) == (them["id"], "Иван")
     assert factory.store.get_task(task_id).status == TaskStatus.awaiting_integration
 
 
@@ -214,12 +220,118 @@ def test_replay_on_foreign_task_is_forbidden(factory, owner):
     client, _, task_id = owner
     stranger, _ = factory.login("Иван")
     version = version_of(factory, task_id)
-    assert decide(client, task_id, "cancel", version, "cancel-owner").status_code == 200
+    accepted = decide(client, task_id, "cancel", version, "cancel-owner").json()
     response = decide(stranger, task_id, "cancel", version, "cancel-owner")
     assert response.status_code == 403
+    assert accepted["decision_id"] not in response.text
 
 
 def test_missing_task_is_not_found(factory):
     client, _ = factory.login()
     response = decide(client, "tsk_missing", "cancel", 1, "missing-key")
     assert response.status_code == 404
+
+
+def recorded(factory, task_id):
+    with factory.store.db.connection() as conn:
+        decisions = conn.fetchall("SELECT id FROM decisions WHERE object_id = :id", {"id": task_id})
+    events = [event for event in factory.store.events_after(task_id, 0) if event.type == "decision_recorded"]
+    return [row["id"] for row in decisions], [event.payload["decision_id"] for event in events]
+
+
+def test_replay_of_foreign_retry_survives_changed_state(factory, owner):
+    client, _, task_id = owner
+    other, them = factory.login("Иван")
+    factory.set_task(task_id, status="needs_attention", head_sha="a" * 40)
+    version = version_of(factory, task_id)
+    first = decide(other, task_id, "retry", version, "foreign-retry")
+    assert first.status_code == 200
+    assert factory.store.get_task(task_id).status == TaskStatus.awaiting_integration
+    again = decide(other, task_id, "retry", version, "foreign-retry")
+    assert again.status_code == 200
+    assert again.json() == first.json()
+    changed = decide(other, task_id, "retry", version + 1, "foreign-retry")
+    assert (changed.status_code, changed.json()["code"]) == (409, "idempotency_conflict")
+    taken = decide(client, task_id, "retry", version, "foreign-retry")
+    assert (taken.status_code, taken.json()["code"]) == (409, "version_mismatch")
+    assert first.json()["decision_id"] not in taken.text
+    assert recorded(factory, task_id) == ([first.json()["decision_id"]], [first.json()["decision_id"]])
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_concurrent_identical_requests_give_one_decision_and_event(factory, owner, foreign):
+    client, _, task_id = owner
+    if foreign:
+        client, _ = factory.login("Иван")
+        factory.set_task(task_id, status="needs_attention", head_sha="a" * 40)
+    decision = "retry" if foreign else "cancel"
+    version = version_of(factory, task_id)
+    barrier = threading.Barrier(4)
+    responses = []
+
+    def send():
+        barrier.wait()
+        responses.append(decide(client, task_id, decision, version, f"parallel-{decision}"))
+
+    threads = [threading.Thread(target=send) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert [response.status_code for response in responses] == [200] * 4
+    assert len({response.json()["decision_id"] for response in responses}) == 1
+    decision_id = responses[0].json()["decision_id"]
+    assert recorded(factory, task_id) == ([decision_id], [decision_id])
+    assert version_of(factory, task_id) == version + 1
+
+
+def test_both_participants_see_tasks_events_and_authors(factory):
+    maria, me = factory.login("Мария")
+    ivan, him = factory.login("Иван")
+    task = factory.post_task(maria).json()
+    factory.set_task(task["id"], spec=json.dumps(SPEC))
+    version = version_of(factory, task["id"])
+    approved = decide(maria, task["id"], "approve_spec", version, "approve-authors").json()
+    expected = {
+        "decision_id": approved["decision_id"], "decision": "approve_spec", "participant_id": me["id"],
+        "participant_name": "Мария", "recorded_at": approved["recorded_at"],
+    }
+    journals = []
+    for client in (maria, ivan):
+        listed = {item["id"]: item for item in client.get("/api/tasks").json()}[task["id"]]
+        single = client.get(f"/api/tasks/{task['id']}").json()
+        for item in (listed, single):
+            assert (item["owner_id"], item["owner_name"], item["created_at"]) == (me["id"], "Мария", task["created_at"])
+            assert item["decisions"] == [expected]
+        with client.stream("GET", f"/api/tasks/{task['id']}/events") as response:
+            lines = response.iter_lines()
+            payloads = []
+            for line in lines:
+                if line.startswith("data: "):
+                    payloads.append(json.loads(line[len("data: "):]))
+                    if payloads[-1]["type"] == "decision_recorded":
+                        break
+        journals.append(payloads)
+    assert journals[0] == journals[1]
+    assert journals[0][-1]["payload"]["participant_name"] == "Мария"
+    assert him["id"] != me["id"]
+
+
+def test_decisions_of_code_participants_keep_names(factory):
+    with factory.store.db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO participants (id, display_name, role, created_at) "
+            "VALUES ('prt_old', 'Мария (код)', 'participant', '2026-10-23T09:00:00.000000Z')"
+        )
+    task_id = factory.queued_task("prt_old")
+    with factory.store.db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO decisions (id, participant_id, idempotency_key, operation, object_id, request_hash, decision, "
+            "expected_version, recorded_at) VALUES ('dec_old', 'prt_old', 'old-key-1', 'task_decision', :task, 'h', "
+            "'cancel', 1, '2026-10-23T09:05:00.000000Z')",
+            {"task": task_id},
+        )
+    client, _ = factory.login("Мария")
+    task = client.get(f"/api/tasks/{task_id}").json()
+    assert (task["owner_name"], task["decisions"][0]["participant_name"]) == ("Мария (код)", "Мария (код)")
+    assert task["decisions"][0]["recorded_at"] == "2026-10-23T09:05:00Z"

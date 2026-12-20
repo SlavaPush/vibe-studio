@@ -1,6 +1,6 @@
 import pytest
 
-from conftest import BASE_URL, UI_TASK
+from conftest import BASE_URL, TEST_PASSWORD, UI_TASK
 
 
 def assert_forbidden_origin(response):
@@ -18,22 +18,35 @@ def test_foreign_host_is_rejected_on_sse(factory):
     assert_forbidden_origin(client.get("/api/events", headers={"Host": "evil.example"}))
 
 
-@pytest.mark.parametrize("origin", ["https://evil.example", "null", None])
+@pytest.mark.parametrize("origin", ["https://evil.example", "https://sub.testserver", "http://testserver", "null", None])
 def test_mutating_request_with_bad_origin_is_rejected(factory, origin):
     client, _ = factory.login()
     headers = {"Origin": origin} if origin else {}
     if origin is None:
         client.headers.pop("Origin")
-    login = {"access_code": factory.add_code("Ира")}
+    login = {"login": factory.account("Ира"), "password": TEST_PASSWORD}
+    calls = len(factory.registry.calls)
     assert_forbidden_origin(client.post("/api/factory-session", json=login, headers=headers))
-    assert factory.code_row("Ира")["factory_used_at"] is None
+    assert len(factory.registry.calls) == calls
     assert_forbidden_origin(client.post("/api/tasks", json={"text": UI_TASK}, headers=headers))
     assert factory.openai.moderation_calls == []
 
 
+@pytest.mark.parametrize("name", ["Origin", "Host"])
+def test_repeated_origin_or_host_is_rejected(factory, name):
+    client = factory.client()
+    client.headers.pop("Origin")
+    value = BASE_URL if name == "Origin" else "testserver"
+    headers = [("Origin", BASE_URL)] if name == "Host" else []
+    headers += [(name, value), (name, "https://evil.example" if name == "Origin" else "evil.example")]
+    login = {"login": factory.account(), "password": TEST_PASSWORD}
+    assert_forbidden_origin(client.post("/api/factory-session", json=login, headers=headers))
+    assert factory.registry.calls == []
+
+
 def test_allowed_host_and_origin_pass(factory):
     client = factory.client()
-    login = {"access_code": factory.add_code("Мария")}
+    login = {"login": factory.account("Мария"), "password": TEST_PASSWORD}
     assert client.post("/api/factory-session", json=login, headers={"Origin": BASE_URL}).status_code == 200
     assert client.get("/api/me").status_code == 200
 

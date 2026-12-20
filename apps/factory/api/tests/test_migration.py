@@ -15,6 +15,7 @@ OLD_SCHEMA = Path(__file__).with_name("data") / "schema_1cfa9a5.sql"
 P51_SCHEMA = Path(__file__).with_name("data") / "schema_36bda3f.sql"
 P52_SCHEMA = Path(__file__).with_name("data") / "schema_8dc33dd.sql"
 P53_SCHEMA = Path(__file__).with_name("data") / "schema_3f92be1.sql"
+CODES_SCHEMA = Path(__file__).with_name("data") / "schema_c944fae.sql"
 NOW = "2026-10-23T09:00:00.000000Z"
 TABLES = (
     "scheduler", "participants", "sessions", "tasks", "task_events", "decisions", "release_candidates",
@@ -296,7 +297,7 @@ def test_p52_database_gets_release_queue_columns(database_url):
         assert releases["rel_0"].status == "released" and releases["rel_0"].is_published
         assert all(release.origin == "task" and release.revert is None for release in releases.values())
         with db.connection() as conn:
-            assert conn.fetchone("SELECT access_code_id FROM participants WHERE id = 'prt_1'") == {"access_code_id": None}
+            assert conn.fetchone("SELECT account_id FROM participants WHERE id = 'prt_1'") == {"account_id": None}
             assert store.queue_state(conn) == {
                 "active_release_id": None, "release_blocked_by": None, "published_sha": None,
                 "external_wait_since": None,
@@ -315,6 +316,64 @@ def test_p52_database_gets_release_queue_columns(database_url):
                     expected_previous_sha="d" * 40, spec_hash="sha256:spec", suite_hash="sha256:suite",
                     ci_run_ids=[], pr_url=None,
                 )
+        first = dump(db)
+        db.init_schema()
+        assert dump(db) == first
+    finally:
+        db.close()
+
+
+def test_code_database_keeps_history_and_gets_account_columns(database_url):
+    db = Database(database_url)
+    try:
+        with db.transaction() as conn:
+            for statement in CODES_SCHEMA.read_text(encoding="utf-8").split(";"):
+                if statement.strip():
+                    conn.execute(statement.strip())
+            conn.execute(
+                "INSERT INTO participants (id, display_name, role, created_at, access_code_id) "
+                "VALUES ('prt_code', 'Мария', 'participant', :now, 'code-1')",
+                {"now": NOW},
+            )
+            conn.execute(
+                "INSERT INTO sessions (token_hash, participant_id, created_at, expires_at) "
+                "VALUES ('hash-1', 'prt_code', :now, '2999-01-01T00:00:00.000000Z')",
+                {"now": NOW},
+            )
+            conn.execute(
+                "INSERT INTO tasks (id, owner_id, title, text, status, profile, version, created_at, updated_at, "
+                "changed_files, fix_cycles, model_calls, model_calls_limit, input_tokens, output_tokens, event_seq) "
+                "VALUES ('tsk_code', 'prt_code', 'Задача', 'Текст задачи', 'cancelled', 'cloud', 3, :now, :now, '[]', "
+                "0, 1, 30, 10, 5, 0)",
+                {"now": NOW},
+            )
+            conn.execute(
+                "INSERT INTO decisions (id, participant_id, idempotency_key, operation, object_id, request_hash, "
+                "decision, expected_version, recorded_at) VALUES ('dec_code', 'prt_code', 'code-key-1', "
+                "'task_decision', 'tsk_code', 'hash', 'cancel', 2, :now)",
+                {"now": NOW},
+            )
+        db.init_schema()
+        task = TaskStore(db).get_task("tsk_code")
+        assert (task.owner_id, task.owner_name) == ("prt_code", "Мария")
+        assert [(item.decision_id, item.participant_name) for item in task.decisions] == [("dec_code", "Мария")]
+        with db.connection() as conn:
+            assert conn.fetchone("SELECT account_id, access_code_id FROM participants WHERE id = 'prt_code'") == {
+                "account_id": None, "access_code_id": "code-1",
+            }
+            assert conn.fetchone("SELECT account_id, access_version FROM sessions WHERE token_hash = 'hash-1'") == {
+                "account_id": None, "access_version": None,
+            }
+            assert conn.fetchone("SELECT suspension_seq FROM tasks WHERE id = 'tsk_code'") == {"suspension_seq": None}
+        profile = (
+            "INSERT INTO participants (id, display_name, role, created_at, account_id) "
+            "VALUES (:id, 'Мария', 'admin', :now, 'account-1')"
+        )
+        with db.transaction() as conn:
+            conn.execute(profile, {"id": "prt_account", "now": NOW})
+        with pytest.raises((sqlite3.IntegrityError, psycopg.errors.UniqueViolation)):
+            with db.transaction() as conn:
+                conn.execute(profile, {"id": "prt_second", "now": NOW})
         first = dump(db)
         db.init_schema()
         assert dump(db) == first

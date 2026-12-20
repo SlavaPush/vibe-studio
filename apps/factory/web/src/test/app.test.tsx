@@ -18,6 +18,8 @@ import {
 } from '@/test/fake-api'
 
 const maria = participants.find((participant) => participant.id === 'prt_maria') as Participant
+const admin = participants.find((participant) => participant.id === 'prt_admin') as Participant
+const member: Participant = { ...maria, role: 'participant' }
 const developing = tasks.find((task) => task.id === 'tsk_101') as Task
 const STREAM = '/api/events'
 const SLOW = { timeout: 3000 }
@@ -47,8 +49,11 @@ async function ready() {
   await within(await screen.findByRole('region', { name: 'Все задачи' })).findByText(developing.title)
 }
 
-async function login(code = 'FACTORY-2026') {
-  fireEvent.change(await screen.findByLabelText('Личный код участника'), { target: { value: code } })
+const credentials = { login: ' demo ', password: ' A-b 9 🌙 ' }
+
+async function login({ login, password } = credentials) {
+  fireEvent.change(await screen.findByLabelText('Логин'), { target: { value: login } })
+  fireEvent.change(screen.getByLabelText('Пароль'), { target: { value: password } })
   fireEvent.click(screen.getByRole('button', { name: 'Войти' }))
 }
 
@@ -58,10 +63,10 @@ async function confirmLogout() {
   fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Выйти' }))
 }
 
-const CODES_UNAVAILABLE = 'Проверка кодов доступа временно недоступна. Повторите позже.'
-const codesUnavailable = () => json(503, {
-  code: 'codes_unavailable',
-  message: CODES_UNAVAILABLE,
+const ACCESS_UNAVAILABLE = 'Проверка доступа временно недоступна. Повторите позже.'
+const accessUnavailable = () => json(503, {
+  code: 'access_unavailable',
+  message: ACCESS_UNAVAILABLE,
   retryable: true,
   operation_id: 'op_test',
 })
@@ -82,42 +87,86 @@ describe('вход', () => {
   it('без сеанса показывает экран входа и не загружает данные', async () => {
     const api = backend(null)
     render(<App />)
-    expect(await screen.findByRole('heading', { name: 'Вход в панель фабрики' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
     expect(api.count('GET /api/tasks')).toBe(0)
-    expect(screen.queryByText(/FACTORY-2026/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Логин')).toHaveFocus()
+    expect(screen.getByLabelText('Логин')).toHaveAttribute('autocomplete', 'username')
+    expect(screen.getByLabelText('Пароль')).toHaveAttribute('autocomplete', 'current-password')
+    expect(screen.getByLabelText('Пароль')).toHaveAttribute('type', 'password')
+    expect(screen.getByRole('radiogroup', { name: 'Тема оформления' })).toBeInTheDocument()
+    expect(screen.queryByText(/код участника|одноразовый|регистрация/i)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['', 'test', 'Логин'],
+    ['x'.repeat(65), 'test', 'Логин'],
+    ['demo', '', 'Пароль'],
+    ['demo', '🌙'.repeat(129), 'Пароль'],
+  ])('пустое или слишком длинное поле получает фокус без отправки (%#)', async (name, password, field) => {
+    const api = backend(null)
+    render(<App />)
+    await login({ login: name, password })
+    const input = screen.getByLabelText(field)
+    expect(input).toHaveFocus()
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(input).toHaveAccessibleDescription(/Введите/)
+    expect(api.count('POST /api/factory-session')).toBe(0)
+  })
+
+  it('отправляет данные без обрезки один раз до завершения проверки сеанса', async () => {
+    const api = backend(null)
+    const response = deferred<Response>()
+    api.on('POST /api/factory-session', () => response.promise)
+    render(<App />)
+    const body = { login: 'x'.repeat(64), password: '🌙'.repeat(128) }
+    await login(body)
+    const input = screen.getByLabelText('Пароль') as HTMLInputElement
+    expect(input).toHaveValue('')
+    expect(input).toHaveAttribute('readonly')
+    expect(screen.getByRole('button', { name: 'Входим…' })).toBeDisabled()
+    fireEvent.submit(input.form!)
+    const session = deferred<Response>()
+    api.on('GET /api/me', () => session.promise)
+    response.resolve(json(200, maria))
+    await waitFor(() => expect(api.count('GET /api/me')).toBe(2))
+    fireEvent.submit(input.form!)
+    session.resolve(json(200, maria))
+    await ready()
+    expect(api.bodies('POST /api/factory-session')).toEqual([body])
   })
 
   it('вход создаёт сеанс, берёт участника из GET /api/me и загружает данные из API', async () => {
     const api = backend(null)
     let session = false
-    api.on('GET /api/me', () => (session ? json(200, maria) : unauthorized()))
+    api.on('GET /api/me', () => (session ? json(200, admin) : unauthorized()))
     api.on('POST /api/factory-session', () => {
       session = true
-      return json(200, maria)
+      return json(200, { ...admin, display_name: 'Ответ на вход' })
     })
     render(<App />)
     await login()
     await ready()
     const paths = api.calls.map((call) => `${call.method} ${call.path}`)
     expect(paths.slice(0, 3)).toEqual(['GET /api/me', 'POST /api/factory-session', 'GET /api/me'])
-    expect(api.bodies('POST /api/factory-session')).toEqual([{ access_code: 'FACTORY-2026' }])
+    expect(api.bodies('POST /api/factory-session')).toEqual([credentials])
+    expect(screen.getByRole('heading', { name: 'Задачи и выпуски' })).toHaveFocus()
     expect(screen.queryByLabelText('Отображаемое имя')).not.toBeInTheDocument()
     expect(team()).toHaveTextContent('Занято мест 2 из 3')
     expect(screen.getByText(releases[0].id)).toBeInTheDocument()
     expect(screen.queryByText('Тестовые данные')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Тестовый участник')).not.toBeInTheDocument()
     openProfile()
-    expect(screen.getByText('Мария (участник)')).toBeInTheDocument()
+    expect(screen.getByText(`${admin.display_name} (администратор)`)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Выйти' })).toBeEnabled()
   })
 
   it('после перезагрузки страницы участник определяется по GET /api/me', async () => {
-    const api = backend()
+    const api = backend(admin)
     render(<App />)
     await ready()
     expect(api.count('POST /api/factory-session')).toBe(0)
     openProfile()
-    expect(screen.getByText('Мария (участник)')).toBeInTheDocument()
+    expect(screen.getByText(`${admin.display_name} (администратор)`)).toBeInTheDocument()
   })
 
   it('401 от GET /api/me после входа — сеанс не создан', async () => {
@@ -133,16 +182,19 @@ describe('вход', () => {
   it('503 от GET /api/me при загрузке показывает повтор проверки сеанса вместо формы входа', async () => {
     const api = backend()
     let failing = true
-    api.on('GET /api/me', () => (failing ? codesUnavailable() : json(200, maria)))
+    api.on('GET /api/me', () => (failing ? accessUnavailable() : json(200, admin)))
     render(<App />)
-    expect(await screen.findByRole('alert')).toHaveTextContent(CODES_UNAVAILABLE)
-    expect(screen.queryByRole('heading', { name: 'Вход в панель фабрики' })).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Личный код участника')).not.toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent(ACCESS_UNAVAILABLE)
+    expect(screen.getByRole('radiogroup', { name: 'Тема оформления' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: CHECK_AGAIN })).toHaveFocus()
+    expect(screen.queryByRole('heading', { name: 'Вход в Factory' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Пароль')).not.toBeInTheDocument()
     failing = false
     fireEvent.click(screen.getByRole('button', { name: CHECK_AGAIN }))
     await ready()
+    expect(screen.getByRole('heading', { name: 'Задачи и выпуски' })).toHaveFocus()
     openProfile()
-    expect(screen.getByText('Мария (участник)')).toBeInTheDocument()
+    expect(screen.getByText(`${admin.display_name} (администратор)`)).toBeInTheDocument()
     expect(api.count('GET /api/me')).toBe(2)
     expect(api.count('POST /api/factory-session')).toBe(0)
   })
@@ -152,17 +204,17 @@ describe('вход', () => {
     api.on('GET /api/me', () => Promise.reject(new TypeError('Failed to fetch')))
     render(<App />)
     expect(await screen.findByRole('alert')).toHaveTextContent(NETWORK_MESSAGE)
-    expect(screen.queryByLabelText('Личный код участника')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Пароль')).not.toBeInTheDocument()
     api.on('GET /api/me', unauthorized)
     fireEvent.click(screen.getByRole('button', { name: CHECK_AGAIN }))
-    expect(await screen.findByRole('heading', { name: 'Вход в панель фабрики' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
   })
 
-  it('503 от GET /api/me после входа: код повторно не отправляется, повтор проверяет только сеанс', async () => {
+  it('503 от GET /api/me после входа: пароль повторно не отправляется, повтор проверяет только сеанс', async () => {
     const api = backend(null)
     let state: 'none' | 'failing' | 'ok' = 'none'
     api.on('GET /api/me', () => {
-      if (state === 'failing') return codesUnavailable()
+      if (state === 'failing') return accessUnavailable()
       return state === 'ok' ? json(200, maria) : unauthorized()
     })
     api.on('POST /api/factory-session', () => {
@@ -171,8 +223,11 @@ describe('вход', () => {
     })
     render(<App />)
     await login()
-    expect(await screen.findByRole('alert')).toHaveTextContent(CODES_UNAVAILABLE)
-    expect(screen.getByLabelText('Личный код участника')).toBeDisabled()
+    expect(await screen.findByRole('alert')).toHaveTextContent(ACCESS_UNAVAILABLE)
+    expect(screen.getByLabelText('Логин')).toBeDisabled()
+    expect(screen.getByLabelText('Пароль')).toBeDisabled()
+    expect(screen.getByLabelText('Пароль')).toHaveValue('')
+    expect(screen.getByRole('button', { name: CHECK_AGAIN })).toHaveFocus()
     expect(screen.queryByRole('button', { name: 'Войти' })).not.toBeInTheDocument()
     state = 'ok'
     fireEvent.click(screen.getByRole('button', { name: CHECK_AGAIN }))
@@ -181,7 +236,7 @@ describe('вход', () => {
     expect(api.count('GET /api/me')).toBe(3)
   })
 
-  it('ошибка чтения ответа входа: сеанс проверяется через GET /api/me без повторной отправки кода', async () => {
+  it('ошибка чтения ответа входа: сеанс проверяется через GET /api/me без повторной отправки пароля', async () => {
     const api = backend(null)
     let session = false
     api.on('GET /api/me', () => (session ? json(200, maria) : unauthorized()))
@@ -210,7 +265,7 @@ describe('вход', () => {
     const api = backend(null)
     let state: 'none' | 'failing' | 'ok' = 'none'
     api.on('GET /api/me', () => {
-      if (state === 'failing') return codesUnavailable()
+      if (state === 'failing') return accessUnavailable()
       return state === 'ok' ? json(200, maria) : unauthorized()
     })
     api.on('POST /api/factory-session', () => {
@@ -219,7 +274,7 @@ describe('вход', () => {
     })
     render(<App />)
     await login()
-    expect(await screen.findByRole('alert')).toHaveTextContent(CODES_UNAVAILABLE)
+    expect(await screen.findByRole('alert')).toHaveTextContent(ACCESS_UNAVAILABLE)
     expect(screen.queryByRole('button', { name: 'Войти' })).not.toBeInTheDocument()
     state = 'ok'
     fireEvent.click(screen.getByRole('button', { name: CHECK_AGAIN }))
@@ -228,21 +283,27 @@ describe('вход', () => {
   })
 
   it.each([
-    [apiError(401, 'invalid_access_code', 'Неверный код доступа фабрики.'), 'Неверный код доступа фабрики.'],
-    [codesUnavailable(), CODES_UNAVAILABLE],
+    [apiError(401, 'invalid_credentials', 'Вход отклонён.'), 'Неверный логин или пароль.'],
+    [apiError(403, 'forbidden_origin', 'Запрещено.'), 'Вход с этого адреса запрещён.'],
+    [accessUnavailable(), ACCESS_UNAVAILABLE],
     [
-      apiError(429, 'rate_limited', 'Слишком много попыток входа. Повторите через минуту.', {
+      apiError(429, 'rate_limited', 'Слишком много попыток входа. Повторите позже.', {
         'Retry-After': '42',
       }),
-      'Слишком много попыток входа. Повторите через минуту. Повторить можно через 42 с.',
+      'Слишком много попыток входа. Повторите через 42 с.',
     ],
-    [apiError(422, 'validation_error', 'Тело запроса не соответствует схеме.'), 'Тело запроса не соответствует схеме.'],
+    [apiError(422, 'validation_error', 'Тело запроса не соответствует схеме.'), 'Неверный формат данных входа.'],
   ])('ошибка входа показывается понятным текстом (%#)', async (response, text) => {
     const api = backend(null)
     api.on('POST /api/factory-session', () => response.clone())
     render(<App />)
     await login()
     expect(await screen.findByRole('alert')).toHaveTextContent(text)
+    expect(screen.getByLabelText('Пароль')).toHaveFocus()
+    expect(screen.getByLabelText('Пароль')).toHaveValue('')
+    expect(screen.getByLabelText('Логин')).toHaveValue(credentials.login)
+    expect(screen.getByLabelText('Логин')).toHaveAttribute('aria-invalid', String(response.status === 401))
+    expect(api.count('GET /api/me')).toBe(1)
     if (response.status === 429) expect(screen.getByRole('button', { name: 'Войти' })).toBeDisabled()
   })
 
@@ -262,8 +323,9 @@ describe('вход', () => {
       target: { value: 'Добавить кнопку копирования ответа ассистента.' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Поставить задачу' }))
-    expect(await screen.findByRole('heading', { name: 'Вход в панель фабрики' })).toBeInTheDocument()
-    expect(screen.getByRole('alert')).toHaveTextContent('Сеанс истёк')
+    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Сеанс завершён. Войдите снова по логину и паролю.')
+    expect(screen.getByLabelText('Логин')).toHaveFocus()
     expect(FakeEventSource.instances.every((item) => item.closed)).toBe(true)
 
     api.on('POST /api/factory-session', maria)
@@ -279,12 +341,11 @@ describe('вход', () => {
 })
 
 describe('выход', () => {
-  const admin = participants.find((participant) => participant.id === 'prt_admin') as Participant
   const noContent = () => new Response(null, { status: 204 })
 
   it('«Выйти» удаляет сеанс, закрывает потоки, очищает данные и позволяет войти под другой ролью', async () => {
     const api = backend()
-    let current: Participant | null = maria
+    let current: Participant | null = member
     api.on('GET /api/me', () => (current ? json(200, current) : unauthorized()))
     api.on('DELETE /api/factory-session', () => {
       current = null
@@ -307,12 +368,12 @@ describe('выход', () => {
     expect(button).toHaveFocus()
     fireEvent.click(button)
     const dialog = await screen.findByRole('alertdialog')
-    expect(dialog).toHaveTextContent('войти снова по этому коду невозможно')
+    expect(dialog).toHaveTextContent('Для повторного входа понадобятся логин и пароль')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Остаться' }))
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(api.count('DELETE /api/factory-session')).toBe(0)
     await confirmLogout()
-    expect(await screen.findByRole('heading', { name: 'Вход в панель фабрики' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
     expect(api.count('DELETE /api/factory-session')).toBe(1)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(FakeEventSource.instances.every((item) => item.closed)).toBe(true)
@@ -322,13 +383,14 @@ describe('выход', () => {
       return json(200, admin)
     })
     api.on('GET /api/tasks/tsk_101', developing)
-    await login('ADMIN-2026')
+    const next = { login: 'second', password: 'demo-2' }
+    await login(next)
     await ready()
     openProfile()
     expect(screen.getByText(`${admin.display_name} (администратор)`)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(api.bodies('POST /api/factory-session')).toEqual([{ access_code: 'ADMIN-2026' }])
+    expect(api.bodies('POST /api/factory-session')).toEqual([next])
     expect(screen.queryByRole('heading', { name: developing.title })).not.toBeInTheDocument()
     late.resolve(json(200, { ...developing, title: 'Ответ прежнего сеанса', version: 99 }))
     await act(async () => {
@@ -337,14 +399,17 @@ describe('выход', () => {
     expect(screen.queryByText('Ответ прежнего сеанса')).not.toBeInTheDocument()
   })
 
-  it('сетевая ошибка выхода показывается, панель и потоки остаются', async () => {
-    const api = backend()
-    api.on('DELETE /api/factory-session', () => Promise.reject(new TypeError('Failed to fetch')))
+  it.each([
+    [() => Promise.reject(new TypeError('Failed to fetch')), NETWORK_MESSAGE],
+    [accessUnavailable, ACCESS_UNAVAILABLE],
+  ])('при ошибке выхода панель и потоки остаются до подтверждения выхода (%#)', async (failure, text) => {
+    const api = backend(member)
+    api.on('DELETE /api/factory-session', failure)
     render(<App />)
     await ready()
     const source = openStream()
     await confirmLogout()
-    expect(await screen.findByRole('alert')).toHaveTextContent(NETWORK_MESSAGE)
+    expect(await screen.findByRole('alert')).toHaveTextContent(text)
     expect(screen.getByRole('button', { name: 'Выйти' })).toBeEnabled()
     expect(source.closed).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }))
@@ -355,7 +420,7 @@ describe('выход', () => {
 
     api.on('DELETE /api/factory-session', noContent)
     await confirmLogout()
-    expect(await screen.findByRole('heading', { name: 'Вход в панель фабрики' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
     expect(source.closed).toBe(true)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(api.count('DELETE /api/factory-session')).toBe(2)
@@ -372,8 +437,9 @@ describe('поток задачи', () => {
     fireEvent.click(within(stack()).getByRole('link', { name: new RegExp(developing.title) }))
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Ход работы' }), { button: 0 })
     act(() => FakeEventSource.last('/api/tasks/tsk_101/events').fail('closed'))
-    expect(await screen.findByRole('heading', { name: 'Вход в панель фабрики' })).toBeInTheDocument()
-    expect(screen.getByRole('alert')).toHaveTextContent('Сеанс истёк')
+    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Сеанс завершён. Войдите снова по логину и паролю.')
+    expect(screen.getByLabelText('Логин')).toHaveFocus()
     expect(FakeEventSource.instances.every((item) => item.closed)).toBe(true)
   })
 })
@@ -403,6 +469,7 @@ describe('проверка сеанса при восстановлении SSE'
     await connect()
     expect(journal.closed).toBe(true)
     expect(window.location.hash).toBe('#/')
+    expect(screen.getByRole('heading', { name: 'Задачи и выпуски' })).toHaveFocus()
     expect(screen.queryByText(previous.title)).not.toBeInTheDocument()
     expect(screen.queryByText(/Вы можете утвердить/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Новая задача' }))
@@ -429,8 +496,8 @@ describe('проверка сеанса при восстановлении SSE'
     api.on('GET /api/me', () => delayed.promise)
     act(() => journal.fail('reconnecting'))
     expect(screen.queryByRole('button', { name: 'Отменить задачу' })).not.toBeInTheDocument()
-    api.on('GET /api/me', maria)
-    delayed.resolve(json(200, maria))
+    api.on('GET /api/me', member)
+    delayed.resolve(json(200, member))
     await ready()
     expect(source.closed).toBe(true)
     expect(journal.closed).toBe(true)
@@ -486,8 +553,9 @@ describe('проверка сеанса при восстановлении SSE'
     const before = api.count('GET /api/tasks')
     api.on('GET /api/me', unauthorized)
     act(() => source.fail())
-    await screen.findByRole('heading', { name: 'Вход в панель фабрики' }, SLOW)
-    expect(screen.getByRole('alert')).toHaveTextContent('Сеанс истёк')
+    await screen.findByRole('heading', { name: 'Вход в Factory' }, SLOW)
+    expect(screen.getByRole('alert')).toHaveTextContent('Сеанс завершён. Войдите снова по логину и паролю.')
+    expect(screen.getByLabelText('Логин')).toHaveFocus()
     expect(api.count('GET /api/tasks')).toBe(before)
     expect(FakeEventSource.instances.every((item) => item.closed)).toBe(true)
     expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
@@ -498,19 +566,22 @@ describe('проверка сеанса при восстановлении SSE'
     render(<App />)
     await ready()
     const source = await connect()
+    const profile = screen.getByRole('button', { name: 'Профиль, Мария' })
+    profile.focus()
     const before = api.count('GET /api/me')
     const reads = api.count('GET /api/tasks')
-    api.on('GET /api/me', codesUnavailable)
+    api.on('GET /api/me', accessUnavailable)
     act(() => source.fail())
     await waitFor(() => expect(api.count('GET /api/me')).toBe(before + 1), SLOW)
     expect(api.count('GET /api/tasks')).toBe(reads)
     expect(screen.getByText('Связь потеряна')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Новая задача' })).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Личный код участника')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Пароль')).not.toBeInTheDocument()
     api.on('GET /api/me', maria)
     await waitFor(() => expect(FakeEventSource.all(STREAM)).toHaveLength(2), SLOW)
     await connect()
     expect(api.count('GET /api/me')).toBe(before + 3)
+    expect(profile).toHaveFocus()
     expect(screen.getByRole('button', { name: 'Новая задача' })).toBeEnabled()
     expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
   })
@@ -900,7 +971,7 @@ describe('постановка и решения в панели', () => {
   })
 
   it('участник не видит активных действий по чужой задаче и по выпуску', async () => {
-    backend()
+    backend(member)
     render(<App />)
     await ready()
     await connect()

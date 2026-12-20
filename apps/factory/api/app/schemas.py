@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class Role(StrEnum):
@@ -149,7 +149,17 @@ class ContractModel(BaseModel):
 
 
 class FactorySessionRequest(ContractModel):
-    access_code: str = Field(min_length=1)
+    login: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128, repr=False)
+
+    @field_validator("login", "password")
+    @classmethod
+    def encodable(cls, value: str) -> str:
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("Строка содержит недопустимые символы.") from None
+        return value
 
 
 class Participant(ContractModel):
@@ -221,6 +231,14 @@ class OwnerReview(ContractModel):
     comment: str | None = None
 
 
+class DecisionRecord(ContractModel):
+    decision_id: str
+    decision: TaskDecision | ReleaseDecision
+    participant_id: str
+    participant_name: str
+    recorded_at: datetime
+
+
 class Task(ContractModel):
     id: str
     title: str = Field(max_length=80)
@@ -254,6 +272,7 @@ class Task(ContractModel):
     change_class: ChangeClass = ChangeClass.frontend_ui
     contour: Contour | None = None
     owner_review: OwnerReview | None = None
+    decisions: list[DecisionRecord] = Field(default_factory=list)
 
 
 class TaskEvent(ContractModel):
@@ -303,6 +322,7 @@ class Decision(ContractModel):
     task_id: str | None
     release_id: str | None
     participant_id: str
+    participant_name: str
     expected_version: int = Field(ge=1)
     idempotency_key: str = Field(min_length=8, max_length=64)
     recorded_at: datetime
@@ -395,6 +415,7 @@ class ReleaseCandidate(ContractModel):
     rollback: RollbackResult | None
     revert: RevertResult | None
     reason: str | None = None
+    decisions: list[DecisionRecord] = Field(default_factory=list)
 
 
 class ReleaseQueueState(ContractModel):

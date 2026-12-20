@@ -21,7 +21,7 @@ import {
   type Task,
   type TaskEvent,
 } from '@/api/types'
-import { AccessGate, CHECK_AGAIN } from '@/components/factory/AccessGate'
+import { AccessCard, AccessGate, CHECK_AGAIN } from '@/components/factory/AccessGate'
 import { Brand, Icon } from '@/components/factory/Icon'
 import { ReleaseQueue } from '@/components/factory/ReleaseQueue'
 import { TaskCard } from '@/components/factory/TaskCard'
@@ -56,7 +56,7 @@ import { nextPulse, type TaskPulse } from '@/lib/pipeline'
 import { clearAwaitedDecisions } from '@/lib/use-decision'
 
 const COALESCE_MS = 300
-const SESSION_EXPIRED = 'Сеанс истёк или код отозван. Для нового входа нужен новый личный код.'
+const SESSION_EXPIRED = 'Сеанс завершён. Войдите снова по логину и паролю.'
 
 const STREAM_LABELS: Record<StreamState, string> = {
   connecting: 'Подключение',
@@ -96,6 +96,7 @@ function App() {
   const [logoutError, setLogoutError] = useState<string | null>(null)
   const [hash, setHash] = useState(window.location.hash)
   const origin = useRef<HTMLElement | null>(null)
+  const focusAfterLogin = useRef(false)
   const lastTask = useRef<string | undefined>(undefined)
   const queueOrigin = useRef<string | null>(null)
   const [pulses, setPulses] = useState<Record<string, TaskPulse>>({})
@@ -119,6 +120,8 @@ function App() {
 
   useLayoutEffect(() => {
     if (!loaded) return
+    const afterLogin = focusAfterLogin.current
+    focusAfterLogin.current = false
     if (detail) {
       lastTask.current = task?.id
       origin.current ??= document.getElementById('overview-heading')
@@ -141,6 +144,8 @@ function App() {
       } else {
         focusSection('releases-heading')
       }
+    } else if (afterLogin) {
+      focusSection('overview-heading')
     } else if (origin.current) {
       const target = origin.current.isConnected ? origin.current : document.getElementById(`task-link-${lastTask.current}`)
       if (target) target.focus()
@@ -220,6 +225,7 @@ function App() {
         current.display_name === participant.display_name && current.expires_at === participant.expires_at
       ) return true
       endSession(null)
+      focusAfterLogin.current = current.id !== participant?.id
       setChecking(true)
       return false
     }).finally(() => {
@@ -353,17 +359,17 @@ function App() {
 
   if (!participant && sessionError) {
     return (
-      <main className="flex min-h-svh items-center justify-center p-4">
-        <div className="grid max-w-sm gap-4">
-          <h1 className="text-xl font-semibold">Панель фабрики</h1>
-          <p role="alert" className="text-sm text-destructive">
-            Не удалось проверить сеанс. {sessionError}
-          </p>
-          <Button type="button" onClick={() => setChecking(true)}>
-            {CHECK_AGAIN}
-          </Button>
-        </div>
-      </main>
+      <AccessCard title="Сеанс Factory">
+        <p id="session-error" role="alert" className="text-sm text-destructive">
+          Не удалось проверить сеанс. {sessionError}
+        </p>
+        <Button type="button" autoFocus aria-describedby="session-error" onClick={() => {
+          focusAfterLogin.current = true
+          setChecking(true)
+        }}>
+          {CHECK_AGAIN}
+        </Button>
+      </AccessCard>
     )
   }
 
@@ -372,6 +378,7 @@ function App() {
       <AccessGate
         notice={gateNotice}
         onLogin={(current) => {
+          focusAfterLogin.current = true
           setGateNotice(null)
           setParticipant(current)
         }}
@@ -447,8 +454,7 @@ function App() {
                     <AlertDialogHeader>
                       <AlertDialogTitle>Выйти из панели?</AlertDialogTitle>
                       <AlertDialogDescription>
-                        Вход в фабрику по личному коду одноразовый. После выхода войти снова по этому коду невозможно, для
-                        нового входа нужен новый код.
+                        Сеанс Factory в этом браузере завершится. Для повторного входа понадобятся логин и пароль.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
