@@ -2,7 +2,8 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { asApiError, createTask, isStale, isUnauthorized, type Run } from '@/api/client'
 import type { Task } from '@/api/types'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Icon } from '@/components/office/Icon'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 
@@ -13,20 +14,17 @@ const LENGTH_MESSAGE = `Текст задачи должен содержать 
 interface TaskFormProps {
   run: Run
   onCreated: (task: Task) => void
+  readOnly?: boolean
 }
 
-interface Result {
-  tone: 'info' | 'error'
-  text: string
-}
-
-export function TaskForm({ run, onCreated }: TaskFormProps) {
+export function TaskForm({ run, onCreated, readOnly = false }: TaskFormProps) {
+  const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const [pending, setPending] = useState(false)
   const [pause, setPause] = useState(0)
-  const [result, setResult] = useState<Result | null>(null)
+  const [error, setError] = useState<string | null>(null)
   const length = Array.from(text).length
-  const invalid = length > TEXT_MAX || result?.text === LENGTH_MESSAGE
+  const invalid = length > TEXT_MAX || error === LENGTH_MESSAGE
 
   useEffect(() => {
     if (pause <= 0) return
@@ -36,24 +34,21 @@ export function TaskForm({ run, onCreated }: TaskFormProps) {
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (pending || pause > 0) return
+    if (readOnly || pending || pause > 0) return
     if (length < TEXT_MIN || length > TEXT_MAX) {
-      setResult({ tone: 'error', text: LENGTH_MESSAGE })
+      setError(LENGTH_MESSAGE)
       return
     }
     setPending(true)
-    setResult(null)
+    setError(null)
     try {
       const task = await run(() => createTask({ text }))
       onCreated(task)
       if (task.status === 'rejected') {
-        setResult({
-          tone: 'error',
-          text: `Задача отклонена: ${task.rejection_reason ?? 'причина не указана.'}`,
-        })
+        setError(`Задача отклонена: ${task.rejection_reason ?? 'причина не указана.'}`)
       } else {
         setText('')
-        setResult({ tone: 'info', text: 'Задача принята и ждёт свободного слота.' })
+        setOpen(false)
       }
     } catch (error) {
       const failure = asApiError(error)
@@ -61,23 +56,29 @@ export function TaskForm({ run, onCreated }: TaskFormProps) {
       if (failure.status === 429) {
         const seconds = failure.retryAfter ?? 60
         setPause(seconds)
-        setResult({ tone: 'error', text: `${failure.message} Повторить можно через ${seconds} с.` })
+        setError(`${failure.message} Повторить можно через ${seconds} с.`)
         return
       }
-      setResult({ tone: 'error', text: failure.message })
+      setError(failure.message)
     } finally {
       setPending(false)
     }
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>
-          <h2 className="text-lg">Новая задача</h2>
-        </CardTitle>
-      </CardHeader>
-      <CardContent>
+    <Dialog open={open} onOpenChange={setOpen}>
+      {!readOnly && (
+        <DialogTrigger className="btn solid">
+          <Icon name="plus" />Новая задача
+        </DialogTrigger>
+      )}
+      <DialogContent
+        aria-describedby="task-text-hint"
+        onCloseAutoFocus={(event) => {
+          if (window.location.hash.startsWith('#/tasks/')) event.preventDefault()
+        }}
+      >
+        <DialogTitle>Новая задача</DialogTitle>
         <form className="grid gap-3" onSubmit={submit} aria-busy={pending} noValidate>
           <div className="grid gap-2">
             <Label htmlFor="task-text">Текст задачи</Label>
@@ -86,7 +87,7 @@ export function TaskForm({ run, onCreated }: TaskFormProps) {
               value={text}
               onChange={(event) => setText(event.target.value)}
               rows={4}
-              readOnly={pending}
+              readOnly={pending || readOnly}
               aria-invalid={invalid}
               aria-describedby="task-text-hint"
               required
@@ -96,21 +97,22 @@ export function TaskForm({ run, onCreated }: TaskFormProps) {
             </p>
           </div>
           <div className="flex flex-wrap items-end gap-3">
-            <Button type="submit" disabled={pending || pause > 0}>
+            <DialogClose asChild><Button type="button" variant="outline">Закрыть</Button></DialogClose>
+            <Button type="submit" disabled={readOnly || pending || pause > 0}>
               {pending ? 'Проверяем задачу…' : 'Поставить задачу'}
             </Button>
           </div>
           <div role="status" className="text-sm text-muted-foreground">
             {pending && 'Фильтр приёма проверяет задачу. Это занимает до 30 секунд.'}
-            {!pending && result?.tone === 'info' && result.text}
+            {readOnly && 'Связь потеряна. Отправка временно недоступна.'}
           </div>
-          {!pending && result?.tone === 'error' && (
+          {!pending && error && (
             <p role="alert" className="text-sm text-destructive">
-              {result.text}
+              {error}
             </p>
           )}
         </form>
-      </CardContent>
-    </Card>
+      </DialogContent>
+    </Dialog>
   )
 }

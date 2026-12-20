@@ -1,0 +1,183 @@
+import { useState, type ReactNode } from 'react'
+import type { EnvironmentName, Overview, Run, StageRequest, Task } from '@/api/types'
+import { Icon } from '@/components/Icon'
+import type { HistoryData } from '@/components/RunHistory'
+import { CopyLine, Dialog } from '@/components/Workspace'
+import { describeRequest, reasonText } from '@/lib/describe'
+import { runPath, taskPath, taskTitle, utcTime } from '@/lib/history'
+import { CONCLUSION, ENVIRONMENT_STATUS, QUEUE_KIND, RUNNER, RUN_STATUS, TASK_STATUS, formatTime, shortSha } from '@/lib/labels'
+
+interface OverviewProps {
+  data: HistoryData
+  name: (run: Run) => string
+}
+
+function runIssue(run: Run, name: string) {
+  const retry = run.conclusion === 'blocked' && run.reasons.includes('retry_missing')
+  const reason = retry
+    ? 'Первая попытка не прошла. Для заключения нужна вторая попытка.'
+    : [run.conclusion && CONCLUSION[run.conclusion], ...run.reasons.map(reasonText)].filter(Boolean).join(' · ')
+  return {
+    path: runPath(run), target: run.target, at: run.finished_at ?? run.created_at, title: name, reason,
+    action: retry || run.conclusion === 'fail' ? 'Разобрать расхождение' : 'Открыть отчёт',
+  }
+}
+
+function taskIssue(task: Task, overview: Overview) {
+  const reason = task.reason ? reasonText(task.reason) : TASK_STATUS[task.status]
+  return {
+    path: taskPath(task.id), target: task.target, at: task.updated_at, title: taskTitle(task, overview),
+    reason: `${reason} · Автор задачи — ${task.author.display_name}`,
+    action: task.status === 'awaiting_approval' ? 'Открыть план' : 'Открыть задачу',
+  }
+}
+
+export function Attention({ data, name }: OverviewProps) {
+  const { runs, tasks, overview, now } = data
+  const latest = new Set<string>()
+  const issues = runs.filter((run) => {
+    const key = `${run.task_id}/${run.target.environment}/${run.target.version_no}`
+    if (latest.has(key)) return false
+    if (run.status === 'finished') latest.add(key)
+    return run.conclusion && run.conclusion !== 'pass'
+  }).map((run) => runIssue(run, name(run)))
+  for (const task of tasks) {
+    if (!task.cancel && ['needs_input', 'awaiting_approval', 'failed'].includes(task.status)) issues.push(taskIssue(task, overview))
+  }
+  const [first, ...more] = issues.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+  if (!first) return (
+    <section className="panel attention quiet focus">
+      <h2 className="flag"><Icon name="inbox" />Требует внимания</h2>
+      <h3>{tasks.length || runs.length ? 'Нет проверок для разбора' : 'Пока нет проверок'}</h3>
+      <p>{tasks.length || runs.length ? 'Среди загруженных задач нет вопросов и ошибок подготовки. В последних запусках по сборкам нет проблемных результатов.' : 'Создайте задачу по тексту или запустите сохранённый сценарий.'}</p>
+    </section>
+  )
+  return (
+    <section className="panel attention focus">
+      <div className="flagrow">
+        <h2 className="flag"><Icon name="warning" />Требует внимания {more.length > 0 && <span className="tally">{issues.length}</span>}</h2>
+        <span className="meta">
+          {first.target.environment} · <code>{shortSha(first.target.commit_sha)}</code> · {utcTime(first.at, now)} UTC
+        </span>
+      </div>
+      <h3><a href={first.path}>{first.title}</a></h3>
+      <p>{first.reason}</p>
+      <a className="textlink" href={first.path}>{first.action}<Icon name="arrow" /></a>
+      {more.length > 0 && (
+        <details className="mt-2">
+          <summary>Ещё {more.length}</summary>
+          <ul>{more.map((item) => (
+            <li key={item.path} className="py-2">
+              <a href={item.path} className="font-semibold underline">{item.title}</a>
+              <p>{item.target.environment} · {shortSha(item.target.commit_sha)} · {formatTime(item.at)}</p>
+              <p>{item.reason}</p>
+            </li>
+          ))}</ul>
+        </details>
+      )}
+    </section>
+  )
+}
+
+export function Environments({ data, onFilter }: { data: HistoryData; onFilter: (name: EnvironmentName) => void }) {
+  const [selected, setSelected] = useState<EnvironmentName>()
+  const environments = data.overview.environments.toSorted((a, b) => a.environment.localeCompare(b.environment))
+  const active = environments.find((env) => env.environment === selected)
+  const checked = environments[0]?.checked_at
+  const common = checked && environments.every((env) => env.checked_at === checked)
+  return (
+    <section className="panel context environments" aria-labelledby="environments-title">
+      <div className="sectionhead">
+        <h2 id="environments-title">Среды</h2>
+        {common && <span className="summary">Проверены в {utcTime(checked, data.now)} UTC</span>}
+      </div>
+      {environments.length === 0 && <p>Нет данных о средах.</p>}
+      {environments.map((item) => (
+        <button className="env" key={item.environment} onClick={() => setSelected(item.environment)}>
+          <span className="tile"><Icon name="database" /></span>
+          <span className="envname">
+            <strong>{item.environment}</strong>
+            {item.target && (
+              <span>
+                Версия {item.target.version_no} · <code>{shortSha(item.target.commit_sha)}</code>
+                {item.status === 'mismatch' && <> · Получен <code>{shortSha(item.commit)}</code></>}
+              </span>
+            )}
+            {!common && <span>{item.checked_at ? `${utcTime(item.checked_at, data.now)} UTC` : 'Нет замера'}</span>}
+          </span>
+          <span className={`signal ${item.status === 'ready' ? 'good' : 'warn'}`}>
+            <Icon name={item.status === 'ready' ? 'good' : 'alert'} />{ENVIRONMENT_STATUS[item.status]}
+          </span>
+          <Icon name="next" />
+        </button>
+      ))}
+      {active && (
+        <Dialog title={`Среда ${active.environment}`} open onClose={() => setSelected(undefined)}>
+          <p>{ENVIRONMENT_STATUS[active.status]} · {active.target && `Версия ${active.target.version_no} · `}{formatTime(active.checked_at)}</p>
+          <CopyLine label="Ожидаемый SHA" value={active.target?.commit_sha ?? null} />
+          <CopyLine label="Фактический SHA" value={active.commit} />
+          <CopyLine label="Экземпляр приложения" value={active.instance} />
+          <button className="textlink" onClick={(event) => {
+            event.currentTarget.closest('dialog')?.close()
+            onFilter(active.environment)
+          }}>
+            Показать запуски в этой среде<Icon name="arrow" />
+          </button>
+        </Dialog>
+      )}
+    </section>
+  )
+}
+
+function queueEntry(request: StageRequest, data: HistoryData, name: OverviewProps['name']) {
+  const run = request.kind === 'run' && data.runs.find((item) => item.id === request.object_id)
+  const task = request.kind === 'research' && data.tasks.find((item) => item.id === request.object_id)
+  const status = request.waiting_for === 'stage' ? 'Ждёт доступа к stage' : request.waiting_for === 'browser' ? 'Ждёт браузер' : 'Занимает stage'
+  const time = run && (run.started_at ?? run.created_at)
+  const path = run ? runPath(run) : task ? taskPath(task.id) : null
+  const label = run ? name(run) : task ? taskTitle(task, data.overview) : QUEUE_KIND[request.kind]
+  return (
+    <li key={`${request.kind}-${request.object_id}`}>
+      <div className={`track ${request.waiting_for ? '' : 'active'}`}><Icon name={request.waiting_for ? 'pending' : 'run'} /></div>
+      <div>
+        <div className={`line-meta ${request.waiting_for ? '' : 'running'}`}>
+          {!request.waiting_for && run ? RUN_STATUS[run.status] : status}
+        </div>
+        {path ? <a href={path} className="rowlink">{label}</a> : <strong>{label}</strong>}
+        <div className="muted">
+          {run && time && <>{run.target.environment} · {run.started_at ? 'с' : 'в очереди с'} {utcTime(time, data.now)} UTC · </>}
+          {request.initiator}
+        </div>
+      </div>
+      {path && <Icon name="next" />}
+    </li>
+  )
+}
+
+export function Runner({ data, name, children }: OverviewProps & { children: ReactNode }) {
+  const { runner, stage_holder, queue } = data.overview
+  const active = data.runs.filter((run) => run.status === 'running' && !(stage_holder?.kind === 'run' && stage_holder.object_id === run.id))
+  return (
+    <aside className="panel side" aria-labelledby="runner-title">
+      <div className="sectionhead">
+        <h2 id="runner-title">Очередь</h2>
+        <span className="summary">Исполнитель {runner === 'busy' ? 'занят' : RUNNER[runner].toLowerCase()}</span>
+      </div>
+      <ol className="queue">
+        {stage_holder && queueEntry(stage_holder, data, name)}
+        {active.map((run) => queueEntry({ kind: 'run', object_id: run.id, waiting_for: null, initiator: run.initiator.display_name }, data, name))}
+        {queue.map((item) => queueEntry(item, data, name))}
+      </ol>
+      {!queue.length && <p className="muted">Очередь пуста.</p>}
+      {!stage_holder && <p className="muted">Среда stage свободна.</p>}
+      {(stage_holder || queue.length > 0) && (
+        <details className="fold">
+          <summary>Данные очереди</summary>
+          {stage_holder && <><h3>Держатель stage</h3><p>{describeRequest(stage_holder)}</p></>}
+          {!!queue.length && <ol>{queue.map((entry) => <li key={entry.kind + entry.object_id}>{describeRequest(entry)}</li>)}</ol>}
+        </details>
+      )}
+      <details className="fold"><summary>Доступные лимиты</summary>{children}</details>
+    </aside>
+  )
+}

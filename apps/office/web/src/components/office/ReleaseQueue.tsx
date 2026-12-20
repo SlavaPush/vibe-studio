@@ -10,6 +10,8 @@ import type {
   VerifyResult,
 } from '@/api/types'
 import { ConfirmButton, DecisionMessage } from '@/components/office/DecisionControls'
+import { Icon } from '@/components/office/Icon'
+import { taskUrl } from '@/lib/office-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -21,6 +23,7 @@ import {
   RELEASE_ORIGIN_LABELS,
   RELEASE_STATUS_LABELS,
   formatDateTime,
+  shortTime,
 } from '@/lib/labels'
 import { RELEASE_ADMIN_ONLY, canAct } from '@/lib/permissions'
 import { newDecision, useDecision } from '@/lib/use-decision'
@@ -38,6 +41,7 @@ interface ReleaseQueueProps {
   run: Run
   onRefresh: (release: ReleaseCandidate) => void
   onOpenTask: (id: string) => void
+  readOnly?: boolean
 }
 
 interface ReleaseItemProps {
@@ -49,6 +53,7 @@ interface ReleaseItemProps {
   run: Run
   onRefresh: (release: ReleaseCandidate) => void
   onOpenTask: (id: string) => void
+  readOnly?: boolean
 }
 
 function useReleaseDecision(
@@ -97,6 +102,7 @@ function ReleaseItem({
   run,
   onRefresh,
   onOpenTask,
+  readOnly,
 }: ReleaseItemProps) {
   const action: ReleaseDecision = QUEUE_STATUSES.includes(release.status) ? 'resume_releases' : 'rollback'
   const queued = action === 'rollback' && rollbackQueued(release, releases)
@@ -210,7 +216,7 @@ function ReleaseItem({
           </>
         )}
       </dl>
-      {canAct(participant, release, action, queue).allowed && (
+      {!readOnly && canAct(participant, release, action, queue).allowed && (
         <div className="grid gap-2">
           {action === 'rollback' && (
             <>
@@ -226,6 +232,7 @@ function ReleaseItem({
           )}
           <div>
             <ConfirmButton
+              key={release.version}
               label={DECISION_LABELS[action]}
               title={action === 'rollback' ? `Откатить выпуск ${release.id}?` : `Возобновить выпуск ${release.id}?`}
               description={
@@ -241,6 +248,7 @@ function ReleaseItem({
       )}
       <DecisionMessage
         notice={decision.notice}
+        readOnly={readOnly}
         pending={decision.pending}
         onRetry={(body) => void decision.submit(body)}
       />
@@ -249,6 +257,7 @@ function ReleaseItem({
 }
 
 interface BlockedProps {
+  readOnly?: boolean
   blocked: ReleaseCandidate | undefined
   queue: ReleaseQueueState
   participant: Participant
@@ -256,7 +265,7 @@ interface BlockedProps {
   onRefresh: (release: ReleaseCandidate) => void
 }
 
-function ResumeForm({ release, run, onRefresh }: { release: ReleaseCandidate; run: Run; onRefresh: BlockedProps['onRefresh'] }) {
+function ResumeForm({ release, run, onRefresh, readOnly }: Pick<BlockedProps, 'run' | 'onRefresh' | 'readOnly'> & { release: ReleaseCandidate }) {
   const id = useId()
   const [fixSha, setFixSha] = useState('')
   const decision = useReleaseDecision('fix', release, run, onRefresh)
@@ -265,26 +274,29 @@ function ResumeForm({ release, run, onRefresh }: { release: ReleaseCandidate; ru
   const retry = revert?.status === 'needs_attention' && !(revert.source === 'auto' && revert.fix_sha)
   return (
     <form
+      hidden={readOnly}
       className="grid gap-2"
       onSubmit={(event) => {
         event.preventDefault()
-        if (valid) void decision.submit({ ...newDecision('resume_releases', release.version), fix_sha: fixSha })
+        if (valid && !decision.pending && !readOnly) void decision.submit({ ...newDecision('resume_releases', release.version), fix_sha: fixSha })
       }}
     >
       <Label htmlFor={id}>Исправляющий commit в main (fix_sha, 40 символов)</Label>
       <div className="flex flex-wrap gap-2">
         <Input
+          readOnly={readOnly}
           id={id}
           className="max-w-md font-mono"
           value={fixSha}
           onChange={(event) => setFixSha(event.target.value.trim().toLowerCase())}
           aria-invalid={fixSha !== '' && !valid}
         />
-        <Button type="submit" disabled={!valid || decision.pending}>
+        <Button type="submit" disabled={readOnly || !valid || decision.pending}>
           {DECISION_LABELS.resume_releases}
         </Button>
-        {retry && (
+        {!readOnly && retry && (
           <ConfirmButton
+            key={release.version}
             label="Повторить revert-PR"
             title={`Повторить revert-PR выпуска ${release.id}?`}
             description="Офис закроет прежний revert-PR, если он открыт, заново создаст revert слияний офиса от текущего main и откроет новый PR. Блокировка сохраняется до публикации исправления."
@@ -295,6 +307,7 @@ function ResumeForm({ release, run, onRefresh }: { release: ReleaseCandidate; ru
       </div>
       <DecisionMessage
         notice={decision.notice}
+        readOnly={readOnly}
         pending={decision.pending}
         onRetry={(body) => void decision.submit(body)}
       />
@@ -302,7 +315,12 @@ function ResumeForm({ release, run, onRefresh }: { release: ReleaseCandidate; ru
   )
 }
 
-function BlockedNotice({ blocked, queue, participant, run, onRefresh }: BlockedProps) {
+function revertNeedsOwner(revert: ReleaseCandidate['revert']) {
+  return revert?.status === 'active' && !!revert.head_sha &&
+    revert.owner_review?.state === 'requested' && revert.owner_review.head_sha === revert.head_sha
+}
+
+function BlockedNotice({ blocked, queue, participant, run, onRefresh, readOnly }: BlockedProps) {
   const revert = blocked?.revert
   return (
     <section aria-labelledby="release-blocked-heading" className="grid gap-2 rounded-md border border-destructive p-3 text-sm">
@@ -331,14 +349,14 @@ function BlockedNotice({ blocked, queue, participant, run, onRefresh }: BlockedP
             </>
           )}
           {`, состояние: ${REVERT_LABELS[revert.status]}`}
-          {revert.owner_review?.state === 'requested' && revert.owner_review.head_sha === revert.head_sha && (
+          {revertNeedsOwner(revert) && (
             <span>. Серверный контур: ждёт одобрения владельца на GitHub</span>
           )}
           {revert.reason && <span className="text-destructive">. {revert.reason}</span>}
         </p>
       )}
       {blocked && canAct(participant, blocked, 'resume_releases', queue).allowed && (
-        <ResumeForm release={blocked} run={run} onRefresh={onRefresh} />
+        <ResumeForm key={blocked.id} readOnly={readOnly} release={blocked} run={run} onRefresh={onRefresh} />
       )}
     </section>
   )
@@ -351,7 +369,7 @@ const REVERT_LABELS: Record<NonNullable<ReleaseCandidate['revert']>['status'], s
   merged: 'кандидат исправления создан',
 }
 
-export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefresh, onOpenTask }: ReleaseQueueProps) {
+export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefresh, onOpenTask, readOnly }: ReleaseQueueProps) {
   const pending = releases.filter((release) => QUEUE_STATUSES.includes(release.status))
   const history = releases.filter((release) => !QUEUE_STATUSES.includes(release.status))
   const isAdmin = participant.role === 'admin'
@@ -366,6 +384,7 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
       run={run}
       onRefresh={onRefresh}
       onOpenTask={onOpenTask}
+      readOnly={readOnly}
     />
   )
 
@@ -385,6 +404,7 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
         {!isAdmin && <p className="text-sm text-muted-foreground">{RELEASE_ADMIN_ONLY}</p>}
         {queue?.release_blocked_by && (
           <BlockedNotice
+            readOnly={readOnly}
             blocked={releases.find((release) => release.id === queue.release_blocked_by)}
             queue={queue}
             participant={participant}
@@ -420,5 +440,84 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
         </section>
       </CardContent>
     </Card>
+  )
+}
+
+export function ReleaseSummary({ releases, tasks, queue, updatedAt }: Pick<ReleaseQueueProps, 'releases' | 'tasks' | 'queue'> & { updatedAt: string }) {
+  const pending = releases.filter((item) => QUEUE_STATUSES.includes(item.status))
+  const active = pending.find((item) => item.id === queue?.active_release_id)
+  const published = releases.find((item) => item.is_published)
+  const blocked = releases.find((item) => item.id === queue?.release_blocked_by)
+  const ordered = active ? [active, ...pending.filter((item) => item !== active)] : pending
+
+  return (
+    <aside className="panel context" aria-labelledby="queue-heading">
+      <div className="sectionhead">
+        <h2 id="queue-heading">Очередь выпусков</h2>
+        <a href="#releases" className="history-link">История</a>
+      </div>
+      {queue && !queue.configured && <p className="hint">Выпуск не настроен. Кандидаты ждут в очереди.</p>}
+      {queue?.release_blocked_by && (
+        <p className="hint">
+          Очередь заблокирована. {queue.blocked_reason}{' '}
+          {blocked && revertNeedsOwner(blocked.revert)
+            ? 'Исправление ждёт одобрения владельца на GitHub. '
+            : queue.configured && blocked?.revert?.status === 'needs_attention' && 'Выпуск возобновляет администратор в Office. '}
+          <a className="underline" href="#releases">Подробнее об исправлении</a>
+        </p>
+      )}
+      {queue?.active_release_id && !active && <p className="hint">Обновляем сведения об активном выпуске.</p>}
+      {ordered.length === 0 && !queue?.active_release_id && <p className="muted">Очередь пуста.</p>}
+      <ol className="queue">
+        {ordered.map((release) => {
+          const task = tasks.find((item) => item.id === release.task_id)
+          const started = release.deploy?.started_at ?? release.created_at
+          const running = release === active && !release.blocked_reason
+          const status = release.blocked_reason ? 'Остановлен'
+            : release.status === 'deploying' ? 'Публикуется'
+            : release.status === 'verifying' ? 'Проверка после публикации'
+            : release.status === 'pending' && release.kind === 'release' ? 'Ждёт выпуска'
+            : RELEASE_STATUS_LABELS[release.status]
+          return (
+            <li key={release.id}>
+              <span className={running ? 'track active' : 'track'}>
+                <Icon name={running ? 'run' : 'pending'} />
+              </span>
+              <div>
+                <p className={running ? 'line-meta running' : 'line-meta'}>
+                  {release.kind === 'rollback' && release.status !== 'rolling_back' && 'Откат · '}
+                  {status}
+                </p>
+                {task
+                  ? <a className="rowlink" href={taskUrl(task.id)}>{task.title}</a>
+                  : <span>Задача {release.task_id}</span>}
+                <span className="summary">
+                  <code title={release.commit_sha}>{release.commit_sha.slice(0, 7)}</code> · с{' '}
+                  <time dateTime={started} title={formatDateTime(started)}>{shortTime(started, updatedAt)} UTC</time>
+                </span>
+                {release.blocked_reason && (
+                  <p className="text-destructive">
+                    {release.blocked_reason}
+                    {queue?.configured && (release.status === 'pending' || release === active) &&
+                      ' Выпуск возобновляет администратор в Office.'}
+                  </p>
+                )}
+              </div>
+              {task && <Icon name="next" />}
+            </li>
+          )
+        })}
+      </ol>
+      {queue?.published_sha && (
+        <div className="external">
+          Опубликовано вне Office <code title={queue.published_sha}>{queue.published_sha.slice(0, 7)}</code>
+        </div>
+      )}
+      {published && (
+        <div className="external">
+          Опубликовано сейчас <code title={published.commit_sha}>{published.commit_sha.slice(0, 7)}</code>
+        </div>
+      )}
+    </aside>
   )
 }

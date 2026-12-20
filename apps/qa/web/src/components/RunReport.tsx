@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import { ApiRequestError, asApiError, downloadFile, fileUrl, getReport } from '@/api/client'
+import { ApiRequestError, asApiError, downloadFile, fileUrl } from '@/api/client'
 import type { Attempt, Evidence, Report, Run, ScenarioResult } from '@/api/types'
 import { Button, Muted } from '@/components/ui'
 import { reasonText } from '@/lib/describe'
@@ -22,6 +22,7 @@ import {
   formatSize,
   formatTime,
 } from '@/lib/labels'
+import { useRunReport, type ReportProps } from '@/lib/use-report'
 import { runActive } from '@/lib/permissions'
 
 const cell = 'border-b px-2 py-2 text-left align-top'
@@ -45,8 +46,8 @@ const text = (value: string | null) => (value === null ? NOT_SET : value === '' 
 
 function Table({ caption, head, children }: { caption: string; head: string[]; children: ReactNode }) {
   return (
-    <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={`${caption}, таблица с прокруткой`}>
-      <table className="w-full min-w-[40rem] text-sm [overflow-wrap:normal]">
+    <div className="min-w-0">
+      <table className="data-table w-full text-sm">
         <caption className="mb-1 text-left font-medium">{caption}</caption>
         <thead>
           <tr>
@@ -88,11 +89,11 @@ function Version({ run }: { run: Run }) {
         <Table caption={`Измерения версии запуска ${run.id}`} head={['Время', 'Фаза', 'Commit', 'Instance', 'Ошибка']}>
           {run.observations.map((item, index) => (
             <tr key={`${item.at}-${index}`}>
-              <td className={cell}>{formatTime(item.at)}</td>
-              <td className={cell}>{OBSERVATION_PHASE[item.phase] ?? item.phase}</td>
-              <td className={`${cell} font-mono break-all`}>{item.commit ?? UNKNOWN}</td>
-              <td className={cell}>{item.instance ?? UNKNOWN}</td>
-              <td className={cell}>{item.error ?? 'нет'}</td>
+              <td data-label="Время" className={cell}>{formatTime(item.at)}</td>
+              <td data-label="Фаза" className={cell}>{OBSERVATION_PHASE[item.phase] ?? item.phase}</td>
+              <td data-label="Commit" className={`${cell} font-mono break-all`}>{item.commit ?? UNKNOWN}</td>
+              <td data-label="Instance" className={cell}>{item.instance ?? UNKNOWN}</td>
+              <td data-label="Ошибка" className={cell}>{item.error ?? 'нет'}</td>
             </tr>
           ))}
         </Table>
@@ -113,13 +114,13 @@ function Results({ run, results }: { run: Run; results: ScenarioResult[] }) {
         <Table caption={`Результаты сценариев запуска ${run.id}`} head={['Сценарий', 'Итог', 'Категория', 'Нестабильный', 'Причины']}>
           {results.map((item) => (
             <tr key={item.scenario_id}>
-              <th scope="row" className={`${cell} font-mono`}>
+              <th scope="row" data-label="Сценарий" className={`${cell} font-mono`}>
                 {item.scenario_id}
               </th>
-              <td className={cell}>{SCENARIO_RESULT[item.result] ?? item.result}</td>
-              <td className={cell}>{item.category ? (SCENARIO_CATEGORY[item.category] ?? item.category) : NOT_SET}</td>
-              <td className={cell}>{item.flaky ? 'да' : 'нет'}</td>
-              <td className={cell}>
+              <td data-label="Итог" className={cell}>{SCENARIO_RESULT[item.result] ?? item.result}</td>
+              <td data-label="Категория" className={cell}>{item.category ? (SCENARIO_CATEGORY[item.category] ?? item.category) : NOT_SET}</td>
+              <td data-label="Нестабильный" className={cell}>{item.flaky ? 'да' : 'нет'}</td>
+              <td data-label="Причины" className={cell}>
                 <Reasons reasons={item.reasons} />
               </td>
             </tr>
@@ -136,7 +137,7 @@ function attemptOutcome(attempt: Attempt): string {
   return 'итог ещё не получен'
 }
 
-function FileAction({ file, onStale }: { file: Evidence; onStale: () => void }) {
+export function FileAction({ file, onStale }: { file: Evidence; onStale: () => void }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ kind: 'error' | 'done'; text: string } | null>(null)
   const note = useRef<HTMLParagraphElement>(null)
@@ -215,19 +216,19 @@ function Files({ caption, files, onStale }: { caption: string; files: Evidence[]
     <Table caption={caption} head={['Файл', 'Размер', 'Состояние', 'Доступен с', 'Хранится до', 'Скачивание']}>
       {files.map((file) => (
         <tr key={file.id}>
-          <th scope="row" className={cell}>
+          <th scope="row" data-label="Файл" className={cell}>
             {EVIDENCE_KIND[file.kind] ?? file.kind} <span className="font-mono text-xs">{file.id}</span>
           </th>
-          <td className={cell}>{formatSize(file.size_bytes)}</td>
-          <td className={cell}>
+          <td data-label="Размер" className={cell}>{formatSize(file.size_bytes)}</td>
+          <td data-label="Состояние" className={cell}>
             {EVIDENCE_STATUS[file.status] ?? file.status}
             {file.reason && `. Причина: ${reasonText(file.reason)}`}
           </td>
-          <td className={cell}>
+          <td data-label="Доступен с" className={cell}>
             {file.available_at ? formatTime(file.available_at) : file.status === 'pending' ? 'ещё не определено' : NOT_SET}
           </td>
-          <td className={cell}>{file.expires_at ? formatTime(file.expires_at) : 'без срока, образец сравнения'}</td>
-          <td className={cell}>
+          <td data-label="Хранится до" className={cell}>{file.expires_at ? formatTime(file.expires_at) : 'без срока, образец сравнения'}</td>
+          <td data-label="Скачивание" className={cell}>
             <FileAction file={file} onStale={onStale} />
           </td>
         </tr>
@@ -236,7 +237,7 @@ function Files({ caption, files, onStale }: { caption: string; files: Evidence[]
   )
 }
 
-function AttemptItem({ attempt, files, onStale }: { attempt: Attempt; files: Evidence[]; onStale: () => void }) {
+export function AttemptItem({ attempt, files, onStale }: { attempt: Attempt; files: Evidence[]; onStale: () => void }) {
   const showCheck = attempt.result !== 'passed' || attempt.assertion_id !== null || attempt.expected !== null || attempt.actual !== null
   const title = `Сценарий ${attempt.scenario_id}, попытка ${attempt.number}`
   return (
@@ -344,14 +345,14 @@ function Usage({ report, run }: { report: Report; run: Run }) {
         >
           {usage.calls.map((call, index) => (
             <tr key={index}>
-              <th scope="row" className={cell}>
+              <th scope="row" data-label="№" className={cell}>
                 {index + 1}
               </th>
-              <td className={cell}>{call.model}</td>
-              <td className={cell}>{formatCount(call.input_tokens)}</td>
-              <td className={cell}>{formatCount(call.output_tokens)}</td>
-              <td className={cell}>{formatCost(call.cost_usd)}</td>
-              <td className={cell}>{CALL_OUTCOME[call.outcome] ?? call.outcome}</td>
+              <td data-label="Модель" className={cell}>{call.model}</td>
+              <td data-label="Входные токены" className={cell}>{formatCount(call.input_tokens)}</td>
+              <td data-label="Выходные токены" className={cell}>{formatCount(call.output_tokens)}</td>
+              <td data-label="Стоимость" className={cell}>{formatCost(call.cost_usd)}</td>
+              <td data-label="Исход" className={cell}>{CALL_OUTCOME[call.outcome] ?? call.outcome}</td>
             </tr>
           ))}
         </Table>
@@ -363,13 +364,13 @@ function Usage({ report, run }: { report: Report; run: Run }) {
           <Table caption={`Обращения чата, запуск ${run.id}`} head={['Попытка', 'Модель', 'Отправлено сообщений', 'Время ответа', 'Стоимость']}>
             {usage.chat.map((call) => (
               <tr key={call.attempt_id}>
-                <th scope="row" className={`${cell} font-mono`}>
+                <th scope="row" data-label="Попытка" className={`${cell} font-mono`}>
                   {call.attempt_id}
                 </th>
-                <td className={cell}>{call.model ?? UNKNOWN}</td>
-                <td className={cell}>{call.sent === null ? 'исход отправки неизвестен' : call.sent}</td>
-                <td className={cell}>{call.response_ms === null ? UNKNOWN : formatDuration(call.response_ms)}</td>
-                <td className={cell}>{formatCost(call.cost_usd)}</td>
+                <td data-label="Модель" className={cell}>{call.model ?? UNKNOWN}</td>
+                <td data-label="Отправлено сообщений" className={cell}>{call.sent === null ? 'исход отправки неизвестен' : call.sent}</td>
+                <td data-label="Время ответа" className={cell}>{call.response_ms === null ? UNKNOWN : formatDuration(call.response_ms)}</td>
+                <td data-label="Стоимость" className={cell}>{formatCost(call.cost_usd)}</td>
               </tr>
             ))}
           </Table>
@@ -391,47 +392,9 @@ function Completeness({ run, report }: { run: Run; report: Report }) {
   return null
 }
 
-export function RunReport({ run, tick, onLoaded }: { run: Run; tick: number; onLoaded: (report: Report) => void }) {
-  const [report, setReport] = useState<Report | null>(null)
-  const [error, setError] = useState<ApiRequestError | null>(null)
-  const [again, setAgain] = useState(0)
-  const notify = useRef(onLoaded)
-
-  useEffect(() => {
-    notify.current = onLoaded
-  })
-
-  useEffect(() => {
-    let active = true
-    getReport(run.id).then(
-      (value) => {
-        if (!active) return
-        if (value.run_id !== run.id) {
-          setError(new ApiRequestError(0, 'report_mismatch', `Ответ относится к запуску ${value.run_id}, а не к ${run.id}.`))
-          return
-        }
-        setReport(value)
-        setError(null)
-        notify.current(value)
-      },
-      (failure: unknown) => {
-        const problem = asApiError(failure)
-        if (active && problem.status !== 401) setError(problem)
-      },
-    )
-    return () => {
-      active = false
-    }
-  }, [run.id, tick, again])
-
-  const reload = () => setAgain((value) => value + 1)
-  const id = `report-${run.id}`
-
+export function ReportStatus({ report, error, reload }: ReturnType<typeof useRunReport>) {
   return (
-    <section aria-labelledby={id} className="grid gap-4 border-t pt-3">
-      <h4 id={id} className="font-semibold">
-        Отчёт запуска {run.id}
-      </h4>
+    <>
       {error && (
         <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md border border-destructive/40 p-3 text-sm">
           <span>
@@ -448,16 +411,35 @@ export function RunReport({ run, tick, onLoaded }: { run: Run; tick: number; onL
             Загрузка отчёта…
           </p>
         )
-      ) : (
-        <>
-          <Completeness run={run} report={report} />
-          <Version run={run} />
-          <Results run={run} results={report.results} />
-          <Attempts report={report} run={run} onStale={reload} />
-          <Timing report={report} />
-          <Usage report={report} run={run} />
-        </>
-      )}
+      ) : null}
+    </>
+  )
+}
+
+export function ReportBody({ run, report, reload }: { run: Run; report: Report; reload: () => void }) {
+  return (
+    <>
+      <Completeness run={run} report={report} />
+      <Version run={run} />
+      <Results run={run} results={report.results} />
+      <Attempts report={report} run={run} onStale={reload} />
+      <Timing report={report} />
+      <Usage report={report} run={run} />
+    </>
+  )
+}
+
+export function RunReport(props: ReportProps) {
+  const state = useRunReport(props)
+  const { run } = props
+  const id = `report-${run.id}`
+  return (
+    <section aria-labelledby={id} className="grid gap-4 border-t pt-3">
+      <h4 id={id} className="font-semibold">
+        Отчёт запуска {run.id}
+      </h4>
+      <ReportStatus {...state} />
+      {state.report && <ReportBody run={run} report={state.report} reload={state.reload} />}
     </section>
   )
 }

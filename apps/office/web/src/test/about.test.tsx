@@ -55,9 +55,10 @@ describe('AboutDialog', () => {
     api.on('GET /api/release-queue', releaseQueue)
     api.on('GET /api/slots', { used: 2, total: 3 })
     render(<App />)
-    const heading = await screen.findByRole('heading', { name: 'Панель офиса', level: 1 })
-    const header = heading.closest('header') as HTMLElement
-    fireEvent.click(within(header).getByRole('button', { name: 'О приложении' }))
+    const header = await screen.findByRole('banner')
+    fireEvent.click(within(header).getByRole('button', { name: 'Профиль, Мария' }))
+    const profile = await screen.findByRole('dialog', { name: 'Профиль' })
+    fireEvent.click(within(profile).getByRole('button', { name: 'О приложении' }))
     expect(await screen.findByRole('dialog', { name: 'О приложении' })).toBeInTheDocument()
   })
 })

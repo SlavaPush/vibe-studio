@@ -101,3 +101,14 @@ export function canAct(
   }
   return ALLOWED
 }
+
+export function hasRelease(task: Task, releases: ReleaseCandidate[]): boolean {
+  return task.status === 'needs_attention' && task.integration_started && !!task.merge_sha &&
+    releases.some((release) => release.task_id === task.id && release.kind === 'release' && release.status !== 'revoked')
+}
+
+export function reviewAccess(participant: Participant, task: Task, readOnly: boolean): string {
+  return !readOnly && canAct(participant, task, 'cancel').allowed
+    ? 'Вы можете посмотреть изменения и отменить задачу.'
+    : 'Вам доступен только просмотр изменений и проверок.'
+}

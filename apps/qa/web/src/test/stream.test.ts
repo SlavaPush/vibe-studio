@@ -20,6 +20,7 @@ function start(memory = newMemory()) {
   const resync = vi.fn(async () => undefined)
   const onReset = vi.fn()
   const stop = openStream({
+    checkSession: () => true,
     path: PATH,
     memory,
     keep: true,
@@ -94,6 +95,7 @@ describe('поток событий по контракту', () => {
     const received: QaEvent[] = []
     const memory = newMemory()
     const stop = openStream({
+      checkSession: () => true,
       path: '/api/events',
       memory,
       start: async () => 102,
@@ -127,6 +129,32 @@ describe('поток событий по контракту', () => {
     const retried = api.requests(`GET ${PATH}`)[1]
     expect(retried.headers['Last-Event-ID']).toBeUndefined()
     run.stop()
+  })
+
+  it('игнорирует запоздалый начальный курсор после закрытия потока', async () => {
+    const api = fakeApi()
+    const memory = newMemory()
+    const stop = openStream({
+      checkSession: () => true,
+      path: '/api/events', memory, start: async () => 49, resync: async () => undefined,
+      onEvent: vi.fn(), onState: vi.fn(),
+    })
+    stop()
+    memory.lastId = 50
+    await Promise.resolve()
+    expect(memory.lastId).toBe(50)
+    expect(api.count('GET /api/events')).toBe(0)
+  })
+
+  it('не принимает событие, прочитанное после закрытия потока', async () => {
+    const api = fakeApi()
+    const run = start(resumed())
+    await vi.waitFor(() => expect(run.states.at(-1)).toBe('open'))
+    api.stream(PATH).send(cancelEvents()[1])
+    run.stop()
+    await Promise.resolve()
+    expect(run.memory.lastId).toBe(102)
+    expect(run.received).toEqual([])
   })
 
   it('при 503 ждёт восстановления доступа', async () => {

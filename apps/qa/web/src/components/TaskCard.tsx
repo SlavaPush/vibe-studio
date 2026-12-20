@@ -1,25 +1,25 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { cancelRun, decideTask, getOverview, getTask, listPlans, listRuns, listTests, repeatRun } from '@/api/client'
+import { decideTask, getOverview, getTask, listPlans, listRuns, listTests } from '@/api/client'
 import type {
   Actor,
-  CancelRun,
   CancelTask,
   Check,
-  EnvironmentName,
   Overview,
   Plan,
   QaEvent,
-  RepeatRun,
   Report,
   Run,
   Task,
   TaskDecision,
   TestRecord,
 } from '@/api/types'
-import { EnvironmentSelect, LoadProblem, StreamStatus } from '@/components/common'
+import { LoadProblem, StreamStatus } from '@/components/common'
+import { RunCancel, RunRepeat } from '@/components/RunActions'
+import { RunDetails } from '@/components/RunDetails'
+import { BackLink, CopyLine, PageTitle } from '@/components/Workspace'
 import { RunReport } from '@/components/RunReport'
 import { TestSection } from '@/components/TestView'
-import { reasonText, readyTarget, waitingReason } from '@/lib/describe'
+import { reasonText, waitingReason } from '@/lib/describe'
 import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui'
 import {
   CONCLUSION,
@@ -33,12 +33,13 @@ import {
   formatTime,
   shortSha,
 } from '@/lib/labels'
-import { canCancelRun, canCancelTask, canRepeat, isAuthor, runActive, taskCancelPossible } from '@/lib/permissions'
-import type { StreamMemory } from '@/lib/stream'
+import { canCancelTask, isAuthor, taskCancelPossible } from '@/lib/permissions'
+import { runPath, taskPath, taskTitle } from '@/lib/history'
+import type { StreamSession, StreamState } from '@/lib/stream'
 import { useAction } from '@/lib/use-action'
 import { COALESCE_MS, useLive } from '@/lib/use-live'
 
-interface CardData {
+export interface CardData {
   task: Task
   runs: Run[]
   overview: Overview
@@ -206,10 +207,10 @@ function PlanDetails({ plan }: { plan: Plan }) {
   const rows = (checks: Check[]) =>
     checks.map((check) => (
       <tr key={check.scenario_id}>
-        <th scope="row" className={`${cell} font-mono`}>{check.scenario_id}</th>
-        <td className={cell}>{check.reason}</td>
-        <td className={cell}>{check.has_test ? 'есть' : 'теста нет'}</td>
-        {check.selection === 'required' && <td className={cell}>{blocking.has(check.scenario_id) ? 'да' : 'нет'}</td>}
+        <th scope="row" data-label="Сценарий" className={`${cell} font-mono`}>{check.scenario_id}</th>
+        <td data-label={check.selection === 'required' ? 'Причина выбора' : 'Причина исключения'} className={cell}>{check.reason}</td>
+        <td data-label="Тест" className={cell}>{check.has_test ? 'есть' : 'теста нет'}</td>
+        {check.selection === 'required' && <td data-label="Без результата заключение заблокировано" className={cell}>{blocking.has(check.scenario_id) ? 'да' : 'нет'}</td>}
       </tr>
     ))
   return (
@@ -256,8 +257,8 @@ function PlanDetails({ plan }: { plan: Plan }) {
             .join('; ')}
         </Field>
       )}
-      <div className="overflow-x-auto">
-        <table className="w-full">
+      <div className="min-w-0">
+        <table className="data-table w-full">
           <caption className="text-left font-medium">Обязательные сценарии</caption>
           <thead>
             <tr>
@@ -271,8 +272,8 @@ function PlanDetails({ plan }: { plan: Plan }) {
         </table>
       </div>
       {excluded.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="w-full">
+        <div className="min-w-0">
+          <table className="data-table w-full">
             <caption className="text-left font-medium">Исключённые сценарии</caption>
             <thead>
               <tr>
@@ -387,91 +388,6 @@ function TaskCancel({ task, me, onDone, onRefresh }: { task: Task; me: Actor; on
   )
 }
 
-function RunCancel({ run, me, onDone, onRefresh }: { run: Run; me: Actor; onDone: () => void; onRefresh: () => void }) {
-  const action = useAction<CancelRun, Run>(`cancel-run:${run.id}`, (body) => cancelRun(run.id, body), onDone)
-  if ((!runActive(run) || run.cancel) && !action.notice) return null
-  const allowed = canCancelRun(run, me)
-  const hint = `cancel-run-hint-${run.id}`
-  const forbidden = action.notice?.kind === 'error' && action.notice.error.code === 'forbidden_not_initiator'
-  return (
-    <div className="grid gap-2">
-      {runActive(run) && !run.cancel && (
-        <div className="flex flex-wrap items-center gap-3">
-          <Button
-            variant="destructive"
-            disabled={!allowed}
-            aria-disabled={action.sending || action.awaiting || undefined}
-            aria-describedby={allowed ? undefined : hint}
-            onClick={() => action.submit({ expected_version: run.version })}
-          >
-            {action.sending ? 'Отменяем…' : `Отменить запуск ${run.id}`}
-          </Button>
-          {!allowed && (
-            <span id={hint} className="text-sm text-muted-foreground">
-              Отменить запуск может только инициатор, {run.initiator.display_name}.
-            </span>
-          )}
-        </div>
-      )}
-      <ActionAlert
-        notice={action.notice}
-        sending={action.sending}
-        onRetry={action.retry}
-        onRefresh={onRefresh}
-        onDismiss={action.dismiss}
-        extra={forbidden ? ` Инициатор: ${run.initiator.display_name}.` : undefined}
-      />
-    </div>
-  )
-}
-
-function RunRepeat({ run, overview, onDone, onRefresh }: { run: Run; overview: Overview; onDone: (run: Run) => void; onRefresh: () => void }) {
-  const [environment, setEnvironment] = useState<EnvironmentName | ''>('')
-  const [invalid, setInvalid] = useState<string | null>(null)
-  const action = useAction<RepeatRun, Run>(`repeat-run:${run.id}`, (body) => repeatRun(run.id, body), onDone)
-  if (!canRepeat(run)) return null
-  const locked = action.sending || action.awaiting
-
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (locked) return
-    const target = readyTarget(overview.environments, environment)
-    if (!target) {
-      setInvalid('Выберите готовую среду.')
-      return
-    }
-    setInvalid(null)
-    action.submit({ expected_version: run.version, environment: target.environment, version_no: target.version_no })
-  }
-
-  return (
-    <form className="grid gap-2" onSubmit={submit} noValidate aria-label={`Повтор запуска ${run.id}`}>
-      <EnvironmentSelect
-        environments={overview.environments}
-        value={environment}
-        onChange={setEnvironment}
-        label={`Среда для повтора ${run.id}`}
-        disabled={locked}
-      />
-      {invalid && (
-        <p role="alert" className="text-sm text-destructive">
-          {invalid}
-        </p>
-      )}
-      <ActionAlert
-        notice={action.notice}
-        sending={action.sending}
-        onRetry={action.retry}
-        onRefresh={onRefresh}
-        onDismiss={action.dismiss}
-      />
-      <Button type="submit" variant="outline" aria-disabled={locked || undefined} className="justify-self-start">
-        {action.sending ? 'Создаём запуск…' : 'Повторить на выбранной среде'}
-      </Button>
-    </form>
-  )
-}
-
 interface RunItemProps {
   run: Run
   first: boolean
@@ -479,11 +395,12 @@ interface RunItemProps {
   me: Actor
   overview: Overview
   tick: number
+  writable: boolean
   onChanged: (message: string) => void
   onReport: (report: Report) => void
 }
 
-function RunItem({ run, first, repeats, me, overview, tick, onChanged, onReport }: RunItemProps) {
+function RunItem({ run, first, repeats, me, overview, tick, writable, onChanged, onReport }: RunItemProps) {
   const waiting = waitingReason(run, overview)
   const cancelling = run.cancel !== null && run.status !== 'cancelled'
   const heading = useRef<HTMLHeadingElement>(null)
@@ -515,21 +432,24 @@ function RunItem({ run, first, repeats, me, overview, tick, onChanged, onReport 
         )}
         {run.reasons.length > 0 && <Field name="Основания">{run.reasons.map(reasonText).join('; ')}</Field>}
       </dl>
-      <RunCancel
-        run={run}
-        me={me}
-        onDone={() => {
-          heading.current?.focus()
-          onChanged(`Отмена запуска ${run.id} принята.`)
-        }}
-        onRefresh={() => onChanged('')}
-      />
-      <RunRepeat
-        run={run}
-        overview={overview}
-        onDone={(created) => onChanged(`Создан запуск ${created.id}.`)}
-        onRefresh={() => onChanged('')}
-      />
+      <a className="textlink" href={runPath(run)}>Открыть запуск</a>
+      <fieldset disabled={!writable} className="grid gap-3">
+        <RunCancel
+          run={run}
+          me={me}
+          onDone={() => {
+            heading.current?.focus()
+            onChanged(`Отмена запуска ${run.id} принята.`)
+          }}
+          onRefresh={() => onChanged('')}
+        />
+        <RunRepeat
+          run={run}
+          overview={overview}
+          onDone={(created) => onChanged(`Создан запуск ${created.id}.`)}
+          onRefresh={() => onChanged('')}
+        />
+      </fieldset>
       <RunReport run={run} tick={tick} onLoaded={onReport} />
     </li>
   )
@@ -594,7 +514,14 @@ function useReportTicks(taskId: string, runIds: () => string[]) {
   }
 }
 
-export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; memory: StreamMemory }) {
+interface TaskCardProps extends StreamSession {
+  taskId: string
+  runId?: string
+  me: Actor
+  stream: StreamState
+}
+
+export function TaskCard({ taskId, runId, me, memory, stream, onState, checkSession }: TaskCardProps) {
   const [announce, setAnnounce] = useState('')
   const known = useRef<Run[]>([])
   const reports = useReportTicks(taskId, () => known.current.map((run) => run.id))
@@ -608,6 +535,8 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
       path: `/api/tasks/${encodeURIComponent(taskId)}/events`,
       memory,
       keep: true,
+      onState,
+      checkSession,
       onEvent: reports.onEvent,
       onResync: reports.onResync,
     },
@@ -616,7 +545,13 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
   useEffect(() => {
     known.current = data?.runs ?? []
   }, [data])
-  const changed = (message: string) => {
+  const changed = (message: string, created?: Run) => {
+    if (created?.task_id === taskId) {
+      live.setData((current) => {
+        if (!current || current.runs.some((run) => run.id === created.id)) return current
+        return { ...current, runs: [created, ...current.runs] }
+      })
+    }
     setAnnounce(message)
     live.refresh()
   }
@@ -624,7 +559,8 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
   if (data === null) {
     return (
       <div className="grid gap-4">
-        <StreamStatus state={live.stream} />
+        <StreamStatus state={stream} />
+        <BackLink />
         <LoadProblem error={live.error} hasData={false} onRetry={live.refresh} />
         {!live.error && (
           <p role="status" className="text-sm">
@@ -636,15 +572,45 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
   }
 
   const { task, runs, overview, plans, tests } = data
+  const writable = stream === 'open' && !live.error
+  if (runId) {
+    const selected = runs.find((run) => run.id === runId && run.task_id === task.id && task.id === taskId)
+    return (
+      <>
+        <StreamStatus state={stream} />
+        <LoadProblem error={live.error} hasData onRetry={live.refresh} />
+        <BackLink />
+        {announce && <p role="status" className="note">{announce}</p>}
+        {selected ? (
+          <RunDetails
+            key={runId}
+            run={selected}
+            data={data}
+            me={me}
+            tick={reports.ticks[runId] ?? 0}
+            onChanged={changed}
+            onReport={reports.onReport}
+            writable={writable}
+          />
+        ) : (
+          <div className="panel empty">
+            <PageTitle title="Запуск не найден в этой задаче" />
+            <a className="textlink" href={taskPath(task.id)}>Открыть задачу</a>
+            <Button variant="outline" onClick={live.refresh}>Обновить данные</Button>
+          </div>
+        )}
+      </>
+    )
+  }
   const cancelling = task.cancel !== null && task.status !== 'cancelled'
   const decisions = { task, me, onDone: changed, onRefresh: () => changed('') }
 
   return (
     <div className="grid gap-4">
-      <StreamStatus state={live.stream} />
-      <p role="status" className="text-sm">
-        {announce}
-      </p>
+      <StreamStatus state={stream} />
+      <BackLink />
+      <PageTitle title={taskTitle(task, overview)} />
+      {announce && <p role="status" className="text-sm">{announce}</p>}
       <LoadProblem error={live.error} hasData onRetry={live.refresh} />
       <Section id="task-title" title={`${TASK_STATUS[task.status]}${task.step ? `, шаг: ${TASK_STEP[task.step]}` : ''}`}>
         <dl className="grid gap-1 text-sm">
@@ -680,7 +646,8 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
             QA Studio проверяет только наблюдаемое поведение интерфейса. Качество и содержание ответов чата не оцениваются.
           </p>
         )}
-        <div className="mt-3 grid gap-3">
+        <details className="mt-2"><summary>Идентификатор задачи</summary><CopyLine label="ID задачи" value={task.id} /></details>
+        <fieldset disabled={!writable} className="mt-3 grid gap-3">
           <History task={task} />
           {task.status === 'needs_input' && !task.cancel && (
             <TextDecision
@@ -701,8 +668,6 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
               done="Шаг будет выполнен заново."
             />
           )}
-        </div>
-        <div className="mt-3">
           <TaskCancel
             task={task}
             me={me}
@@ -712,9 +677,9 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
             }}
             onRefresh={() => changed('')}
           />
-        </div>
+        </fieldset>
       </Section>
-      {task.kind === 'text' && <PlanSection {...decisions} plans={plans} />}
+      {task.kind === 'text' && <fieldset disabled={!writable}><PlanSection {...decisions} plans={plans} /></fieldset>}
       {task.kind === 'text' && <TestSection tests={tests} plans={plans} currentId={task.test_id} />}
       <Section id="task-runs-title" title="Запуски">
         {runs.length === 0 ? (
@@ -729,6 +694,7 @@ export function TaskCard({ taskId, me, memory }: { taskId: string; me: Actor; me
                 repeats={runs.filter((item) => item.source_run_id === run.id)}
                 me={me}
                 overview={overview}
+                writable={writable}
                 tick={reports.ticks[run.id] ?? 0}
                 onChanged={changed}
                 onReport={reports.onReport}

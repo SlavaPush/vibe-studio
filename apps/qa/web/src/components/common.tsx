@@ -13,11 +13,12 @@ const STREAM_TEXT: Record<StreamState, string> = {
 }
 
 export function StreamStatus({ state }: { state: StreamState }) {
-  const problem = state === 'lost' || state === 'unavailable'
+  if (state === 'open' || state === 'connecting') return <span role="status" className="sr-only">{STREAM_TEXT[state]}</span>
   return (
-    <p role="status" className={`text-sm ${problem ? 'font-medium text-destructive' : 'text-muted-foreground'}`}>
-      {STREAM_TEXT[state]}
-    </p>
+    <div role="status" className="note warn">
+      <span>{STREAM_TEXT[state]}</span>
+      Данные могут устареть. Изменения временно недоступны.
+    </div>
   )
 }
 
@@ -44,6 +45,7 @@ interface EnvironmentSelectProps {
 
 export function EnvironmentSelect({ environments, value, onChange, label, disabled }: EnvironmentSelectProps) {
   const id = useId()
+  const selected = environments.find((item) => item.environment === value)
   const ready = environments.some((item) => item.status === 'ready' && item.target)
   return (
     <div className="grid gap-1">
@@ -66,7 +68,7 @@ export function EnvironmentSelect({ environments, value, onChange, label, disabl
         ))}
       </select>
       <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-        {ready ? 'Доступна только среда в состоянии «Готова».' : 'Нет среды в состоянии «Готова». Постановка недоступна.'}
+        {selected ? environmentLabel(selected) : ready ? 'Доступна только среда в состоянии «Готова».' : 'Нет среды в состоянии «Готова». Постановка недоступна.'}
       </p>
     </div>
   )

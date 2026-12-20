@@ -51,15 +51,16 @@ describe('ThemeToggle', () => {
     expect(window.localStorage.getItem(THEME_KEY)).toBe('light')
   })
 
-  it('при ошибке записи хранилища оставляет выбранной системную тему', () => {
+  it('при ошибке записи хранилища применяет тему без сохранения', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('denied')
     })
     render(<ThemeToggle />)
     fireEvent.click(screen.getByRole('radio', { name: 'Тёмная тема' }))
-    expect(screen.getByRole('radio', { name: 'Системная тема' })).toHaveAttribute('aria-checked', 'true')
-    expect(screen.getByRole('radio', { name: 'Тёмная тема' })).toHaveAttribute('aria-checked', 'false')
-    expect(document.documentElement).not.toHaveClass('dark')
+    expect(screen.getByRole('radio', { name: 'Системная тема' })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('radio', { name: 'Тёмная тема' })).toHaveAttribute('aria-checked', 'true')
+    expect(document.documentElement).toHaveClass('dark')
+    expect(window.localStorage.getItem(THEME_KEY)).toBeNull()
   })
 
   it('переключается с клавиатуры: стрелки перемещают фокус, активация выбирает', async () => {

@@ -1,24 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { asApiError, type ApiRequestError } from '@/api/client'
 import type { QaEvent } from '@/api/types'
-import { openStream, type StreamMemory, type StreamState } from '@/lib/stream'
+import { openStream, type StreamSession } from '@/lib/stream'
 
 export const COALESCE_MS = 300
 export const POLL_MS = 10_000
 
-interface LiveOptions {
+interface LiveOptions<T> extends StreamSession {
   path: string
-  memory: StreamMemory
   keep?: boolean
-  start?: () => Promise<number>
+  cursor?: (data: T) => number
   onEvent?: (event: QaEvent) => void
   onResync?: () => void
 }
 
-export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false, start, onEvent, onResync }: LiveOptions) {
+export function useLive<T>(load: () => Promise<T>, { path, memory, onState, checkSession, keep = false, cursor, onEvent, onResync }: LiveOptions<T>) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<ApiRequestError | null>(null)
-  const [stream, setStream] = useState<StreamState>('connecting')
   const [events, setEvents] = useState<QaEvent[]>(() => [...memory.events])
   const latest = useRef(load)
   const listeners = useRef({ onEvent, onResync })
@@ -37,6 +35,7 @@ export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false,
         setData(value)
         setError(null)
       }
+      return value
     } catch (failure) {
       const problem = asApiError(failure)
       if (current === counter.current && problem.status !== 401) setError(problem)
@@ -50,7 +49,8 @@ export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false,
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
-    refresh()
+    const start = cursor && memory.lastId === 0 ? async () => cursor(await reload()) : undefined
+    if (!start) refresh()
     const poll = setInterval(refresh, POLL_MS)
     const stop = openStream({
       path,
@@ -61,7 +61,8 @@ export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false,
         listeners.current.onResync?.()
         return reload()
       },
-      onState: setStream,
+      onState,
+      checkSession,
       onReset: () => setEvents([]),
       onEvent: (event) => {
         listeners.current.onEvent?.(event)
@@ -75,7 +76,7 @@ export function useLive<T>(load: () => Promise<T>, { path, memory, keep = false,
       clearTimeout(timer)
       clearInterval(poll)
     }
-  }, [path, memory, keep, start, reload, refresh])
+  }, [path, memory, onState, checkSession, keep, cursor, reload, refresh])
 
-  return { data, error, stream, events, refresh }
+  return { data, error, events, refresh, setData }
 }

@@ -92,9 +92,9 @@ export function useDecision<D extends string>(
       update(key, { version: body.expected_version, decisionId: result?.decision_id ?? null })
       refresh()
     } catch (error) {
-      update(key)
       const failure = asApiError(error)
       if (isStale(failure) || isUnauthorized(failure)) return
+      update(key)
       const retry = failure.code === 'network' ? body : null
       setNotice({ tone: 'error', text: failure.message, retry })
       if (failure.status === 409 || failure.status >= 500) refresh()

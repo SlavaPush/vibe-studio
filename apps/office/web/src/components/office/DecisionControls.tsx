@@ -15,10 +15,11 @@ import type { DecisionBody, DecisionNotice } from '@/lib/use-decision'
 interface DecisionMessageProps<D extends string> {
   notice: DecisionNotice<D> | null
   pending: boolean
+  readOnly?: boolean
   onRetry: (body: DecisionBody<D>) => void
 }
 
-export function DecisionMessage<D extends string>({ notice, pending, onRetry }: DecisionMessageProps<D>) {
+export function DecisionMessage<D extends string>({ notice, pending, onRetry, readOnly }: DecisionMessageProps<D>) {
   if (!notice) return null
   const retry = notice.retry
   return (
@@ -29,7 +30,7 @@ export function DecisionMessage<D extends string>({ notice, pending, onRetry }: 
       >
         {notice.text}
       </p>
-      {retry && (
+      {retry && !readOnly && (
         <Button
           type="button"
           size="sm"
@@ -75,7 +76,7 @@ export function ConfirmButton({
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Закрыть</AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm}>{label}</AlertDialogAction>
+          <AlertDialogAction disabled={disabled} onClick={onConfirm}>{label}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

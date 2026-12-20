@@ -31,7 +31,9 @@ describe('задача по тексту', () => {
     api.on(`GET /api/runs?task_id=${created.id}`, [])
     const user = userEvent.setup()
     render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
     expect(await screen.findByText(/Осталось задач по тексту на сутки UTC: у вас 3, всего 12\. Сброс: 19\.12/)).toBeInTheDocument()
+    await user.click(screen.getByText('Образцы задач'))
     await user.click(screen.getByRole('button', { name: 'Проверь сохранение модели (demo-a)' }))
     const field = screen.getByLabelText('Текст задачи')
     expect(field).toHaveValue('Проверь сохранение модели')
@@ -39,7 +41,8 @@ describe('задача по тексту', () => {
     expect(screen.getByLabelText('Среда задачи')).toHaveValue('demo-a')
     await user.type(field, ' после обновления')
     await user.click(screen.getByRole('button', { name: 'Поставить задачу' }))
-    expect(await screen.findByRole('heading', { level: 1, name: `Задача ${created.id}` })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: created.text! })).toBeInTheDocument()
+    expect(window.location.hash).toBe(`#/tasks/${created.id}`)
     const [body] = api.bodies('POST /api/tasks') as Record<string, unknown>[]
     expect(body).toEqual({
       kind: 'text', environment: 'demo-a', version_no: 1, text: 'Проверь сохранение модели после обновления',
@@ -61,6 +64,7 @@ describe('задача по тексту', () => {
     )
     const user = userEvent.setup()
     render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
     expect(await screen.findByText(/Осталось задач по тексту на сутки UTC: у вас 0, всего 4/)).toBeInTheDocument()
     expect(screen.queryByText(/неизвестен/)).not.toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('Среда задачи'), 'stage')

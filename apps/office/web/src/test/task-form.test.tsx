@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Run } from '@/api/client'
 import type { Task } from '@/api/types'
@@ -14,6 +14,7 @@ const queuedTask: Task = { ...(tasks.find((task) => task.id === 'tsk_101') as Ta
 function renderForm() {
   const onCreated = vi.fn()
   render(<TaskForm run={direct} onCreated={onCreated} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Новая задача' }))
   const textarea = screen.getByRole('textbox', { name: 'Текст задачи' })
   const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Поставить задачу' }))
   return { onCreated, textarea, submit }
@@ -50,9 +51,11 @@ describe('TaskForm', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Фильтр приёма проверяет задачу')
     expect(api.bodies('POST /api/tasks')).toEqual([{ text: TEXT }])
     response.resolve(json(201, queuedTask))
-    expect(await screen.findByText('Задача принята и ждёт свободного слота.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(onCreated).toHaveBeenCalledWith(queuedTask)
-    expect(textarea).toHaveValue('')
+    expect(onCreated).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Новая задача' }))
+    expect(screen.getByRole('textbox', { name: 'Текст задачи' })).toHaveValue('')
   })
 
   it('показывает причину отказа фильтра', async () => {
