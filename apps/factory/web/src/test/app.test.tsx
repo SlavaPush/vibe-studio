@@ -227,7 +227,7 @@ describe('вход', () => {
     expect(screen.getByLabelText('Логин')).toBeDisabled()
     expect(screen.getByLabelText('Пароль')).toBeDisabled()
     expect(screen.getByLabelText('Пароль')).toHaveValue('')
-    expect(screen.getByRole('button', { name: CHECK_AGAIN })).toHaveFocus()
+    await waitFor(() => expect(screen.getByRole('button', { name: CHECK_AGAIN })).toHaveFocus())
     expect(screen.queryByRole('button', { name: 'Войти' })).not.toBeInTheDocument()
     state = 'ok'
     fireEvent.click(screen.getByRole('button', { name: CHECK_AGAIN }))
@@ -299,7 +299,7 @@ describe('вход', () => {
     render(<App />)
     await login()
     expect(await screen.findByRole('alert')).toHaveTextContent(text)
-    expect(screen.getByLabelText('Пароль')).toHaveFocus()
+    await waitFor(() => expect(screen.getByLabelText('Пароль')).toHaveFocus())
     expect(screen.getByLabelText('Пароль')).toHaveValue('')
     expect(screen.getByLabelText('Логин')).toHaveValue(credentials.login)
     expect(screen.getByLabelText('Логин')).toHaveAttribute('aria-invalid', String(response.status === 401))
