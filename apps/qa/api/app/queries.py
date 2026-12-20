@@ -139,7 +139,7 @@ COVERAGE = """
         WHERE EXISTS (SELECT FROM qa.saved_scenarios v WHERE v.scenario_id = s.id AND v.test_sha = c.catalog_sha)
            OR EXISTS (SELECT FROM qa.tests t JOIN qa.plans p ON p.task_id = t.task_id AND p.version = t.plan_version
                       WHERE t.status = 'verified' AND t.scenario_id = s.id AND p.test_sha = c.catalog_sha)
-    )) FROM qa.catalog c
+    )) FROM qa.catalog c LIMIT 1
 """
 EXAMPLES = [
     {"text": "Проверь сохранение модели", "environment": "demo-a"},
@@ -183,6 +183,7 @@ async def overview(conn, participant_id):
                    access.paid_operations_allowed() AS paid_allowed, q.resets_at,
                    to_jsonb(q) - 'resets_at' AS tasks, to_jsonb(c) - 'reserved_at' - 'remaining' AS chat_reply
             FROM qa.runner, qa.task_quota(%s, statement_timestamp()) q, ({CHAT_QUOTA}) c
+            LIMIT 1
         """, (os.getenv("QA_COMPARISON_RUN_ID"), participant_id, participant_id))
     return Overview(
         last_event_id=row["last_event_id"], environments=[environment_status(env) for env in row["environments"]],
