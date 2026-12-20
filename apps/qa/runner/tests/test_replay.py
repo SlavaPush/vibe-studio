@@ -1,14 +1,15 @@
+import json
 import secrets
 
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from access.tests import test_registry as db
-from apps.qa.runner import catalog, queue, registry, sandbox, worker
+from apps.qa.runner import attempt, catalog, queue, registry, sandbox, verdict, worker
 from apps.qa.runner.tests.test_docker import DockerCase, docker
 
 
-class Replay(DockerCase):
+class Driver(DockerCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -79,6 +80,8 @@ class Replay(DockerCase):
         self.assertEqual(stored, [item[:2] for item in details])
         return self.conn.execute("SELECT conclusion, image, test_sha FROM qa.runs WHERE id = %s", (run,)).fetchone(), details
 
+
+class Replay(Driver):
     def test_previous_run_after_catalog_update(self):
         test, ((conclusion, image, test_sha), attempts) = self.task("login", self.old_sha)
         self.assertEqual((conclusion, image, test_sha), ("pass", self.old_image, self.old_sha))
@@ -97,8 +100,9 @@ class Replay(DockerCase):
 
         (conclusion, _, _), attempts = self.repeat(test, source, self.old_image, "0" * 64)
         self.assertEqual(conclusion, "blocked")
-        self.assertEqual([(a[0], a[1]) for a in attempts], [("smoke", "passed"), ("login", "blocked")])
+        self.assertEqual([(a[0], a[1]) for a in attempts], [("smoke", "passed"), ("login", "blocked"), ("login", "blocked")])
         self.assertIn("хеш файла не совпадает с сохранённым", " ".join(attempts[1][2]))
+        self.assertEqual(attempts[1][2], attempts[2][2])
 
     def test_missing_image_record(self):
         record = self.root / "images" / self.sha
@@ -113,3 +117,35 @@ class Replay(DockerCase):
         self.assertEqual(conclusion, "blocked")
         self.assertIn("SHA тестов отсутствует в списке разрешённых образов", " ".join(attempts[0][2]))
         self.assertEqual(docker("ps", "-aq", "--filter", f"label={self.label}"), "")
+
+
+class Retry(Driver):
+    broken_session = True
+
+    def test_retry_uses_new_users_and_same_file(self):
+        test, ((conclusion, image, _), details) = self.task("login", self.sha)
+        self.assertEqual([item[:2] for item in details], [("smoke", "passed"), ("login", "failed"), ("login", "failed")])
+        self.assertEqual(conclusion, "blocked")
+        run, file_sha256 = self.conn.execute("SELECT id, file_sha256 FROM qa.runs WHERE test_id = %s", (test,)).fetchone()
+        first, second = self.queue.execute("""
+            SELECT a.id, a.number, a.started_at, a.category, a.assertion_id,
+                   array_agg(u.account_id ORDER BY u.account_id) AS users,
+                   bool_and(u.revoked_at IS NOT NULL) AS revoked, max(u.revoked_at) AS last_revoked
+            FROM qa.attempts a JOIN qa.attempt_users u ON u.attempt_id = a.id
+            WHERE a.run_id = %s AND a.scenario_id = 'login' GROUP BY a.id ORDER BY a.number
+        """, (run,)).fetchall()
+        self.assertEqual([(row["number"], row["category"], row["assertion_id"]) for row in (first, second)],
+                         [(1, "assertion", None), (2, "assertion", None)])
+        self.assertEqual((len(first["users"]), len(second["users"])), (2, 2))
+        self.assertFalse(set(first["users"]) & set(second["users"]))
+        self.assertTrue(first["revoked"] and second["revoked"])
+        self.assertLessEqual(first["last_revoked"], second["started_at"])
+        saved = [json.loads((attempt.ATTEMPTS / row["id"] / "attempt.json").read_bytes()) for row in (first, second)]
+        self.assertEqual({(item["file_sha256"], item["image"]["id"]) for item in saved}, {(file_sha256, image)})
+        attempts = queue.attempts_of(self.queue, run)
+        checks = self.conn.execute("SELECT checks FROM qa.plans p JOIN qa.runs r ON r.task_id = p.task_id WHERE r.id = %s",
+                                   (run,)).fetchone()[0]
+        self.assertEqual(verdict.results(checks, attempts, finished=True, present={"smoke", "login"},
+                                         blocking=["smoke", "login"])[1],
+                         {"scenario_id": "login", "result": "blocked", "category": "unknown", "flaky": False,
+                          "reasons": ["Тест не пройден.", verdict.NO_ASSERTION]})

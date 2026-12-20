@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import threading
 import time
 import zipfile
@@ -32,34 +33,41 @@ def test_failed_smoke_files(db, user, clients, monkeypatch):
         with registry.connect("qa_runner") as conn, ThreadPoolExecutor(1) as pool:
             future = pool.submit(worker.serve, conn, BrokenChat.conn, shutdown)
             try:
-                deadline = time.monotonic() + 60
+                deadline = time.monotonic() + 120
                 while user.request("GET", base)["status"] != "finished":
                     assert not future.done() and time.monotonic() < deadline
                     time.sleep(0.2)
                 report = other.request("GET", base + "/report")
-                attempt, = report["attempts"]
-                assert attempt["result"] == "failed" and attempt["category"] == "test"
-                assert attempt["expected"] == "visible" and attempt["actual"] == "Элемент не найден."
-                assert attempt["duration_ms"] > 0 and len(attempt["steps"]) == 3
+                first, second = report["attempts"]
+                assert (first["number"], second["number"]) == (1, 2) and first["id"] != second["id"]
+                assert datetime.fromisoformat(second["started_at"]) >= datetime.fromisoformat(first["finished_at"])
+                for attempt in (first, second):
+                    assert attempt["result"] == "failed" and attempt["category"] == "test"
+                    assert attempt["expected"] == "visible" and attempt["actual"] == "Элемент не найден."
+                    assert attempt["duration_ms"] > 0 and len(attempt["steps"]) == 3
                 scenario, = report["results"]
-                assert scenario["result"] == "blocked" and "retry_missing" in scenario["reasons"]
-                assert other.request("GET", base)["conclusion"] == "blocked"
-                files = {file["kind"]: file for file in report["files"]}
-                assert set(files) == {"attempt", "report", "trace", "screenshot"}
-                for file in files.values():
-                    assert file["status"] == "pending", file
-                    delay = datetime.fromisoformat(file["available_at"]) - datetime.fromisoformat(attempt["finished_at"])
+                assert (scenario["result"], scenario["category"], scenario["flaky"]) == ("blocked", "test", False)
+                assert "retry_missing" not in scenario["reasons"]
+                run = other.request("GET", base)
+                assert run["conclusion"] == "blocked" and "retry_missing" not in run["reasons"]
+                finished = {attempt["id"]: attempt["finished_at"] for attempt in (first, second)}
+                files = {(file["attempt_id"], file["kind"]): file for file in report["files"]}
+                assert set(files) == {(ident, kind) for ident in finished for kind in ("attempt", "report", "trace", "screenshot")}
+                for (ident, _), file in files.items():
+                    delay = datetime.fromisoformat(file["available_at"]) - datetime.fromisoformat(finished[ident])
                     assert delay.total_seconds() == 10
-                    other.request("GET", base + "/files/" + file["id"], status=409, error="file_pending")
+                    if ident == second["id"]:
+                        assert file["status"] == "pending", file
+                        other.request("GET", base + "/files/" + file["id"], status=409, error="file_pending")
                 while any(f["status"] == "pending" for f in other.request("GET", base + "/report")["files"]):
                     assert not future.done() and time.monotonic() < deadline
                     time.sleep(0.25)
-                for kind, mime in (("screenshot", "image/png"), ("trace", "application/zip"),
-                                   ("attempt", "application/json"), ("report", "application/json")):
-                    file = files[kind]
+                mimes = {"screenshot": "image/png", "trace": "application/zip", "attempt": "application/json",
+                         "report": "application/json"}
+                for (ident, kind), file in files.items():
                     with other.connect("GET", base + "/files/" + file["id"]) as response:
                         assert response.status == 200
-                        assert response.getheader("Content-Type") == mime
+                        assert response.getheader("Content-Type") == mimes[kind]
                         assert response.getheader("Content-Disposition").startswith("attachment")
                         assert response.getheader("X-Content-Type-Options") == "nosniff"
                         assert response.getheader("X-Frame-Options") == "DENY"
@@ -69,6 +77,9 @@ def test_failed_smoke_files(db, user, clients, monkeypatch):
                             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                                 resources = (archive.read(name) for name in archive.namelist() if name.startswith("resources/"))
                                 assert any(b"addEventListener" in body and b"identifierPrefix" in body for body in resources)
+                        if kind == "attempt":
+                            public = json.loads(data)
+                            assert (public["id"], public["file_sha256"], public["image"]) == (ident, run["file_sha256"], run["image"])
             finally:
                 shutdown.set()
                 future.result(timeout=20)

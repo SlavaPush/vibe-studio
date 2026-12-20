@@ -5,12 +5,13 @@ import secrets
 import zipfile
 from datetime import datetime
 
+import psycopg
 import pytest
 from psycopg.rows import dict_row
 
 from access import passwords
 from access.tests import test_registry as registry
-from apps.qa.runner import attempt, checks, queue, results, sandbox, worker
+from apps.qa.runner import attempt, catalog, checks, queue, results, sandbox, verdict, worker
 from conftest import STAGE_SHA, add_scenario
 from infra.local.test_run_attempt import playwright_report, playwright_test
 
@@ -25,11 +26,15 @@ def control(db, monkeypatch, tmp_path):
         yield conn
 
 
-def execute(control, monkeypatch, work, report, *, change=None, exit_code=0, credentials=()):
+def execute(control, monkeypatch, work, report, *, change=None, exit_code=0, credentials=(), instance="one",
+            commit=STAGE_SHA, registry_changed=False, stopping=False, versions=None):
     def perform(conn, data, directory, lease, users, generated=None):
         users.extend(credentials)
-        data["versions"] = [{"time": checks.now(), "phase": phase, "instance": "one", "commit": STAGE_SHA}
-                            for phase in ("before", "after")]
+        if registry_changed:
+            data["registry_changed"] = True
+            return
+        data["versions"] = [{"time": checks.now(), "phase": phase, "instance": item, "commit": sha}
+                            for phase, sha, item in versions or (("before", commit, instance), ("after", commit, instance))]
         data["exit_code"] = exit_code
         (directory / "results").mkdir()
         path = directory / "results/report.json"
@@ -41,13 +46,22 @@ def execute(control, monkeypatch, work, report, *, change=None, exit_code=0, cre
     monkeypatch.setattr(attempt, "perform", perform)
     with registry.connect("qa_runner") as conn:
         data = worker.execute(conn, work)
-    return queue.complete(control, work, data)
+    return queue.complete(control, work, data, stopping=stopping)
 
 
-def failed_report():
-    test = playwright_test("failed", notes=[("assertion_id", "title")],
-                           message="Error: expect(received).toBe(expected)\nExpected: 1\nReceived: 2")
+def failed_report(assertion="title", message="Error: expect(received).toBe(expected)\nExpected: 1\nReceived: 2"):
+    test = playwright_test("failed", notes=[("assertion_id", assertion)] if assertion else [], message=message)
     return playwright_report(test, commit=STAGE_SHA)
+
+
+LOCATOR = "Error: Locator: button «Войти»\nОжидался один элемент, element(s) not found."
+FIXTURE = "Error: Не удалось создать контексты тестовых пользователей."
+
+
+def stored(db, run_id):
+    return db.execute("""
+        SELECT scenario_id, number, status, result, lease_no FROM qa.attempts WHERE run_id = %s ORDER BY lease_no
+    """, (run_id,)).fetchall()
 
 
 def endpoint(user, scenario="smoke"):
@@ -64,17 +78,45 @@ def advance(db, control):
     results.maintain(control, attempt.ATTEMPTS)
 
 
-def test_regression_continues_after_assertion_failure(control, user, db, monkeypatch):
+def test_regression_continues_after_confirmed_failure(control, user, db, monkeypatch):
     add_scenario(db, "login")
     base = endpoint(user, "login")
-    login = execute(control, monkeypatch, queue.claim(control), failed_report(), exit_code=1)
-    assert login is not None and login.scenario == "login"
-    assert "retry_missing" in user.request("GET", base)["reasons"]
-    execute(control, monkeypatch, login, playwright_report(commit=STAGE_SHA))
+    first = queue.claim(control)
+    retry = execute(control, monkeypatch, first, failed_report(), exit_code=1)
+    assert retry.scenario == "smoke" and retry.remaining == ["login"]
+    assert retry.lease.attempt_id != first.lease.attempt_id and retry.lease.number != first.lease.number
+    assert (retry.lease.image, retry.lease.file_sha256, retry.generated) == (first.lease.image, None, None)
+    assert "retry_missing" not in user.request("GET", base)["reasons"]
+    pending = user.request("GET", base + "/report")
+    assert pending["results"] == []
+    assert [(item["number"], item["status"]) for item in pending["attempts"]] == [(1, "finished"), (2, "running")]
+    login = execute(control, monkeypatch, retry, failed_report(), exit_code=1)
+    assert login.scenario == "login" and login.remaining == []
+    assert execute(control, monkeypatch, login, playwright_report(commit=STAGE_SHA)) is None
     run = user.request("GET", base)
-    assert run["conclusion"] == "blocked" and run["reasons"].count("retry_missing") == 1
+    assert run["conclusion"] == "fail" and "retry_missing" not in run["reasons"]
+    assert "Утверждение title нарушено в двух попытках." in run["reasons"]
     report = user.request("GET", base + "/report")
-    assert [(item["scenario_id"], item["result"]) for item in report["attempts"]] == [("smoke", "failed"), ("login", "passed")]
+    assert [(item["scenario_id"], item["number"], item["result"]) for item in report["attempts"]] == [
+        ("smoke", 1, "failed"), ("smoke", 2, "failed"), ("login", 1, "passed"),
+    ]
+    smoke, passed = report["results"]
+    assert (smoke["result"], smoke["category"], smoke["flaky"]) == ("failed", "product", False)
+    assert smoke["reasons"] == ["Тест не пройден.", "Утверждение title нарушено в двух попытках."]
+    assert (passed["scenario_id"], passed["result"]) == ("login", "passed")
+    rows = stored(db, run["id"])
+    assert [row[:2] for row in rows] == [("smoke", 1), ("smoke", 2), ("login", 1)] and len({row[4] for row in rows}) == 3
+    events = db.execute("""
+        SELECT type, status, object_id FROM qa.events WHERE task_id = %s AND type IN ('attempt_changed', 'run_changed')
+        ORDER BY seq
+    """, (run["task_id"],)).fetchall()
+    ids = [item["id"] for item in report["attempts"]]
+    assert [item for item in events if item[0] == "attempt_changed"] == [
+        ("attempt_changed", "running", ids[0]), ("attempt_changed", "finished", ids[0]),
+        ("attempt_changed", "running", ids[1]), ("attempt_changed", "finished", ids[1]),
+        ("attempt_changed", "running", ids[2]), ("attempt_changed", "finished", ids[2]),
+    ]
+    assert events[-1] == ("run_changed", "finished", run["id"])
 
 
 def test_attempts_and_scenarios(control, user, db, monkeypatch):
@@ -87,19 +129,30 @@ def test_attempts_and_scenarios(control, user, db, monkeypatch):
     partial = user.request("GET", base + "/report")
     assert [item["result"] for item in partial["results"]] == ["passed"]
     assert [item["status"] for item in partial["attempts"]] == ["finished", "running"]
-    execute(control, monkeypatch, login, failed_report(), exit_code=1)
+    retry = execute(control, monkeypatch, login, failed_report(), exit_code=1)
+    assert retry.scenario == "login" and retry.lease.attempt_id != login.lease.attempt_id
+    waiting = user.request("GET", base + "/report")
+    assert [item["scenario_id"] for item in waiting["results"]] == ["smoke"]
+    assert "retry_missing" not in json.dumps(waiting) and "retry_missing" not in user.request("GET", base)["reasons"]
+    assert execute(control, monkeypatch, retry, playwright_report(commit=STAGE_SHA)) is None
     report = user.request("GET", base + "/report")
     assert [item["scenario_id"] for item in report["results"]] == ["smoke", "login"]
-    first, second = report["attempts"]
+    first, second, third = report["attempts"]
     assert first["result"] == "passed" and first["category"] is None
-    assert second["result"] == "failed" and second["category"] == "assertion"
+    assert second["result"] == "failed" and second["category"] == "assertion" and second["number"] == 1
     assert (second["assertion_id"], second["expected"], second["actual"]) == ("title", "1", "2")
     assert second["steps"] and second["duration_ms"] >= 0
+    assert (third["scenario_id"], third["number"], third["result"]) == ("login", 2, "passed")
+    assert datetime.fromisoformat(third["started_at"]) >= datetime.fromisoformat(second["finished_at"])
     assert report["timing"]["execution_ms"] >= 0 and report["timing"]["queue_ms"] >= 0
-    assert report["results"][1]["result"] == "blocked" and not report["results"][1]["flaky"]
-    assert "retry_missing" in report["results"][1]["reasons"]
-    assert "retry_missing" in user.request("GET", base)["reasons"]
-    assert all("at" in item and "time" not in item for item in user.request("GET", base)["observations"])
+    login_result = report["results"][1]
+    assert (login_result["result"], login_result["category"], login_result["flaky"]) == ("blocked", "unknown", True)
+    assert login_result["reasons"] == ["Тест не пройден.", "Попытки дали разные результаты."]
+    run = user.request("GET", base)
+    assert run["conclusion"] == "blocked" and "retry_missing" not in run["reasons"]
+    assert all("at" in item and "time" not in item for item in run["observations"])
+    files = {(file["attempt_id"], file["kind"]) for file in report["files"]}
+    assert files == {(item["id"], kind) for item in report["attempts"] for kind in ("attempt", "report")}
 
 
 @pytest.mark.parametrize("report,reason,scenario", [
@@ -110,12 +163,19 @@ def test_attempts_and_scenarios(control, user, db, monkeypatch):
 def test_incomplete(control, user, db, monkeypatch, report, reason, scenario):
     add_scenario(db, "login")
     base = endpoint(user, "login")
-    execute(control, monkeypatch, queue.claim(control), report)
+    retry = execute(control, monkeypatch, queue.claim(control), report)
+    assert retry.scenario == "smoke"
+    assert user.request("GET", base + "/report")["results"] == []
+    login = execute(control, monkeypatch, retry, report)
+    assert login.scenario == "login"
+    execute(control, monkeypatch, login, playwright_report(commit=STAGE_SHA))
     assert user.request("GET", base)["conclusion"] == "blocked"
     state = user.request("GET", base + "/report")
-    assert [item["result"] for item in state["results"]] == [scenario, "missing"]
+    assert [item["result"] for item in state["results"]] == [scenario, "passed"]
+    assert not state["results"][0]["flaky"] and "retry_missing" not in state["results"][0]["reasons"]
     assert lookup(user, base, "report")["reason"] == reason
-    assert state["attempts"][0]["reasons"]
+    assert state["attempts"][0]["reasons"] and state["attempts"][0]["reasons"] == state["attempts"][1]["reasons"]
+    assert [item["number"] for item in state["attempts"]] == [1, 2, 1]
     if reason:
         assert state["attempts"][0]["result"] == "blocked"
 
@@ -217,7 +277,9 @@ def test_unsafe(control, user, db, monkeypatch, where):
                 archive.writestr("test.trace", json.dumps({"type": "context-options"}))
                 archive.writestr("resources/data", value)
 
-    execute(control, monkeypatch, queue.claim(control), report, change=change, exit_code=1, credentials=credentials)
+    retry = execute(control, monkeypatch, queue.claim(control), report, change=change, exit_code=1,
+                    credentials=credentials)
+    assert execute(control, monkeypatch, retry, playwright_report(commit=STAGE_SHA)) is None
     advance(db, control)
     file = lookup(user, base, "trace" if in_trace else "report")
     assert file["status"] == "withheld" and file["reason"] == "unsafe"
@@ -235,9 +297,11 @@ def test_invalid_attachments(control, user, monkeypatch):
         report = failed_report()
         result = report["suites"][0]["suites"][0]["specs"][-1]["tests"][0]["results"][0]
         result["attachments"] = [{"name": "trace", "contentType": "application/zip", "path": path}]
-        execute(control, monkeypatch, queue.claim(control), report, exit_code=1)
+        retry = execute(control, monkeypatch, queue.claim(control), report, exit_code=1)
+        assert execute(control, monkeypatch, retry, report, exit_code=1) is None
         file = lookup(user, base, "trace" if reason == "unsafe" else "report")
         assert file["status"] == "withheld" and file["reason"] == reason
+        assert len([item for item in user.request("GET", base + "/report")["files"] if item["kind"] == file["kind"]]) == 2
     base = endpoint(user)
     execute(control, monkeypatch, queue.claim(control), playwright_report(commit=STAGE_SHA))
     assert user.request("GET", base)["conclusion"] == "pass"
@@ -267,3 +331,180 @@ def test_expiry(control, user, db, monkeypatch):
     assert not root.exists()
     assert all(item["reason"] == "expired" for item in user.request("GET", base + "/report")["files"])
     assert user.request("GET", base)["conclusion"] == "pass"
+
+
+def summary(user, base):
+    run = user.request("GET", base)
+    report = user.request("GET", base + "/report")
+    return run, report, [(item["scenario_id"], item["result"], item["category"], item["flaky"]) for item in report["results"]]
+
+
+@pytest.mark.parametrize("second,expected", [
+    ({"report": failed_report(), "exit_code": 1}, ("failed", "product", False, "fail")),
+    ({"report": failed_report("other"), "exit_code": 1}, ("blocked", "unknown", True, "blocked")),
+    ({"report": failed_report(None, LOCATOR), "exit_code": 1}, ("blocked", "unknown", True, "blocked")),
+    ({"report": playwright_report(commit=STAGE_SHA)}, ("blocked", "unknown", True, "blocked")),
+    ({"report": None}, ("blocked", "unknown", True, "blocked")),
+    ({"report": b"{"}, ("blocked", "unknown", True, "blocked")),
+])
+def test_second_attempt(control, user, monkeypatch, second, expected):
+    base = endpoint(user)
+    first = queue.claim(control)
+    retry = execute(control, monkeypatch, first, failed_report(), exit_code=1)
+    assert (retry.scenario, retry.remaining) == ("smoke", [])
+    assert execute(control, monkeypatch, retry, **second) is None
+    run, report, rows = summary(user, base)
+    assert rows == [("smoke", *expected[:3])] and run["conclusion"] == expected[3]
+    first_attempt, second_attempt = report["attempts"]
+    assert (first_attempt["id"], second_attempt["id"]) == (first.lease.attempt_id, retry.lease.attempt_id)
+    assert (first_attempt["number"], second_attempt["number"]) == (1, 2)
+    assert first_attempt["assertion_id"] == "title" and first_attempt["steps"]
+    assert {file["attempt_id"] for file in report["files"]} == {first.lease.attempt_id, retry.lease.attempt_id}
+    assert set(report["results"][0]["reasons"]) <= set(run["reasons"]) and "retry_missing" not in run["reasons"]
+
+
+@pytest.mark.parametrize("assertion,message,category,note", [
+    ("title", LOCATOR, "test", verdict.REPEATED),
+    (None, FIXTURE, "unknown", verdict.REPEATED),
+    (None, "Error: expect(received).toBe(expected)", "unknown", verdict.NO_ASSERTION),
+])
+def test_repeated_error_is_not_product_defect(control, user, monkeypatch, assertion, message, category, note):
+    base = endpoint(user)
+    report = failed_report(assertion, message)
+    retry = execute(control, monkeypatch, queue.claim(control), report, exit_code=1)
+    assert execute(control, monkeypatch, retry, report, exit_code=1) is None
+    run, state, rows = summary(user, base)
+    assert rows == [("smoke", "blocked", category, False)] and run["conclusion"] == "blocked"
+    assert note in state["results"][0]["reasons"] and note in run["reasons"]
+    assert [item["category"] for item in state["attempts"]] == ["test" if message == LOCATOR else
+                                                               "assertion" if note == verdict.NO_ASSERTION else "unknown"] * 2
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"instance": "two"}, verdict.INSTANCE_CHANGED),
+    ({"commit": "e" * 40}, verdict.COMMIT_CHANGED),
+    ({"versions": (("before", "e" * 40, "two"), ("after", STAGE_SHA, "one"))}, verdict.COMMIT_CHANGED),
+    ({"registry_changed": True}, verdict.REGISTRY_CHANGED),
+])
+def test_version_change_between_attempts(control, user, db, monkeypatch, change, reason):
+    add_scenario(db, "login")
+    base = endpoint(user, "login")
+    retry = execute(control, monkeypatch, queue.claim(control), failed_report(), exit_code=1)
+    assert execute(control, monkeypatch, retry, failed_report(), exit_code=1, **change) is None
+    run, report, rows = summary(user, base)
+    assert run["conclusion"] == "stale" and rows == [("smoke", "stale", "environment", True),
+                                                     ("login", "missing", None, False)]
+    assert [(item["scenario_id"], item["number"], item["result"]) for item in report["attempts"]] == [
+        ("smoke", 1, "failed"), ("smoke", 2, "stale"),
+    ]
+    assert {reason, "Тест не пройден.", "missing"} <= set(run["reasons"])
+    assert db.execute("SELECT count(*) FROM environments.stage_requests WHERE state <> 'released'").fetchone() == (0,)
+
+
+def test_unconfirmed_playwright_version_stops_run(control, user, db, monkeypatch):
+    add_scenario(db, "login")
+    base = endpoint(user, "login")
+    first = queue.claim(control)
+    assert execute(control, monkeypatch, first, playwright_report(commit=None)) is None
+    run, report, rows = summary(user, base)
+    assert run["conclusion"] == "blocked" and verdict.UNCONFIRMED in run["reasons"]
+    assert "retry_missing" not in run["reasons"]
+    assert rows == [("smoke", "blocked", "environment", False), ("login", "missing", None, False)]
+    assert len(report["attempts"]) == 1
+
+
+def test_cancel_between_attempts(control, user, monkeypatch):
+    base = endpoint(user)
+    retry = execute(control, monkeypatch, queue.claim(control), failed_report(), exit_code=1)
+    run = user.request("GET", base)
+    cancelled = user.request("POST", base + "/cancel", {"expected_version": run["version"],
+                                                         "idempotency_key": secrets.token_hex(8)})
+    assert cancelled["status"] == "running" and cancelled["cancel"]["reason"] == "user_cancelled"
+    assert not queue.renew(control, retry)
+    with pytest.raises(queue.LostLease):
+        execute(control, monkeypatch, retry, failed_report(), exit_code=1)
+    assert queue.cancel_cleaned(control, retry)
+    run, report, rows = summary(user, base)
+    assert (run["status"], run["conclusion"], run["reasons"], rows) == ("cancelled", None, ["user_cancelled"], [])
+    assert [(item["number"], item["status"], item["result"]) for item in report["attempts"]] == [
+        (1, "finished", "failed"), (2, "cancelled", None),
+    ]
+    assert queue.claim(control) is None
+
+
+def test_stopping_runner_keeps_missing_retry(control, user, monkeypatch):
+    base = endpoint(user)
+    assert execute(control, monkeypatch, queue.claim(control), failed_report(), exit_code=1, stopping=True) is None
+    run, report, rows = summary(user, base)
+    assert run["conclusion"] == "blocked" and rows == [("smoke", "blocked", "environment", False)]
+    assert run["reasons"] == report["results"][0]["reasons"] == ["Тест не пройден.", "interrupted", "retry_missing"]
+
+
+def test_attempt_numbers_are_not_reused(control, user, db, monkeypatch):
+    base = endpoint(user)
+    retry = execute(control, monkeypatch, queue.claim(control), failed_report(), exit_code=1)
+    assert execute(control, monkeypatch, retry, failed_report(), exit_code=1) is None
+    run_id = user.request("GET", base)["id"]
+    assert [row[:4] for row in stored(db, run_id)] == [("smoke", 1, "finished", "failed"), ("smoke", 2, "finished", "failed")]
+    for number, error in ((3, psycopg.errors.CheckViolation), (2, psycopg.errors.UniqueViolation),
+                          (1, psycopg.errors.UniqueViolation)):
+        with pytest.raises(error):
+            registry.run("qa_runner", "INSERT INTO qa.attempts (id, run_id, scenario_id, number) VALUES (%s, %s, 'smoke', %s)",
+                         ("att_" + secrets.token_hex(12), run_id, number))
+
+
+def test_chat_reply_retry_only_after_violation(control, user, db, monkeypatch):
+    monkeypatch.setitem(catalog.SCENARIOS, "chat-reply", catalog.Scenario("tests/chat-reply.users.ts", (1,), "", "", ""))
+    add_scenario(db, "chat-reply")
+    blocked = endpoint(user, "chat-reply")
+    chat = execute(control, monkeypatch, queue.claim(control), playwright_report(commit=STAGE_SHA))
+    assert chat.scenario == "chat-reply"
+    assert execute(control, monkeypatch, chat, None) is None
+    run, report, rows = summary(user, blocked)
+    assert [(item["scenario_id"], item["number"]) for item in report["attempts"]] == [("smoke", 1), ("chat-reply", 1)]
+    assert rows[1] == ("chat-reply", "missing", "environment", False) and run["conclusion"] == "blocked"
+    assert verdict.NO_CHAT_RETRY in run["reasons"] and "retry_missing" not in run["reasons"]
+    unidentified = endpoint(user, "chat-reply")
+    chat = execute(control, monkeypatch, queue.claim(control), playwright_report(commit=STAGE_SHA))
+    assert execute(control, monkeypatch, chat, failed_report(None), exit_code=1) is None
+    run, report, rows = summary(user, unidentified)
+    assert run["conclusion"] == "blocked" and verdict.NO_CHAT_RETRY in run["reasons"]
+    assert [item["number"] for item in report["attempts"]] == [1, 1]
+    violated = endpoint(user, "chat-reply")
+    chat = execute(control, monkeypatch, queue.claim(control), playwright_report(commit=STAGE_SHA))
+    retry = execute(control, monkeypatch, chat, failed_report(), exit_code=1)
+    assert retry.scenario == "chat-reply"
+    assert execute(control, monkeypatch, retry, failed_report(), exit_code=1) is None
+    run, report, rows = summary(user, violated)
+    assert rows[1] == ("chat-reply", "failed", "product", False) and run["conclusion"] == "fail"
+    assert [item["number"] for item in report["attempts"]] == [1, 1, 2]
+
+
+def test_reports_before_retry(control, user, db):
+    add_scenario(db, "login")
+    runs = []
+    for attempts in (
+        [("smoke", "failed", "assertion", "title", ["Тест не пройден."]), ("login", "passed", None, None, [])],
+        [("smoke", "blocked", "environment", None, ["report.json: corrupt"])],
+    ):
+        base = endpoint(user, "login")
+        run_id = base.rsplit("/", 1)[1]
+        db.execute("""
+            UPDATE qa.runs SET status = 'finished', started_at = now(), finished_at = now(), version = 3,
+                   conclusion = 'blocked', reasons = %s WHERE id = %s
+        """, (attempts[0][4] + ["retry_missing"] * (attempts[0][1] == "failed"), run_id))
+        for scenario, result, category, assertion, reasons in attempts:
+            db.execute("""
+                INSERT INTO qa.attempts (id, run_id, scenario_id, number, status, result, finished_at, lease_until,
+                                         category, assertion_id, reasons)
+                VALUES (%s, %s, %s, 1, 'finished', %s, now(), NULL, %s, %s, %s)
+            """, ("att_" + secrets.token_hex(12), run_id, scenario, result, category, assertion, reasons))
+        runs.append(base)
+    stored_runs = [user.request("GET", base) for base in runs]
+    first, second = (summary(user, base) for base in runs)
+    assert first[2] == [("smoke", "blocked", "unknown", False), ("login", "passed", None, False)]
+    assert first[1]["results"][0]["reasons"] == ["Тест не пройден.", "retry_missing"]
+    assert second[2] == [("smoke", "blocked", "environment", False), ("login", "missing", None, False)]
+    assert second[1]["results"][0]["reasons"] == ["report.json: corrupt", "retry_missing"]
+    assert [user.request("GET", base) for base in runs] == stored_runs
+    assert [item[0]["conclusion"] for item in (first, second)] == ["blocked", "blocked"]

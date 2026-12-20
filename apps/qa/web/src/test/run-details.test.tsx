@@ -104,6 +104,28 @@ describe('карточка запуска', () => {
     expect(api.count('GET /api/runs/run_1/files/fil_2')).toBe(0)
   })
 
+  it('пока выполняется вторая попытка, не объявляет повтор отсутствующим', async () => {
+    const { api, report } = setup()
+    const active: Run = { ...run, status: 'running', finished_at: null, conclusion: null, reasons: [] }
+    report.attempts.push({ ...first, id: 'att_3', number: 2, status: 'running', result: null, finished_at: null,
+      duration_ms: null, assertion_id: null, expected: null, actual: null, category: null, reasons: [], steps: [] })
+    report.results = []
+    api.on('GET /api/runs?task_id=tsk_1', [active])
+    const user = userEvent.setup()
+    render(<App />)
+    const pending = await screen.findByRole('button', { name: /Нет результата/ })
+    expect(screen.getByText('Попытка 1 не пройдена')).toBeVisible()
+    expect(screen.getByText('Отчёт неполный. Данные обновляются по мере выполнения.')).toBeVisible()
+    expect(screen.queryByText(/Второй попытки не было/)).toBeNull()
+    expect(screen.queryByText(/обязательная повторная попытка не выполнена/)).toBeNull()
+    await user.click(pending)
+    const scenario = within(screen.getByRole('dialog'))
+    expect(scenario.getAllByText(/^Попытка \d .+/).map((item) => item.textContent)).toEqual([
+      'Попытка 1 не пройдена', 'Попытка 2 выполняется',
+    ])
+    expect(scenario.queryByText('Попыток нет.')).toBeNull()
+  })
+
   it('после ошибки выдачи перечитывает отчёт и отключает скачивание', async () => {
     const { api, report } = setup()
     api.on('GET /api/runs/run_1/files/fil_1', () => {

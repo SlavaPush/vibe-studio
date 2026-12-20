@@ -1,7 +1,8 @@
 import json
 from datetime import datetime
 
-from apps.qa.runner import files
+from apps.qa.runner import files, verdict
+from apps.qa.runner.catalog import SCENARIOS
 from app.db import access_timeout, many, one
 from app.errors import Error
 from app.schemas import EnvironmentStatus, Overview, Report, Run, Task
@@ -187,32 +188,10 @@ async def overview(conn, participant_id):
     )
 
 
-def scenario_results(checks, attempts, finished):
-    completed = {item["scenario_id"]: item for item in attempts if item["status"] == "finished"}
-    results = []
-    for check in checks:
-        if check["selection"] != "required":
-            continue
-        scenario = check["scenario_id"]
-        attempt = completed.get(scenario)
-        if not attempt and not finished:
-            continue
-        result, category, reasons = "missing", None, ["missing"]
-        if attempt:
-            result, category, reasons = attempt["result"], attempt["category"], attempt["reasons"]
-            if result == "failed":
-                result, reasons = "blocked", [*reasons, "retry_missing"]
-                if category == "assertion":
-                    category = "unknown"
-            elif result == "blocked" and attempt["omission"]:
-                result = attempt["omission"]
-        results.append({"scenario_id": scenario, "result": result, "category": category, "flaky": False, "reasons": reasons})
-    return results
-
-
 async def report(conn, run_id):
     row = await one(conn, """
-        SELECT t.scenario_id, p.checks, r.status, r.task_id, r.source_run_id, k.kind,
+        SELECT t.scenario_id, t.content IS NOT NULL AS generated, p.checks, p.blocks_if_missing, r.status,
+               r.task_id, r.source_run_id, k.kind,
                round(extract(epoch FROM r.started_at - r.created_at) * 1000)::bigint AS queue_ms,
                round(extract(epoch FROM r.finished_at - r.started_at) * 1000)::bigint AS execution_ms
         FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
@@ -227,7 +206,10 @@ async def report(conn, run_id):
                assertion_id, expected, actual, category, reasons, steps, omission
         FROM qa.attempts WHERE run_id = %s ORDER BY started_at, id
     """, (run_id,))
-    results = scenario_results(row["checks"], attempts, row["status"] == "finished")
+    results = verdict.results(
+        row["checks"], attempts, finished=row["status"] == "finished", blocking=row["blocks_if_missing"],
+        present=verdict.available(row["checks"], row["scenario_id"], row["generated"], SCENARIOS),
+    )
     for attempt in attempts:
         del attempt["omission"]
     files = await many(conn, """

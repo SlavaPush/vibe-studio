@@ -35,6 +35,8 @@ for (const [name, port] of [['stage', 8443], ['demo-a', 8444]]) {
       req.resume()
       res.setHeader('set-cookie', '__Host-vc_session=' + randomUUID() + '; Path=/; HttpOnly; Secure')
       setTimeout(() => res.writeHead(201).end('{}'), Number(process.env.LOGIN_DELAY))
+    } else if (req.url === '/api/me' && req.headers.cookie && process.env.BROKEN_SESSION === '1') {
+      res.writeHead(500).end('{}')
     } else if (req.url === '/api/me' && req.headers.cookie) {
       res.end(JSON.stringify({ user_id: req.headers.cookie.split('=')[1] }))
     } else {
