@@ -273,7 +273,7 @@ def test_server_task_waits_for_owner_approval(e2e, factory):
     assert task.status == TaskStatus.awaiting_integration, events(e2e.app, task_id)[-3:]
     assert (task.owner_review.state, task.owner_review.head_sha) == ("requested", head)
     assert task.pr_review.verdict == "approve" and OWNER_SUMMARY in task.pr_review.owner_summary
-    assert OWNER_SUMMARY in e2e.fake.prs[number]["body"]
+    assert OWNER_SUMMARY not in e2e.fake.prs[number]["body"] and "## Запрос владельцу" in e2e.fake.prs[number]["body"]
     e2e.settle()
     assert e2e.fake.merges() == 0 and e2e.task(task_id).merge_sha is None
     e2e.fake.review(number, "SlavaPush", "APPROVED", head)

@@ -31,7 +31,7 @@ def test_combined_revert_with_server_change_waits_for_owner_and_runs_api_tests(q
     assert revert.fix_sha is None and q.fake.merges() == 0
     [review] = q.gateway.role_calls("pr_reviewer", release.task_id)
     assert "Revert выпуска" in review.user and "server" in review.user
-    assert "## Сводка для владельца" in q.fake.prs[1]["body"]
+    assert "## Запрос владельцу" in q.fake.prs[1]["body"] and "Revert серверного изменения" not in q.fake.prs[1]["body"]
     [requested] = q.events(release.task_id, TaskEventType.owner_review_requested)
     assert requested.payload["revert_of"] == release.id
 

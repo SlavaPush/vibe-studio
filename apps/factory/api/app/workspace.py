@@ -31,6 +31,7 @@ from app.errors import ErrorCode, FactoryError, not_found
 from app.operations import Operation, OperationLog, OpStatus
 from app.paths import PathDenied, PathPolicy
 from app.schemas import SLOT_STATUSES, WORKTREE_STATUSES, AgentRole, ChangeClass, Task, TaskEventType, TaskStatus
+from app.secret_scan import Leak, scan_range
 from app.tasks import CLOSED_STATUSES, SIGNAL_SLOT_ACQUIRED, SIGNAL_TASK_CLOSED, TaskStore, rework_tree
 
 logger = logging.getLogger("factory.workspace")
@@ -517,6 +518,10 @@ class Workspace:
             path = self.task_worktree(task_id)
             return check_range(self.paths, path, base_sha, "HEAD", change_class)
 
+    def scan_branch(self, task_id: str, base_sha: str, head: str, known: list[str]) -> Leak | None:
+        with self.lock:
+            return scan_range(self.task_worktree(task_id), base_sha, head, known)
+
     def changed_between(self, base: str, head: str) -> list[str]:
         with self.lock:
             output = run_git("diff", "--name-only", "-z", "--no-renames", base, head, cwd=self.clone)
@@ -584,6 +589,10 @@ class Workspace:
                     with suppress(WorkspaceError):
                         self.git("revert", "--abort", cwd=path, env=COMMIT_ENV)
                     raise WorkspaceError(f"git revert {sha[:7]} не выполнен: конфликт с более поздними изменениями main.") from error
+                self.git(
+                    "commit", "--amend", "--quiet", "--no-verify", "--no-gpg-sign", "-m",
+                    f"Отмена слияния {sha[:7]}\n\nThis reverts commit {sha}.", cwd=path, env=COMMIT_ENV,
+                )
             if self.git("diff", "--name-only", base, "HEAD", "--", SCHEMA_SQL, cwd=path):
                 self.git("checkout", base, "--", SCHEMA_SQL, cwd=path)
                 self.git(

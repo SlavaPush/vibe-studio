@@ -47,7 +47,8 @@ def test_server_pr_waits_for_owner_approval_of_current_head(setup):
     assert SUMMARY in task.pr_review.owner_summary and "Факты фабрики" in task.pr_review.owner_summary
     assert "схема БД" in task.pr_review.owner_summary.lower() or "Изменена схема БД" in task.pr_review.owner_summary
     body = setup.fake.prs[1]["body"]
-    assert "## Сводка для владельца" in body and SUMMARY in body and "Откат Render не возвращает" in body
+    assert "## Запрос владельцу" in body and setup.head[:7] in body and "Откат Render не возвращает" in body
+    assert SUMMARY not in body and "Сводка для владельца" not in body
     assert "Изменены защитные тесты" not in body and "Удалены тесты" not in body
     assert [event.payload["head_sha"] for event in setup.events(TaskEventType.owner_review_requested)] == [setup.head]
     [call] = setup.gateway.role_calls("pr_reviewer")
