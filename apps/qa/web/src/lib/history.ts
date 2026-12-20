@@ -25,7 +25,12 @@ export const outcome = (run: Run) => run.conclusion ?? (run.status === 'cancelle
 export const taskPath = (id: string) => `#/tasks/${encodeURIComponent(id)}`
 export const runPath = (run: Run) => `${taskPath(run.task_id)}/runs/${encodeURIComponent(run.id)}`
 export const buildPath = (sha: string) => `#/?sha=${encodeURIComponent(sha)}`
-export const buildFromPath = (hash: string) => /^#\/\?sha=([a-f0-9]{40})$/.exec(hash)?.[1]
+
+export function buildFromPath(hash: string) {
+  if (!hash.startsWith('#/?') || !new URLSearchParams(hash.slice(3)).has('sha')) return
+  return /^#\/\?sha=([a-f0-9]{40})$/.exec(hash)?.[1] ?? null
+}
+
 export const comparisonPath = (pair: Comparison) =>
   `#/compare/${encodeURIComponent(pair.left_run_id)}/${encodeURIComponent(pair.right_run_id)}`
 

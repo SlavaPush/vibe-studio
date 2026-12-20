@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { createTask, getOverview, listRuns, listTasks } from '@/api/client'
 import type { Comparison, CreateSavedTask, CreateTextTask, Overview, Remaining, Run, Task, TaskExample } from '@/api/types'
 import { CheckTarget } from '@/components/CheckTarget'
@@ -59,6 +59,23 @@ interface FormProps {
   onCreated: (task: Task) => void
   onRefresh: () => void
   writable: boolean
+}
+
+function CreateNotice({ action, onRefresh }: {
+  action: Pick<ReturnType<typeof useAction>, 'notice' | 'sending' | 'retry' | 'dismiss'>
+  onRefresh: () => void
+}) {
+  const alert = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const active = document.activeElement
+    if (action.notice && (active === document.body || active?.matches(':disabled'))) alert.current?.focus()
+  }, [action.notice])
+  if (!action.notice) return null
+  return (
+    <div ref={alert} tabIndex={-1}>
+      <ActionAlert notice={action.notice} sending={action.sending} onRetry={action.retry} onRefresh={onRefresh} onDismiss={action.dismiss} />
+    </div>
+  )
 }
 
 function TextForm({ overview, onCreated, onRefresh, writable }: FormProps) {
@@ -138,13 +155,7 @@ function TextForm({ overview, onCreated, onRefresh, writable }: FormProps) {
             {invalid}
           </p>
         )}
-        <ActionAlert
-          notice={action.notice}
-          sending={action.sending}
-          onRetry={action.retry}
-          onRefresh={onRefresh}
-          onDismiss={action.dismiss}
-        />
+        <CreateNotice action={action} onRefresh={onRefresh} />
         <CheckTarget choice={choice} locked={locked} />
         <Button type="submit" disabled={locked || choice.changed} className="justify-self-start">
           {action.sending ? 'Ставим задачу…' : 'Поставить задачу'}
@@ -221,13 +232,7 @@ function SavedForm({ overview, onCreated, onRefresh, writable }: FormProps) {
               {invalid}
             </p>
           )}
-          <ActionAlert
-            notice={action.notice}
-            sending={action.sending}
-            onRetry={action.retry}
-            onRefresh={onRefresh}
-            onDismiss={action.dismiss}
-          />
+          <CreateNotice action={action} onRefresh={onRefresh} />
           <CheckTarget choice={choice} locked={locked} />
           <Button type="submit" disabled={locked || choice.changed} className="justify-self-start">
             {action.sending ? 'Ставим задачу…' : 'Запустить проверку'}
@@ -243,7 +248,7 @@ const lastEventId = (data: HistoryData) => data.overview.last_event_id
 interface DashboardProps extends FilterProps, StreamSession {
   stream: StreamState
   onOpenTask: (task: Task) => void
-  build?: string
+  build?: string | null
   comparison: Comparison | null
   navigation: ComparisonNavigation
 }
@@ -252,17 +257,28 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
   const live = useLive(loadDashboard, { path: '/api/events', memory, cursor: lastEventId, onState, checkSession })
   const [creating, setCreating] = useState(false)
   const [choosing, setChoosing] = useState(false)
+  if (build === null) {
+    if (creating) setCreating(false)
+    if (choosing) setChoosing(false)
+  }
+
   const choose = () => setChoosing(true)
   const { data } = live
   const names = new Map(data?.tasks.map((task) => [task.id, taskTitle(task, data.overview)]))
   const name = (run: Run) => names.get(run.task_id) ?? `Проверка в ${run.target.environment} · ${shortSha(run.target.commit_sha)}`
   const writable = stream === 'open' && !live.error
-  const selection = data && !comparison && runSelection(data.runs, filters, data.now)
+  const selection = data && !comparison && build !== null && runSelection(data.runs, filters, data.now)
   const sample = data?.overview.comparison
 
-  return (
+  const content = build === null ? (
+    <div className="panel empty">
+      <Icon name="warning" />
+      <PageTitle title="Некорректная ссылка на сборку" />
+      <p>В ссылке нужен один параметр <code>sha</code> — полный SHA сборки из 40 символов (0–9, a–f).</p>
+      <a href="#/" className="btn solid">Открыть общий обзор</a>
+    </div>
+  ) : (
     <>
-      <StreamStatus state={stream} />
       {comparison && <BackLink />}
       <div className={comparison ? 'topline detail-title' : 'topline'}>
         <div>
@@ -301,16 +317,25 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
             <Runner data={data} name={name}><Limits overview={data.overview} /></Runner>
           </div>
           <TaskHistory {...data} />
-          <Dialog title="Новая проверка" open={creating} onClose={() => setCreating(false)} wide>
-            {!writable && <p role="alert">Нет актуальных данных. Дождитесь восстановления связи.</p>}
-            <fieldset className="create-form grid gap-3" disabled={!writable}>
-              <TextForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} writable={writable} />
-              <SavedForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} writable={writable} />
-            </fieldset>
-          </Dialog>
         </>
       )}
       {choosing && data && <ChoosePair data={data} comparison={comparison} name={name} close={() => setChoosing(false)} />}
+    </>
+  )
+
+  return (
+    <>
+      <StreamStatus state={stream} />
+      {data && !comparison && (
+        <Dialog title="Новая проверка" open={creating} onClose={() => setCreating(false)} wide>
+          {!writable && <p role="alert">Нет актуальных данных. Дождитесь восстановления связи.</p>}
+          <fieldset className="create-form grid gap-3" disabled={!writable || build === null}>
+            <TextForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} writable={writable} />
+            <SavedForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} writable={writable} />
+          </fieldset>
+        </Dialog>
+      )}
+      {content}
     </>
   )
 }

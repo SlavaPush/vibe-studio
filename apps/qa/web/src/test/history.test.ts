@@ -34,11 +34,18 @@ describe('переходы к сборке и сравнению', () => {
 
   it('сохраняет полный SHA и порядок запусков, отклоняет неверные ссылки', () => {
     expect(buildFromPath(buildPath(sha))).toBe(sha)
-    expect(buildFromPath(buildPath(sha.slice(0, 7)))).toBeUndefined()
-    expect(buildFromPath(buildPath('g'.repeat(40)))).toBeUndefined()
+    expect(buildFromPath('#/')).toBeUndefined()
+    expect(buildFromPath('#/?other=1')).toBeUndefined()
     expect(comparisonFromPath(comparisonPath(pair))).toEqual(pair)
     expect(comparisonFromPath('#/compare/run_a/tsk_1')).toBeNull()
     expect(comparisonFromPath('#/compare/run_a/run_b/report')).toBeNull()
+  })
+
+  it.each([
+    'sha', 'sha=', 'sha=2a3ef62', 'sha=' + 'g'.repeat(40), 'sha=' + 'F'.repeat(40),
+    `sha=${sha}0`, `sha=${sha}&sha=${sha}`, `sha=${sha}&%73ha=`, `other=1&sha=${sha}`,
+  ])('отличает неверную ссылку от отсутствия фильтра для %s', (query) => {
+    expect(buildFromPath('#/?' + query)).toBeNull()
   })
 
   it('учитывает только наблюдавшийся SHA и отделяет фильтры истории от общей выборки', () => {
