@@ -96,7 +96,8 @@ export const RELEASE_ORIGINS = ['task', 'auto_revert', 'resume', 'manual_rollbac
 export type ReleaseOrigin = (typeof RELEASE_ORIGINS)[number]
 
 export interface FactorySessionRequest {
-  access_code: string
+  login: string
+  password: string
 }
 
 export interface Participant {
@@ -201,6 +202,7 @@ export interface Task {
   change_class: ChangeClass
   contour: Contour | null
   owner_review: OwnerReview | null
+  decisions: DecisionRecord[]
 }
 
 export interface TaskEvent {
@@ -244,15 +246,19 @@ export interface ReleaseDecisionRequest {
   reason?: string
 }
 
-export interface Decision {
+export interface DecisionRecord {
   decision_id: string
   decision: TaskDecision | ReleaseDecision
+  participant_id: string
+  participant_name: string
+  recorded_at: string
+}
+
+export interface Decision extends DecisionRecord {
   task_id: string | null
   release_id: string | null
-  participant_id: string
   expected_version: number
   idempotency_key: string
-  recorded_at: string
 }
 
 export interface DeployResult {
@@ -351,6 +357,7 @@ export interface ReleaseCandidate {
   rollback: RollbackResult | null
   revert: RevertResult | null
   reason?: string | null
+  decisions: DecisionRecord[]
 }
 
 export interface Slots {

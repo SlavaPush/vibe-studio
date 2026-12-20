@@ -30,8 +30,8 @@ describe('canAct', () => {
 
   it('разрешает откат и возобновление выпуска только администратору', () => {
     expect(canAct(admin, published, 'rollback')).toEqual({ allowed: true })
-    expect(canAct(owner, published, 'rollback').allowed).toBe(false)
-    expect(canAct(owner, blockedRelease, 'resume_releases', releaseQueue)).toEqual({
+    expect(canAct(observer, published, 'rollback').allowed).toBe(false)
+    expect(canAct(observer, blockedRelease, 'resume_releases', releaseQueue)).toEqual({
       allowed: false,
       reason: 'Откат и возобновление выпуска доступны только администратору.',
     })

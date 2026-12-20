@@ -26,7 +26,7 @@ export function apiError(
 }
 
 export const unauthorized = () =>
-  apiError(401, 'unauthorized', 'Сеанс не найден или истёк. Войдите по коду фабрики.')
+  apiError(401, 'unauthorized', 'Сеанс не найден или истёк. Войдите по логину и паролю.')
 
 export function deferred<T>() {
   let resolve!: (value: T) => void
