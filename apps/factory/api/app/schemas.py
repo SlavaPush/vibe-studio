@@ -399,6 +399,7 @@ class ReleaseCandidate(ContractModel):
 
 class ReleaseQueueState(ContractModel):
     configured: bool
+    configuration_error: str | None
     active_release_id: str | None
     release_blocked_by: str | None
     blocked_reason: str | None

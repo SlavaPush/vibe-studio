@@ -267,7 +267,7 @@ def test_review_has_own_limit_beyond_graph_budget(setup):
 def test_github_error_with_exhausted_graph_budget_can_be_retried(setup):
     worker = opened(setup)
     setup.factory.set_task(setup.task_id, model_calls=30)
-    setup.fake.status[("GET", "/repos/SlavaPush/vibe-studio/actions/runs")] = 403
+    setup.fake.status[("GET", "/repos/SlavaPush/vibe-chat-app/actions/runs")] = 403
     setup.clock.offset = timedelta(minutes=31)
     drive(worker, setup.task_id)
     assert setup.task().status == TaskStatus.needs_attention

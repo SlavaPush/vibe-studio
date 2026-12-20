@@ -67,7 +67,7 @@ def test_case_variants_are_denied(path):
         (AgentRole.qa, "apps/chat/web/e2e/factory/sub/a.pw.ts"),
     ],
 )
-def test_monorepo_paths_allowed(role, path):
+def test_product_paths_allowed(role, path):
     assert POLICY.check_write(role, path, 10) == path
     assert POLICY.check_any_writer(path, 10) == path
 
@@ -80,6 +80,7 @@ def test_monorepo_paths_allowed(role, path):
         "apps/factory/web/src/App.tsx",
         ".github/workflows/ci.yml",
         ".github/workflows/factory-paths.yml",
+        "apps/chat/api/tests/migrations/0001_access.sql",
         "apps/chat/api/tests/factory/conftest.py",
         "apps/chat/web/src/new.spec.ts",
         "apps/chat/web/e2e/factory/support/a.pw.ts",
@@ -102,7 +103,7 @@ def test_monorepo_paths_allowed(role, path):
         "package.json",
     ],
 )
-def test_monorepo_paths_denied(path):
+def test_product_paths_denied(path):
     for change_class in ChangeClass:
         for role in (AgentRole.developer, AgentRole.qa, None):
             with pytest.raises(PathDenied):

@@ -398,7 +398,7 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
       <CardContent className="grid gap-4">
         {queue && !queue.configured && (
           <p role="status" className="text-sm text-destructive">
-            Выпуск не настроен: RENDER_API_KEY и RENDER_SERVICE_ID не заданы. Кандидаты ждут в очереди.
+            Выпуск не настроен. {queue.configuration_error}
           </p>
         )}
         {!isAdmin && <p className="text-sm text-muted-foreground">{RELEASE_ADMIN_ONLY}</p>}
@@ -456,7 +456,7 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt }: Pick<Relea
         <h2 id="queue-heading">Очередь выпусков</h2>
         <a href="#releases" className="history-link">История</a>
       </div>
-      {queue && !queue.configured && <p className="hint">Выпуск не настроен. Кандидаты ждут в очереди.</p>}
+      {queue && !queue.configured && <p className="hint">Выпуск не настроен. {queue.configuration_error}</p>}
       {queue?.release_blocked_by && (
         <p className="hint">
           Очередь заблокирована. {queue.blocked_reason}{' '}

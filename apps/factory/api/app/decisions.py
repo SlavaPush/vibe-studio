@@ -181,6 +181,8 @@ def decide_release(
     release_id: str,
     request: ReleaseDecisionRequest,
     resume: Callable[[Connection, ReleaseCandidate, Decision, ReleaseDecisionRequest], None] | None = None,
+    *,
+    configuration_error: str | None = None,
 ) -> Decision:
     body_hash = request_hash(request)
     with store.db.locked_transaction() as conn:
@@ -198,6 +200,8 @@ def decide_release(
                 "Кандидат выпуска изменился. Проверьте новую версию и примите решение заново."
             )
         check_release_decision(candidate, request.decision, request.fix_sha, request.reason)
+        if configuration_error:
+            raise not_allowed(f"Выпуск выключен. {configuration_error}")
         if request.decision == ReleaseDecision.resume_releases and resume is None:
             raise not_allowed("Выпуск не настроен: исполнитель выпуска и Render не подключены.")
         if request.decision == ReleaseDecision.rollback:

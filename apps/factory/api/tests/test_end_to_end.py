@@ -3,12 +3,11 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from conftest import UI_TASK, FakeGitHub, FakeRender, FakeService, classification, pr_review_answer
+from conftest import PRODUCT, UI_TASK, FakeGitHub, FakeRender, FakeService, classification, pr_review_answer
 from test_graph import approve, events, transitions, wait_status
 from test_server_graph import server_answer
 
 from app import release_queue
-from app.config import CHECKOUT_ROOT
 from app.github import github_client
 from app.release import ReleaseWorker
 from app.render import RenderClient
@@ -17,7 +16,7 @@ from app.schemas import ChangeClass, Contour, FailureKind, ReleaseOrigin, TaskSt
 
 pytestmark = pytest.mark.pg
 
-REQUIRED = load_required_checks(CHECKOUT_ROOT)
+REQUIRED = load_required_checks(PRODUCT)
 SERVER_TASK = "Добавить в API чата эндпоинт заметок пользователя и хранить заметки на сервере."
 OWNER_SUMMARY = "Добавлен модуль заметок на сервере, схема БД не менялась. Рекомендация: одобрить."
 GRAPH_DONE =(TaskStatus.awaiting_integration, TaskStatus.failed, TaskStatus.needs_attention)

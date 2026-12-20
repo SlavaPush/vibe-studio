@@ -52,6 +52,23 @@ def check(repo: Path, base: str, head: str) -> subprocess.CompletedProcess:
     )
 
 
+def test_product_paths(tmp_path, product_origin):
+    repo = tmp_path / "vibe-chat-app"
+    git(tmp_path, "clone", "-q", product_origin, str(repo))
+    allowed = {"apps/chat/web/src/Copy.tsx": b"export const copy = 1\n"}
+    passed = check(repo, *branch(repo, allowed))
+    assert passed.returncode == 0, passed.stdout + passed.stderr
+    forbidden = {
+        "apps/chat/api/tests/migrations/0001_access.sql": b"SELECT 1;\n",
+        ".github/workflows/factory-paths.yml": b"name: changed\n",
+        "apps/factory/policies/paths.yaml": b"deny: []\n",
+    }
+    rejected = check(repo, *branch(repo, {**allowed, **forbidden}))
+    assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+    for path in forbidden:
+        assert path in rejected.stdout
+
+
 def test_interface_only_branch_passes(repo):
     base, head = branch(
         repo,

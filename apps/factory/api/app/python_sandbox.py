@@ -28,7 +28,7 @@ from app.schemas import CheckResult, TaskEventType
 logger = logging.getLogger("factory.python_sandbox")
 
 PYTHON_SANDBOX_IMAGE = "factory-python-sandbox:p5"
-POSTGRES_IMAGE = "postgres:16-alpine"
+POSTGRES_IMAGE = "postgres:17-alpine"
 INSTALL_STEP = "api-install"
 TEST_STEP = API_TEST
 INSTALL_COMMAND = "uv sync --locked --no-install-project"
@@ -49,10 +49,15 @@ COMPAT_STEP = API_COMPAT
 COMPAT_BASE, COMPAT_SCHEMA, COMPAT_RETEST = COMPAT_COMMANDS
 APPLY_SCHEMA = (
     "import os, sys, psycopg\n"
-    "with psycopg.connect(os.environ['TEST_DATABASE_URL'], autocommit=True) as conn:\n"
+    "with psycopg.connect(os.environ['TEST_DATABASE_URL'], user='chat_stage', "
+    "options='-c search_path=chat_stage', autocommit=True) as conn:\n"
     "    conn.execute(open(sys.argv[1], encoding='utf-8').read())\n"
 )
 RESTORE_PATH = "/restore/base.sql"
+RESTORE_ROLES = (
+    "CREATE ROLE registry_owner; CREATE ROLE registry_admin; CREATE ROLE factory; CREATE ROLE qa_api; "
+    "CREATE ROLE chat_stage LOGIN PASSWORD 'vibe'; CREATE ROLE chat_demo_a; CREATE ROLE qa_runner;"
+)
 LOCK_STEP = "lock-python"
 LOCK_COMMAND = "uv lock"
 LOCK_TIMEOUT = 600
@@ -244,7 +249,7 @@ class PythonSandbox:
     def _restore(self, postgres: str) -> bool:
         if self._psql(postgres, "vibe", "-c", "CREATE DATABASE vibe_test") != 0:
             return False
-        if self._psql(postgres, "vibe_test", "-f", RESTORE_PATH) == 0:
+        if self._psql(postgres, "vibe_test", "-c", RESTORE_ROLES, "-f", RESTORE_PATH) == 0:
             return True
         if self._psql(postgres, "vibe", "-c", "DROP DATABASE IF EXISTS vibe_test") != 0:
             raise SandboxError("Не удалось очистить временную PostgreSQL после неудачного восстановления данных.")
@@ -256,7 +261,7 @@ class PythonSandbox:
             with open(temp, "wb") as file:
                 log = CappedLog(file, self.sandbox.policy.artifact_bytes)
                 code = self.sandbox.runner(
-                    ["docker", "exec", postgres, "pg_dump", "-U", "vibe", "-d", "vibe_test", "--no-owner"],
+                    ["docker", "exec", postgres, "pg_dump", "-U", "vibe", "-d", "vibe_test"],
                     TEST_TIMEOUT, log,
                 )
             if code == 0 and not log.truncated:

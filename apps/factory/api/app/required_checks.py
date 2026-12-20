@@ -4,6 +4,8 @@ from pathlib import Path
 
 import yaml
 
+from app.branch_check import run_git
+
 PR_EVENTS = ("pull_request", "pull_request_target")
 
 
@@ -22,17 +24,24 @@ def _events(workflow: dict) -> list[str]:
     return list(triggers or [])
 
 
-def load_required_checks(root: Path) -> list[RequiredCheck]:
-    ruleset = json.loads((root / ".github" / "rulesets" / "main.json").read_text(encoding="utf-8"))
+def load_required_checks(root: Path, ref: str = "refs/heads/main") -> list[RequiredCheck]:
+    sha = run_git("rev-parse", "--verify", f"{ref}^{{commit}}", cwd=root).decode().strip()
+    ruleset = json.loads(run_git("cat-file", "blob", f"{sha}:.github/rulesets/main.json", cwd=root))
     names = [
         check["context"]
         for rule in ruleset["rules"]
         if rule["type"] == "required_status_checks"
         for check in rule["parameters"]["required_status_checks"]
     ]
+    if not all(isinstance(name, str) and name.strip() for name in names) or len(names) != len(set(names)):
+        raise ValueError("Некорректный список обязательных проверок main.")
     jobs: dict[str, RequiredCheck] = {}
-    for path in sorted((root / ".github" / "workflows").glob("*.yml")):
-        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    files = run_git("ls-tree", "-z", "--name-only", f"{sha}:.github/workflows", cwd=root)
+    for filename in files.decode().split("\0"):
+        if not filename.endswith((".yml", ".yaml")):
+            continue
+        path = f".github/workflows/{filename}"
+        workflow = yaml.safe_load(run_git("cat-file", "blob", f"{sha}:{path}", cwd=root))
         events = _events(workflow)
         pr_event = next((event for event in PR_EVENTS if event in events), None)
         if pr_event is None:
@@ -40,8 +49,14 @@ def load_required_checks(root: Path) -> list[RequiredCheck]:
         push_event = "push" if "push" in events else None
         for job_id, job in workflow.get("jobs", {}).items():
             name = job.get("name", job_id)
-            jobs[name] = RequiredCheck(name, f".github/workflows/{path.name}", pr_event, push_event)
+            if name in names and name in jobs:
+                raise ValueError("Обязательная проверка определена в нескольких заданиях.")
+            jobs[name] = RequiredCheck(name, path, pr_event, push_event)
     missing = [name for name in names if name not in jobs]
     if missing or not names:
         raise ValueError(f"Обязательные проверки без workflow pull request: {', '.join(missing) or 'список пуст'}")
+    if "factory-paths" not in names or jobs["factory-paths"].pr_event != "pull_request_target":
+        raise ValueError("Для main отсутствует обязательная проверка factory-paths на pull_request_target.")
+    if not any(jobs[name].push_event for name in names):
+        raise ValueError("Для main отсутствуют обязательные проверки при push.")
     return [jobs[name] for name in names]

@@ -22,8 +22,7 @@ from app.github import github_client
 from app.intake import UNAVAILABLE, IntakeFilter
 from app.models_gateway import ModelsGateway
 from app.release import ReleaseWorker
-from app.render import render_client
-from app.required_checks import load_required_checks
+from app.release_config import ReleaseConfigError, prepare_release
 from app.runner import Checkpoints, Runner
 from app.sandbox import Sandbox
 from app.schemas import (
@@ -121,8 +120,14 @@ def create_app(
     if runner and factory_workspace is not None and sandbox is not None:
         factory_runner = Runner(settings, store, factory_workspace, sandbox, models, Checkpoints(settings.database_url))
     factory_release = None
+    configuration_error = None
     if factory_runner is not None and factory_workspace is not None and sandbox is not None:
-        if settings.github_app_configured:
+        try:
+            checks, render = prepare_release(settings, factory_workspace)
+        except ReleaseConfigError as error:
+            configuration_error = str(error)
+            logger.warning("Выпуск выключен. %s", configuration_error)
+        else:
             github = github_client(
                 settings.github_app_id,
                 settings.github_app_installation_id,
@@ -130,26 +135,12 @@ def create_app(
                 settings.github_repo,
                 base_url=settings.github_api_url,
             )
-            render = None
-            if settings.render_configured:
-                render = render_client(
-                    settings.render_api_key, settings.render_service_id, base_url=settings.render_api_url
-                )
-            else:
-                logger.warning(
-                    "Render не настроен (RENDER_API_KEY, RENDER_SERVICE_ID): кандидаты выпуска ждут в очереди."
-                )
             factory_release = ReleaseWorker(
-                settings, store, factory_workspace, github, load_required_checks(settings.checkout_root),
+                settings, store, factory_workspace, github, checks,
                 gateway=models, suite=sandbox, render=render,
             )
             factory_runner.materials.github = github
             factory_runner.materials.render = render
-        else:
-            logger.warning(
-                "GitHub App не настроен (GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID, GITHUB_APP_PRIVATE_KEY_PATH): "
-                "PR задач не создаются, задачи ждут в awaiting_integration."
-            )
     if factory_workspace is not None:
         factory_workspace.recover()
     if factory_runner is not None:
@@ -329,7 +320,7 @@ def create_app(
     ) -> Decision:
         if factory_release is not None:
             return factory_release.decide(participant, release_id, body)
-        return decide_release(store, participant, release_id, body)
+        return decide_release(store, participant, release_id, body, configuration_error=configuration_error)
 
     @app.get("/api/release-queue")
     def release_queue(_: CurrentParticipant) -> ReleaseQueueState:
@@ -338,6 +329,7 @@ def create_app(
             blocked = store.load_candidate(conn, state["release_blocked_by"]) if state["release_blocked_by"] else None
         return ReleaseQueueState(
             configured=factory_release is not None and factory_release.queue.render is not None,
+            configuration_error=configuration_error,
             active_release_id=state["active_release_id"],
             release_blocked_by=state["release_blocked_by"],
             blocked_reason=blocked.blocked_reason if blocked else None,

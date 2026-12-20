@@ -1,6 +1,6 @@
 # vibe-factory
 
-Мультиагентная фабрика, которая развивает публичный сервис `vibe-chat` (каталог `apps/chat` монорепозитория [vibe-studio](https://github.com/SlavaPush/vibe-studio)). Фабрика находится в каталоге `apps/factory` того же монорепозитория. Участники ставят задачи по разработке сервиса; фильтр приёма отклоняет посторонние задачи; до трёх задач выполняются одновременно, каждая в отдельном git worktree; пять ролей (исследователь, Supervisor, разработчик, QA, критик) на LangGraph; независимые проверки; агент ревью PR и слияние от GitHub App; очередь выпуска на Render без подтверждения администратора, с проверкой после деплоя, автоматическим откатом и revert-PR.
+Фабрика агентов находится в `apps/factory` репозитория `vibe-studio`. Фабрика меняет чат в каталоге `apps/chat` отдельного репозитория `vibe-chat-app`. Каждая задача получает отдельную рабочую копию продукта. До трёх задач выполняются одновременно.
 
 Фабрика работает локально или на VPS владельца (раздел «Деплой на VPS»).
 
@@ -42,7 +42,7 @@
 | `docker/sandbox/` | Образ для сборки и проверок изменяемого кода (Node 24 + Playwright) |
 | `api/scripts/` | Smoke-проверка шлюза ролей, проверка ветки задачи `check_branch.py` |
 | `infra/` | Файлы деплоя на VPS: `Caddyfile`, unit systemd `factory-api.service`, переопределения `vps.env.example` |
-| `workspace/` | Клон `vibe-studio` и worktree задач; в `.gitignore` |
+| `workspace/` | Клон `vibe-chat-app` и worktree задач; в `.gitignore` |
 
 Статус: подэтап `P4.1` — API фабрики на БД (SQLite; PostgreSQL поддерживается): сеансы по коду доступа, проверка `Host` и `Origin`, права, фильтр приёма задач (детерминированные проверки, модерация OpenAI, классификатор), три слота и очередь `queued`, решения с версией и идемпотентностью, журнал событий и SSE, отчёты проверок и артефакты, решения по выпускам без деплоя. Подэтап `P4.2` — рабочие копии и sandbox: клон `vibe-chat`, worktree на задачу, политика путей и команд, проверки в Docker, commit кодом фабрики, `GET /api/tasks/{id}/diff`. Подэтап `P4.3` — граф ролей LangGraph: шлюз моделей, требования Supervisor и подтверждение владельца, разработчик, проверки, QA и критик, циклы исправления, бюджеты, восстановление после перезапуска. Подэтап `P4.4` — панель на API фабрики: вход по коду, стек задач, карточка задачи, постановка задачи, решения по задачам и выпускам, обновление через SSE с восстановлением после разрыва.
 
@@ -72,9 +72,13 @@ Checkpoint графа хранится в `<имя БД>.checkpoints.sqlite` р�
 
 ## Рабочая область и sandbox
 
-Фабрика держит клон монорепозитория `TARGET_REPO_URL` (`vibe-studio`) в `<WORKSPACE_DIR>/vibe-studio` (по умолчанию `apps/factory/workspace/`). Целевое приложение — каталог `apps/chat`. Задача, занявшая слот, получает worktree `<WORKSPACE_DIR>/wt/<task_id>` на ветке `factory/<task_id>` от `origin/main`; `branch` и `base_sha` записываются в задачу. Worktree создаётся со sparse checkout в режиме cone только для `apps/chat/`: каталогов `apps/factory/` и `.github/` в нём нет, файлы корня монорепозитория (`README.md`, `LICENSE`) присутствуют, запись в них запрещена политикой. Настройка sparse checkout хранится в конфигурации самого worktree и не действует на клон и другие worktree. Если после перезапуска найден worktree без sparse checkout, фабрика включает его на месте и сохраняет изменения в `apps/chat/`; если в worktree есть изменения вне `apps/chat/`, worktree не меняется, задача получает `needs_attention`. Политику путей и свой код фабрика читает только из собственного checkout (`apps/factory/policies/`), никогда из клона или worktree задачи. Рабочая область прежнего репозитория `vibe-chat` не подходит: для `vibe-studio` задайте новый `WORKSPACE_DIR` или очистите `workspace/` и используйте новую БД фабрики. Отмена и выпуск удаляют worktree, ветка остаётся. При `failed` и `needs_attention` worktree сохраняется, `retry` использует его повторно. Задача в `awaiting_integration` и следующих статусах слот не занимает, но worktree сохраняет. При старте API создаёт недостающие worktree незакрытых задач, которым они нужны (от `awaiting_spec_approval` до `deploying`, а также `failed` и `needs_attention`), и удаляет worktree отменённых и выпущенных задач. Без `TARGET_REPO_URL` API не запускается.
+При переходе на отдельный репозиторий продукта задайте новый пустой `WORKSPACE_DIR`. Сохраните прежнюю рабочую область отдельно. Укажите в `TARGET_REPO_URL` адрес репозитория `vibe-chat-app` на GitHub. Без этой переменной API не запускается. Для изолированных проверок без выпуска можно указать абсолютный путь или `file:///` для локальной копии. Другие сетевые адреса фабрика отклоняет до клонирования. Фабрика создаёт клон в `<WORKSPACE_DIR>/vibe-chat-app`. Перед повторным использованием клона фабрика сверяет адрес `origin` с `TARGET_REPO_URL`. При несовпадении адресов фабрика сохраняет клон без изменений.
 
-`policies/paths.yaml` задаёт пути относительно корня монорепозитория, которые роли читают и пишут, по классу задачи (`frontend_ui` или `backend_api`, раздел «Серверный контур»). Задача `frontend_ui`: разработчик — `apps/chat/web/src/**`, `apps/chat/web/public/**`, `apps/chat/web/index.html`, кроме серверной зоны (`src/api/**`, `src/mocks/**`, `ModelSelector.tsx`); QA — только `apps/chat/web/e2e/factory/**/*.pw.ts`. Задача `backend_api`: разработчик — дополнительно `apps/chat/api/app/**` (`.py`, `.sql`), `apps/chat/api/pyproject.toml`, `apps/chat/contracts/**` (`.md`), `src/api`, `src/mocks`, `apps/chat/web/package.json`, `ModelSelector.tsx` и существующие тесты чата (`apps/chat/api/tests/**` кроме `tests/factory/`, `*.test.*`, `apps/chat/web/src/test/**`, `apps/chat/web/e2e/factory/support/**`); QA — только `apps/chat/api/tests/factory/test_*.py`. Lock-файлы `package-lock.json` и `uv.lock` пишет только шаг фабрики (писатель «фабрика», до 2 МиБ). Запись в `apps/factory/**`, `.github/**`, `apps/chat/infra/**`, `apps/chat/api/scripts/**`, корневые файлы, файлы окружения, Dockerfile, конфигурации сборки и `*.spec.*` запрещена обоим классам; тесты QA разработчику обоих классов недоступны. Запреты общего списка и серверная зона действуют без учёта регистра. Symlink в любом компоненте пути, `..`, абсолютные пути, недопустимые расширения и файлы больше 200 КБ отклоняются. Каждый вызов инструмента пишет событие `tool_called`. Commit выполняет код фабрики: каждый изменённый путь проверяется повторно, исполняемые файлы, symlink и submodule отклоняются.
+Задача получает рабочую копию `<WORKSPACE_DIR>/wt/<task_id>` на ветке `factory/<task_id>` от `origin/main`. Фабрика записывает в задачу `branch` и `base_sha`. Для каждой рабочей копии действует отдельная настройка sparse checkout в режиме cone для `apps/chat/`. В корне доступны `README.md` и `LICENSE`. Запись в них запрещена. Политика путей и код фабрики находятся в `vibe-studio/apps/factory`.
+
+При запуске API восстанавливает недостающие рабочие копии незакрытых задач и удаляет рабочие копии отменённых и выпущенных задач. Изменения вне `apps/chat/` мешают восстановить sparse checkout. В таком случае задача переходит в `needs_attention`, а файлы остаются на месте. В состояниях `failed` и `needs_attention` рабочая копия сохраняется для `retry`. Состояние `awaiting_integration` освобождает слот разработки.
+
+`policies/paths.yaml` задаёт пути относительно корня `vibe-chat-app`, которые роли читают и пишут, по классу задачи (`frontend_ui` или `backend_api`, раздел «Серверный контур»). Задача `frontend_ui`: разработчик — `apps/chat/web/src/**`, `apps/chat/web/public/**`, `apps/chat/web/index.html`, кроме серверной зоны (`src/api/**`, `src/mocks/**`, `ModelSelector.tsx`); QA — только `apps/chat/web/e2e/factory/**/*.pw.ts`. Задача `backend_api`: разработчик — дополнительно `apps/chat/api/app/**` (`.py`, `.sql`), `apps/chat/api/pyproject.toml`, `apps/chat/contracts/**` (`.md`), `src/api`, `src/mocks`, `apps/chat/web/package.json`, `ModelSelector.tsx` и существующие тесты чата (`apps/chat/api/tests/**` кроме `tests/factory/`, `*.test.*`, `apps/chat/web/src/test/**`, `apps/chat/web/e2e/factory/support/**`); QA — только `apps/chat/api/tests/factory/test_*.py`. Lock-файлы `package-lock.json` и `uv.lock` пишет только шаг фабрики (писатель «фабрика», до 2 МиБ). Запись в `apps/factory/**`, `.github/**`, `apps/chat/infra/**`, `apps/chat/api/scripts/**`, корневые файлы, файлы окружения, Dockerfile, конфигурации сборки и `*.spec.*` запрещена обоим классам; тесты QA разработчику обоих классов недоступны. Запреты общего списка и серверная зона действуют без учёта регистра. Symlink в любом компоненте пути, `..`, абсолютные пути, недопустимые расширения и файлы больше 200 КБ отклоняются. Каждый вызов инструмента пишет событие `tool_called`. Commit выполняет код фабрики: каждый изменённый путь проверяется повторно, исполняемые файлы, symlink и submodule отклоняются.
 
 `policies/commands.yaml` задаёт шаги проверок `install`, `lint`, `test`, `build`, `e2e`, их таймауты, роли и пределы контейнера. Контейнер запускается от пользователя `10001` с `--cap-drop ALL`, `no-new-privileges`, корневой файловой системой только для чтения, пределами памяти, CPU и процессов и без сети (кроме `install`). Каталог `apps/chat` worktree монтируется в контейнер как `/src` только для чтения, поэтому пути внутри sandbox заданы относительно `apps/chat`. Зависимости ставятся `npm ci` в том Docker `factory-nm-<хеш lock-файла>`, общий для задач с одинаковым `apps/chat/web/package-lock.json`. Шаг `e2e` собирает приложение (ошибка сборки — код выхода 90), раздаёт `web/dist` сервером `docker/sandbox/factory-e2e/serve.mjs` и запускает тесты QA `apps/chat/web/e2e/factory/**/*.pw.ts` в Playwright. Сервер отвечает на неподменённые запросы к `/api/` и `/healthz` ошибкой `501 factory_unmocked_api` и записывает их в артефакт `unmocked-api.txt`. JSON-отчёт `playwright-report.json` сохраняется в артефактах. Одновременно работает не больше `FACTORY_SANDBOX_CONTAINERS` контейнеров. Журналы шагов, скриншоты и трассы доступны через `GET /api/tasks/{id}/artifacts/{name}`.
 
@@ -82,9 +86,9 @@ Checkpoint графа хранится в `<имя БД>.checkpoints.sqlite` р�
 
 ### Подмена API для тестов QA
 
-Модуль `apps/chat/web/e2e/factory/support/mock-api.ts` экспортирует `mockApi(page, overrides?)` и `fixtures`. `mockApi` регистрирует `page.route("**/api/**")` и отвечает без обращения к серверу по контракту `apps/chat/contracts/api.md`: `GET /api/me`, `POST /api/demo-session`, `GET /api/models`, `GET /api/version` (`dev`, как в сборке без версии), `GET /api/conversations` (один диалог `fixtures.conversation` с названием «Тестовый диалог QA»), `POST /api/conversations`, `PATCH /api/conversations/{id}`, `GET /api/conversations/{id}/messages` (пустая история), `POST /api/conversations/{id}/runs` (задание `queued`), `GET /api/runs/{id}/events` (поток `text/event-stream` до события `completed` с ответом `fixtures.reply`), `GET /api/runs/{id}` (завершённое задание). Неподменённый путь получает `404 not_found` в формате ошибки контракта. `overrides` задаёт ответ по ключу `"<METHOD> <путь>"`, в пути допустимы параметры `{id}`; значение — `{ status?, body?, contentType?, headers? }` или функция запроса, возвращающая такой ответ. Тест vitest `support/mock-api.test.ts` (запускается `npm run test` приложения чата) сверяет ответы модуля с примерами контракта `src/mocks/contract-examples.ts`; при изменении контракта модуль обновляется вместе с ним. `export_qa` переносит весь каталог `e2e/factory` в `/qa`, поэтому импорт `./support/mock-api` работает в sandbox, в критическом E2E итогового commit и в Docker-тестах CI `factory-sandbox`. QA модуль не пишет: QA пишет только `*.pw.ts`. Каталог `support/` входит в серверную зону: модуль и его тест изменяет только разработчик задачи `backend_api`, PR такой задачи ждёт одобрения владельца.
+Модуль `apps/chat/web/e2e/factory/support/mock-api.ts` экспортирует `mockApi(page, overrides?)` и `fixtures`. `mockApi` регистрирует `page.route("**/api/**")` и отвечает без обращения к серверу по контракту `apps/chat/contracts/api.md`: `GET /api/me`, `GET /api/models`, `GET /api/version` (`dev`, как в сборке без версии), `GET /api/conversations` (один диалог `fixtures.conversation` с названием «Тестовый диалог QA»), `POST /api/conversations`, `PATCH /api/conversations/{id}`, `GET /api/conversations/{id}/messages` (пустая история), `POST /api/conversations/{id}/runs` (задание `queued`), `GET /api/runs/{id}/events` (поток `text/event-stream` до события `completed` с ответом `fixtures.reply`), `GET /api/runs/{id}` (завершённое задание). Неподменённый путь получает `404 not_found` в формате ошибки контракта. `overrides` задаёт ответ по ключу `"<METHOD> <путь>"`, в пути допустимы параметры `{id}`; значение — `{ status?, body?, contentType?, headers? }` или функция запроса, возвращающая такой ответ. Тест vitest `support/mock-api.test.ts` (запускается `npm run test` приложения чата) сверяет ответы модуля с примерами контракта `src/mocks/contract-examples.ts`; при изменении контракта модуль обновляется вместе с ним. `export_qa` переносит весь каталог `e2e/factory` в `/qa`, поэтому импорт `./support/mock-api` работает в sandbox, в критическом E2E итогового commit и в Docker-тестах CI `factory-sandbox`. QA модуль не пишет: QA пишет только `*.pw.ts`. Каталог `support/` входит в серверную зону: модуль и его тест изменяет только разработчик задачи `backend_api`, PR такой задачи ждёт одобрения владельца.
 
-Образ sandbox собирается вручную из корня монорепозитория (без образа шаги завершаются ошибкой «Sandbox недоступен»):
+Образ sandbox собирается вручную из корня `vibe-studio` (без образа шаги завершаются ошибкой «Sandbox недоступен»):
 
 ```bash
 docker build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox
@@ -94,12 +98,12 @@ docker build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox
 
 ```bash
 docker build -t factory-python-sandbox:p5 apps/factory/docker/sandbox-python
-docker pull postgres:16-alpine
+docker pull postgres:17-alpine
 ```
 
 ## Серверный контур
 
-С этапа `P5.4` фабрика принимает задачи по серверу чата: API, контракт, схема БД, зависимости, выбор моделей, маршрутизация, уровни усилий, лимиты, авторизация, вход и выход, сессии и коды доступа (класс `backend_api`). Фабрика, CI, инфраструктура, Dockerfile и `.env*` по-прежнему не изменяются.
+С этапа `P5.4` фабрика принимает задачи по серверу чата, включая API, контракт, схему БД, зависимости, выбор моделей, маршрутизацию, уровни усилий, лимиты, авторизацию и сеансы (класс `backend_api`). Фабрика, CI, инфраструктура, Dockerfile и `.env*` по-прежнему не изменяются.
 
 - Фильтр приёма относит задачу к `backend_api`, если текст совпадает с шаблоном `server_patterns` или `model_patterns` из `policies/intake.yaml`, даже когда классификатор ответил `frontend_ui`. Вход и выход в чате требуют серверной части (cookie сеанса `HttpOnly`), поэтому задачи о них — серверные. Слова «входящие», «выходные», «в ходе» шаблоны не затрагивают. Упоминание моделей (например, «слева от селектора моделей») само по себе в серверный контур не переводит; задачу о выборе моделей классификатор относит к `backend_api` сам. Маршрутизация, уровни усилий, лимиты, квоты и бюджет по-прежнему переводят задачу в `backend_api`.
 - Supervisor может перевести задачу `backend_api` без серверных изменений в контур интерфейса (`server_change = false`, раздел «Граф ролей», узел 1). Защита при этом не ослабляется: политика путей контура интерфейса запрещает разработчику серверную зону и `ModelSelector.tsx`, а контур слияния (`contour`) по-прежнему определяется по путям diff (`api/app/release.py`).
@@ -107,17 +111,26 @@ docker pull postgres:16-alpine
 - Контур задачи (`ui` или `server`) определяется по путям diff: хотя бы один файл серверной зоны — `server`. Карточка задачи в панели показывает контур.
 - Изменённый разработчиком манифест (`package.json` или `pyproject.toml`, только разделы зависимостей) получает согласованный lock-файл: фабрика выполняет `npm install --package-lock-only` или `uv lock` в песочнице с сетью и фиксирует его commit с trailer `Factory-Role: factory`.
 - Схема БД меняется только добавочно (новые таблицы, колонки без `NOT NULL`, индексы); тест `api-compat` прогоняет pytest базовой версии на новой схеме.
-- Серверная задача проверяется `pytest` API в песочнице Python с PostgreSQL без интернета; QA пишет тест `apps/chat/api/tests/factory/test_<task_id>.py`.
+- Серверная задача проверяется `pytest` API в песочнице Python с PostgreSQL 17 во внутренней сети Docker без доступа в интернет. Шаг `api-compat` применяет схему от имени `chat_stage` в схеме `chat_stage`. При повторном использовании результата базовых тестов фабрика восстанавливает роли, владельцев объектов и данные из тестовой базы. QA пишет тест `apps/chat/api/tests/factory/test_<task_id>.py`.
 - Существующие тесты чата (`apps/chat/api/tests/**`, `*.test.*`, `apps/chat/web/src/test/**`, `apps/chat/web/e2e/factory/support/**`) входят в серверную зону (решение владельца 25 октября 2026): их изменяет и удаляет только разработчик задачи `backend_api`, когда требования меняют закреплённое тестами поведение (например, каталог моделей). Тесты QA разработчику недоступны. Сводка для владельца в описании PR перечисляет изменённые и удалённые тесты.
 - PR серверного контура сливается только после одобрения владельца (`APPROVED` от `FACTORY_OWNER_LOGIN` для текущего head). Агент ревью PR готовит сводку для владельца, фабрика записывает её в описание PR. «Request changes» закрывает PR, задача получает `failed` (`owner_rejected`) с комментарием владельца. То же для revert-PR и доработки серверного изменения.
 
 Подробности — раздел «Серверный контур» `contracts/integrations.md`.
 
+## Проверка перед запуском выпуска
+
+Задайте адрес чтения `TARGET_REPO_URL`, репозиторий записи `FACTORY_GITHUB_REPO`, логин владельца `FACTORY_OWNER_LOGIN`, параметры GitHub App, адрес `FACTORY_SERVICE_URL` и параметры Render. Например, адрес чтения `https://github.com/OWNER/vibe-chat-app.git` соответствует репозиторию записи `OWNER/vibe-chat-app`. Замените `OWNER` именем владельца продукта.
+
+1. Фабрика сверяет адреса чтения и записи `origin` с настройками. Допустимы HTTPS и SSH для одного репозитория GitHub.
+2. Фабрика получает `main` продукта. Из одной ревизии Git читает `.github/rulesets/main.json` и файлы `.github/workflows`. Обязательные проверки продукта включают `chat-api`, `chat-web`, `chat-containers` и `factory-paths`.
+3. Фабрика запрашивает сведения о сервисе `RENDER_SERVICE_ID`. Сервис должен использовать ветку `main` того же репозитория. Для `FACTORY_SERVICE_URL` укажите HTTPS-адрес сервиса или подтверждённый домен этого сервиса без пути.
+4. При расхождении или недостатке данных исполнитель выпуска не запускается. Фабрика не создаёт PR, не публикует версии и не принимает новые решения об откате и возобновлении. Причина видна в очереди и истории выпусков и в поле `configuration_error` ответа `GET /api/release-queue`. Исправьте настройки и перезапустите API.
+
 ## PR фабрики
 
 Задачу в `awaiting_integration` ведёт исполнитель выпуска (`api/app/release.py`) — один поток API:
 
-1. Повторно проверяет ветку и отправляет `factory/<task_id>` в `FACTORY_GITHUB_REPO` (по умолчанию `SlavaPush/vibe-studio`) по HTTPS с токеном установки GitHub App.
+1. Повторно проверяет ветку и отправляет `factory/<task_id>` в `FACTORY_GITHUB_REPO` по HTTPS с токеном установки GitHub App.
 2. Ищет открытый PR ветки и, если его нет, открывает PR в `main`. Номер, адрес PR и отправленный SHA сохраняются в задаче (`pr_number`, `pr_url`, `head_sha`).
 3. Читает запуски GitHub Actions для head PR и сохраняет сводку обязательных проверок ruleset `main` в поле задачи `checks` (событие `checks_status`). Провал обязательной проверки закрывает PR, задача получает `failed` с `failure_kind = checks_failed`, повтор запрещён. Проверки не завершились за `FACTORY_CHECKS_TIMEOUT_MINUTES` — `needs_attention`.
 4. Все проверки `success` и повторная проверка ветки пройдена — вызывает агента ревью PR (роль `pr_reviewer`). Решение (`approve` или `reject`, обоснование, что изменить, чек-лист) сохраняется для head PR в таблице `pr_reviews` и в поле задачи `pr_review`. Невалидный ответ или ошибка модели — `needs_attention`, PR открыт. `reject` закрывает PR, задача получает `failed` с `failure_kind = pr_rejected`.
@@ -152,20 +165,20 @@ docker pull postgres:16-alpine
 | `GITHUB_APP_ID` | ID GitHub App фабрики (`vibe-factory`) |
 | `GITHUB_APP_INSTALLATION_ID` | ID установки App в репозитории |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | Путь к файлу закрытого ключа App `*.pem` вне репозитория |
-| `FACTORY_GITHUB_REPO` | Репозиторий для push и PR; по умолчанию `SlavaPush/vibe-studio` |
+| `FACTORY_GITHUB_REPO` | Репозиторий для push и PR в формате `OWNER/vibe-chat-app` |
 | `FACTORY_RELEASE_POLL_SECONDS` | Интервал опроса исполнителя, по умолчанию 20 |
 | `FACTORY_CHECKS_TIMEOUT_MINUTES` | Предел ожидания обязательных проверок PR и итогового commit, по умолчанию 30 |
 | `FACTORY_RECONCILE_TIMEOUT_MINUTES` | Предел сверки операции с неустановленным исходом, по умолчанию 30 |
 | `FACTORY_PR_REVIEW_CALLS` | Предел обращений агента ревью PR на задачу сверх бюджета графа, по умолчанию 2 |
 | `FACTORY_REWORK_LIMIT` | Сколько раз задача возвращается на доработку после revert её слияния, по умолчанию 1; `0` — без доработки |
-| `FACTORY_SERVICE_URL` | Адрес публичного сервиса `vibe-chat`: `GET /api/version`, `/healthz`, главная страница (основание выпуска и проверка после деплоя); по умолчанию `https://elbrus-vibe-chat.onrender.com` |
+| `FACTORY_SERVICE_URL` | Адрес публичного сервиса `vibe-chat`: `GET /api/version`, `/healthz`, главная страница (основание выпуска и проверка после деплоя) |
 | `RENDER_API_KEY`, `RENDER_SERVICE_ID` | Доступ к Render для деплоя и отката; без них очередь выпуска не запускается («Выпуск не настроен») |
 | `FACTORY_VERIFY_SECONDS` | Окно проверки после деплоя и окно повторов чтения `/api/version` перед созданием кандидата и перед деплоем (пробуждение спящего сервиса Render Free), по умолчанию 120 |
 | `FACTORY_VERIFY_FAULT` | `1` — управляемый сбой проверки выпуска задачи для ручной проверки отката; кандидаты исправления проверяются реально |
 | `FACTORY_EXTERNAL_DEPLOY_WAIT_MINUTES` | Ожидание деплоя Render вне фабрики перед стартом выпуска, по умолчанию 30 |
-| `FACTORY_TRUSTED_GITHUB_LOGINS` | Логины, чьи прямые push в `main` и слияния PR допускаются в состав выпуска; по умолчанию `SlavaPush` |
+| `FACTORY_TRUSTED_GITHUB_LOGINS` | Логины, чьи прямые push в `main` и слияния PR допускаются в состав выпуска. По умолчанию список пуст |
 | `FACTORY_GITHUB_APP_SLUG` | Slug GitHub App фабрики для проверки слияний фабрики; по умолчанию `vibe-factory` |
-| `FACTORY_OWNER_LOGIN` | Логин GitHub владельца: PR серверного контура сливается только после его одобрения для текущего head; по умолчанию `SlavaPush` |
+| `FACTORY_OWNER_LOGIN` | Логин GitHub владельца: PR серверного контура сливается только после его одобрения для текущего head |
 
 Без любой из трёх переменных App исполнитель выпуска не запускается: при старте API пишет одно предупреждение, задачи остаются в `awaiting_integration`, остальные функции API работают. Токен установки хранится только в памяти API. Sandbox, роли и контейнеры проверок его не получают.
 
@@ -181,10 +194,10 @@ docker pull postgres:16-alpine
 
 Нарушение переводит задачу в `needs_attention`: событие `tool_called` с инструментом `verify_branch` содержит перечень нарушений, PR не создаётся. Исполнитель выпуска вызывает ту же функцию перед каждым push ветки задачи.
 
-Та же функция работает в обязательной проверке GitHub `factory-paths` (`.github/workflows/factory-paths.yml`, событие `pull_request_target`, только ветки `factory/*`). Workflow берёт checkout базовой ветки без `ref` и с `persist-credentials: false`, получает объекты head PR через `git fetch` только как данные и запускает скрипт фабрики из базовой ревизии. Права — `contents: read`, секретов нет. Скрипт можно запустить локально:
+Та же функция работает в обязательной проверке GitHub `factory-paths` (`.github/workflows/factory-paths.yml`, событие `pull_request_target`, только ветки `factory/*`). Workflow берёт checkout базовой ветки без `ref` и с `persist-credentials: false`, получает объекты head PR через `git fetch` только как данные и запускает скрипт из `vibe-studio` по полному SHA, закреплённому в workflow продукта. Права — `contents: read`, секретов нет. Для локальной проверки задайте путь к копии продукта в `VIBE_CHAT_APP_DIR` и полные SHA базы и ветки в `base_sha` и `head_sha`.
 
 ```bash
-cd apps/factory/api && uv run python -m scripts.check_branch --repo ../../.. --base <sha базы> --head <sha ветки>
+cd apps/factory/api && uv run python -m scripts.check_branch --repo "$VIBE_CHAT_APP_DIR" --base "$base_sha" --head "$head_sha"
 ```
 
 Код возврата 0 — нарушений нет, 1 — есть нарушения или проверка не выполнена. Diff считается от merge-base базового commit и ветки. Повторная проверка фабрики применяет права класса задачи; `factory-paths` и revert-PR — права любого класса. Обе проверяют также разделы манифестов зависимостей и добавочность `apps/chat/api/app/schema.sql`.
@@ -193,7 +206,7 @@ cd apps/factory/api && uv run python -m scripts.check_branch --repo ../../.. --b
 
 `contracts/api.md` описывает API панели: операции, модели, перечисления, ошибки и права. Примеры JSON размечены маркером `<!-- example: <Модель> -->`. `api/tests/test_contract.py` разбирает каждый пример своей Pydantic-моделью. Скрипт `web/scripts/extract-contract-examples.mjs` извлекает те же примеры в `web/src/mocks/contract-examples.json` перед `npm run dev`, `npm run test` и `npm run build`; файл создаётся автоматически и не хранится в Git.
 
-`contracts/integrations.md` описывает работу фабрики с GitHub, Render и `GET /api/version` сервиса `vibe-chat`: ветки задач, PR, обязательные проверки, очередь выпуска, деплой по `commitId` и откат. Ветки и PR фабрики создаёт GitHub App без права обхода ruleset `main` (раздел «Ruleset `main`» корневого `README.md`).
+`contracts/integrations.md` описывает работу фабрики с GitHub, Render и `GET /api/version` сервиса `vibe-chat`: ветки задач, PR, обязательные проверки, очередь выпуска, деплой по `commitId` и откат. Ветки и PR фабрики создаёт GitHub App без права обхода ruleset `main` в `vibe-chat-app`.
 
 ## Структура `web/src`
 
@@ -213,19 +226,12 @@ cd apps/factory/api && uv run python -m scripts.check_branch --repo ../../.. --b
 | `test/` | Тесты vitest и React Testing Library, подменные `fetch` и `EventSource` |
 | `index.css` | UI-токены shadcn/ui, тёмная тема `.dark`, focus и `prefers-reduced-motion` |
 
-Панель работает с API фабрики. Без сеанса она показывает вход по личному коду участника (раздел «Вход по личному коду»); участник после входа и после перезагрузки страницы определяется через `GET /api/me`. Задачи, слоты, выпуски и состояние очереди выпуска (`GET /api/release-queue`) загружаются из API и обновляются по потоку `GET /api/events`; события выпуска (`release_candidate`, `deploy_status`, `rollback_status`, `release_blocked`, `release_unblocked`, `external_publish`) перечитывают выпуски и очередь. После разрыва потока панель перечитывает задачи, выпуски и слоты, затем переподключается с паузами 1, 2, 5 и 10 секунд. Карточка задачи читает журнал из `GET /api/tasks/{id}/events`, пока задача в работе, а у остановленной или завершённой задачи — пока открыта вкладка «Ход работы». Строка «Сейчас» под описанием задачи в работе выводится из событий журнала без запросов к моделям: активная роль и шаг, что идёт (ответ модели, проверки в Docker или ожидание по статусу), время с последнего события и пометка «долго нет событий» после 10 минут; список задач показывает у задачи в работе роль и время с последнего события из потока `GET /api/events`. Решения отправляются с `expected_version` и `idempotency_key`; отмена задачи, откат и возобновление остановленного выпуска требуют подтверждения в диалоге. Очередь выпуска показывает проверку после деплоя, результат отката, блокировку после отката с revert-PR и форму `resume_releases` с `fix_sha` для администратора, а при revert-PR, требующем внимания, — кнопку «Повторить revert-PR» (`resume_releases` без `fix_sha`); без Render — предупреждение «Выпуск не настроен». Форма ручного отката содержит необязательное поле «Причина отката» (до 500 символов), причина показывается у кандидата. Карточка задачи на доработке показывает «Доработка после отката: попытка N из M» и причину отката с комментарием администратора. Карточка задачи `failed` после слияния (`checks_failed`, `verify_failed` или `rolled_back` при заполненном `merge_sha`) под причиной остановки объясняет: «Код задачи отменён revert-PR. После публикации отката фабрика сама начнёт доработку (попытка N из M) с причиной отката; «Повторить» не требуется.», а при исчерпанном лимите — «Лимит доработки исчерпан: поставьте новую задачу с учётом причины.» Ответ `401 unauthorized` от любой операции возвращает экран входа. Кнопка «Выйти» в шапке после подтверждения в диалоге вызывает `DELETE /api/factory-session`: сервер удаляет сеанс и cookie, панель закрывает потоки и показывает экран входа. Войти снова тем же кодом нельзя, для нового входа нужен новый код. Потоки SSE удалённого или истёкшего сеанса сервер завершает не позже следующего `: ping`. Если `GET /api/me` отвечает ошибкой, отличной от `401` (например, `503 codes_unavailable` или сбой сети), панель не показывает форму входа: она показывает сообщение и кнопку «Проверить сеанс снова», которая повторяет только `GET /api/me`. Тестовые данные `mocks/` используются только в vitest.
+Панель работает с API фабрики. Для входа по личному коду панель вызывает `POST /api/factory-session`. После входа и при перезагрузке страницы панель определяет участника через `GET /api/me`. Задачи, слоты, выпуски и состояние очереди выпуска (`GET /api/release-queue`) загружаются из API и обновляются по потоку `GET /api/events`; события выпуска (`release_candidate`, `deploy_status`, `rollback_status`, `release_blocked`, `release_unblocked`, `external_publish`) перечитывают выпуски и очередь. После разрыва потока панель перечитывает задачи, выпуски и слоты, затем переподключается с паузами 1, 2, 5 и 10 секунд. Карточка задачи читает журнал из `GET /api/tasks/{id}/events`, пока задача в работе, а у остановленной или завершённой задачи — пока открыта вкладка «Ход работы». Строка «Сейчас» под описанием задачи в работе выводится из событий журнала без запросов к моделям: активная роль и шаг, что идёт (ответ модели, проверки в Docker или ожидание по статусу), время с последнего события и пометка «долго нет событий» после 10 минут; список задач показывает у задачи в работе роль и время с последнего события из потока `GET /api/events`. Решения отправляются с `expected_version` и `idempotency_key`; отмена задачи, откат и возобновление остановленного выпуска требуют подтверждения в диалоге. Очередь выпуска показывает проверку после деплоя, результат отката, блокировку после отката с revert-PR и форму `resume_releases` с `fix_sha` для администратора, а при revert-PR, требующем внимания, — кнопку «Повторить revert-PR» (`resume_releases` без `fix_sha`); без Render — предупреждение «Выпуск не настроен». Форма ручного отката содержит необязательное поле «Причина отката» (до 500 символов), причина показывается у кандидата. Карточка задачи на доработке показывает «Доработка после отката: попытка N из M» и причину отката с комментарием администратора. Карточка задачи `failed` после слияния (`checks_failed`, `verify_failed` или `rolled_back` при заполненном `merge_sha`) под причиной остановки объясняет: «Код задачи отменён revert-PR. После публикации отката фабрика сама начнёт доработку (попытка N из M) с причиной отката; «Повторить» не требуется.», а при исчерпанном лимите — «Лимит доработки исчерпан: поставьте новую задачу с учётом причины.» Ответ `401 unauthorized` от любой операции возвращает экран входа. Кнопка «Выйти» в шапке после подтверждения в диалоге вызывает `DELETE /api/factory-session`: сервер удаляет сеанс и cookie, панель закрывает потоки и показывает экран входа. Войти снова тем же кодом нельзя, для нового входа нужен новый код. Потоки SSE удалённого или истёкшего сеанса сервер завершает не позже следующего `: ping`. Если `GET /api/me` отвечает ошибкой, отличной от `401` (например, `503 codes_unavailable` или сбой сети), панель не показывает форму входа: она показывает сообщение и кнопку «Проверить сеанс снова», которая повторяет только `GET /api/me`. Тестовые данные `mocks/` используются только в vitest.
 
 ## Вход по личному коду
 
-У каждого участника один личный одноразовый код для чата и фабрики. Реестр кодов — таблица `access_codes` чата в Supabase. Коды создаёт владелец скриптом чата `apps/chat/api/scripts/access_codes.py` (`apps/chat/README.md`, раздел «Коды доступа»):
+До `QA-5.3` фабрика использует прежнюю таблицу `access_codes`. Задайте адрес отдельной базы кодов в `FACTORY_CODES_DATABASE_URL`. В `vibe-chat-app` вход выполняется по логину и паролю. База продукта не содержит таблицу `access_codes`.
 
-- `add <метка> --factory-role participant` или `--factory-role admin` создаёт код с ролью фабрики. Без `--factory-role` код открывает только чат.
-- `factory-role <метка> participant|admin|none` задаёт или снимает роль фабрики у выданного кода. Так участник с кодом, выданным до `P5.6`, получает вход в фабрику без нового кода.
-- `revoke <метка>` закрывает код в обоих интерфейсах.
-
-Правила входа:
-
-- Один код даёт один вход в чат (`used_at`) и один вход в фабрику (`factory_used_at`). Вход в чат не расходует вход в фабрику, и наоборот.
 - Роль фабрики и отображаемое имя участника берутся из кода: `factory_role` и метка. Метка показывается полностью и служит именем автора задачи в панели. Каждый вход создаёт нового участника фабрики.
 - Повторный вход тем же кодом, отозванный код и код без роли получают `401 invalid_access_code`. Попытка входа кодом без роли код не расходует.
 - Роль фиксируется при входе. Изменение `factory_role` после входа на действующий сеанс не влияет; для немедленного закрытия доступа служит `revoke`.
@@ -237,19 +243,7 @@ cd apps/factory/api && uv run python -m scripts.check_branch --repo ../../.. --b
 
 Переход с общих кодов фабрики. Сеансы, созданные по общим кодам фабрики до `P5.6`, после обновления недействительны: у их участников нет `access_code_id`. Перед переходом завершите или отмените старой сборкой все незавершённые задачи прежних участников в статусах `queued`, `awaiting_spec_approval`, `developing`, `reviewing` и `needs_attention`. Задачи `queued` при старте новой сборки переходят в `awaiting_spec_approval` и занимают слоты. Задачу `failed` отменить нельзя: окончательно завершившиеся задачи остаются историей, а задачу для повтора передайте новому участнику. Задачи, не завершённые до перехода, передайте новым участникам запросом из предыдущего пункта: иначе задачи в статусах слота занимают слоты, а отменить их некому.
 
-`FACTORY_CODES_DATABASE_URL` — строка подключения session pooler Supabase. Подходит строка `DATABASE_URL_SUPABASE` чата. Фабрика держит не больше двух соединений и обращается только к таблице `access_codes`: отметка `factory_used_at` и проверка `revoked_at`. Схему чата фабрика не применяет: колонки `factory_used_at` и `factory_role` добавляет `apps/chat/api/app/schema.sql` при старте чата или при запуске скрипта кодов.
-
-Необязательный шаг владельца: отдельная роль БД с правами только на нужные колонки. В Supabase SQL Editor:
-
-```sql
-CREATE ROLE factory_codes LOGIN PASSWORD '<пароль>';
-GRANT USAGE ON SCHEMA public TO factory_codes;
-GRANT SELECT (id, label, code_hash, revoked_at, factory_role, factory_used_at), UPDATE (factory_used_at) ON access_codes TO factory_codes;
-CREATE POLICY factory_codes_select ON access_codes FOR SELECT TO factory_codes USING (true);
-CREATE POLICY factory_codes_update ON access_codes FOR UPDATE TO factory_codes USING (true) WITH CHECK (true);
-```
-
-Затем в `FACTORY_CODES_DATABASE_URL` указать строку session pooler с пользователем `factory_codes.<project_ref>` и этим паролем. Роль и политики в `schema.sql` чата не добавляются: локальные и тестовые БД такой роли не имеют.
+Фабрика держит не больше двух соединений с базой кодов. Ей нужны чтение `id`, `label`, `code_hash`, `revoked_at`, `factory_role`, `factory_used_at` и запись `factory_used_at`. Тесты создают отдельную таблицу кодов на синтетических данных.
 
 ## Модели
 
@@ -312,23 +306,29 @@ cd web && npm ci && npm run dev
 
 Открывать панель нужно по `http://localhost:5173`, а не по `http://127.0.0.1:5173`. Cookie сеанса имеет атрибут `Secure`; Chrome принимает такие cookie по HTTP только для `localhost`.
 
-Проверки из корня монорепозитория (те же команды выполняют job `factory-api`, `factory-web` и `factory-sandbox` корневого `.github/workflows/full.yml`, который запускается только вручную):
+Выполняйте проверки из корня `vibe-studio`. Подготовьте отдельную копию `vibe-chat-app` с локальной веткой `main`. По умолчанию тесты ищут соседний каталог `../vibe-chat-app`. Для другого расположения задайте абсолютный путь в `VIBE_CHAT_APP_DIR`. Тесты сверяют копии миграций из `apps/chat/api/tests/migrations` с оригиналами из `vibe-studio/access/migrations`.
 
-```bash
-(cd apps/factory/api && uv sync --locked && uv run pytest)
-(cd apps/factory/web && npm ci && npm run lint && npm run test && npm run build)
+```fish
+set -x VIBE_CHAT_APP_DIR (realpath ../vibe-chat-app)
+uv sync --locked --directory apps/factory/api
+uv run --directory apps/factory/api pytest
+npm --prefix apps/factory/web ci
+npm --prefix apps/factory/web run lint
+npm --prefix apps/factory/web run test
+npm --prefix apps/factory/web run build
 docker build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox
-docker run --rm -v "$PWD/apps/chat/web:/src:ro" -v "$PWD/apps/chat/contracts:/work/contracts:ro" vibe-factory-sandbox:p4 sandbox-smoke /src
+docker run --rm --pull never -v "$VIBE_CHAT_APP_DIR/apps/chat/web:/src:ro" -v "$VIBE_CHAT_APP_DIR/apps/chat/contracts:/work/contracts:ro" vibe-factory-sandbox:p4 sandbox-smoke /src
 ```
 
 Тесты БД выполняются на SQLite и, при заданной `FACTORY_TEST_POSTGRES_URL`, на PostgreSQL. Каждый тест получает отдельную схему PostgreSQL. Локальная PostgreSQL в Docker:
 
 ```bash
-docker run -d --rm --name factory-pg-test -e POSTGRES_USER=factory -e POSTGRES_PASSWORD=factory -e POSTGRES_DB=factory -p 127.0.0.1:55432:5432 postgres:17
+docker run -d --rm --name factory-pg-test -e POSTGRES_USER=factory -e POSTGRES_PASSWORD=factory -e POSTGRES_DB=factory_test -p 127.0.0.1:55432:5432 postgres:17-alpine
 ```
 
-```bash
-(cd apps/factory/api && FACTORY_TEST_POSTGRES_URL=postgresql://factory:factory@127.0.0.1:55432/factory uv run pytest)
+```fish
+set -x FACTORY_TEST_POSTGRES_URL postgresql://factory:factory@127.0.0.1:55432/factory_test
+uv run --directory apps/factory/api pytest
 ```
 
 Сквозной тест `api/tests/test_end_to_end.py` ведёт задачу через весь конвейер фабрики реальными компонентами: API, фильтр приёма, подтверждение требований автором, `Runner` с графом ролей, рабочая область с git, исполнитель выпуска, очередь выпуска и БД. Внешние сервисы заменены подделками из `tests/conftest.py`: модели, GitHub (`MockTransport`, слияние PR создаёт squash-commit в локальном bare-репозитории), Render, сервис `vibe-chat` и песочница. Граф работает в фоновом потоке, исполнитель выпуска и очередь тест выполняет явными шагами. Сценарии:
@@ -365,10 +365,10 @@ docker run -d --rm --name factory-pg-test -e POSTGRES_USER=factory -e POSTGRES_P
 
 Ограничение строки «Версия выпуска»: фабрика читает `policies/commands.yaml` и обязательные проверки при запуске. Кандидат, созданный до перезапуска фабрики с изменённым набором проверок, не перепроверяется, пока его основание не сменится. Перед изменением набора проверок дождитесь выпуска кандидатов в очереди.
 
-Тесты рабочей области используют локальный bare-репозиторий с раскладкой монорепозитория и не обращаются к сети. Тесты с реальным Docker помечены `docker` и запускаются отдельно. Они требуют собранный образ `vibe-factory-sandbox:p4` и клонируют монорепозиторий из `FACTORY_TEST_TARGET_REPO` (по умолчанию `https://github.com/SlavaPush/vibe-studio.git`). Источник должен содержать ветку `main`: клон фабрики берёт `origin/main`. Подходит путь к локальной копии `vibe-studio`, тогда проверяется `apps/chat` её ветки `main`. В CI job `factory-sandbox` создаёт `main` на проверяемом commit (`git update-ref refs/heads/main HEAD`) и передаёт путь checkout:
+Тесты рабочей области используют временные локальные репозитории. Тесты Docker создают временный bare-репозиторий из `main` копии продукта. Соберите оба образа песочницы и подготовьте `postgres:17-alpine`. Для всех проверок Docker нужны оба флага. Установка зависимостей требует доступа к реестрам пакетов или полного локального кеша для платформы контейнера.
 
 ```bash
-(cd apps/factory/api && FACTORY_TEST_DOCKER=1 FACTORY_TEST_TARGET_REPO="$PWD/../../.." uv run pytest -m docker)
+env FACTORY_TEST_DOCKER=1 FACTORY_TEST_PYTHON_SANDBOX=1 uv run --directory apps/factory/api pytest -m docker
 ```
 
 Smoke-проверка шлюза ролей: по одному реальному вызову основной и резервной модели QA (Anthropic и OpenAI) со схемой ответа QA (вызовы платные; код возврата 0 только при ответах по схеме от всех проверенных провайдеров). Аргументы ограничивают проверку названными провайдерами, например только OpenAI:
@@ -378,25 +378,25 @@ cd api && PYTHONPATH=. uv run --env-file ../.env python scripts/smoke_roles.py
 cd api && PYTHONPATH=. uv run --env-file ../.env python scripts/smoke_roles.py openai
 ```
 
-Образ sandbox и сквозная проверка: сборка `apps/chat/web` внутри контейнера и открытие собранного приложения в браузере Playwright. Каталог `apps/chat/web` монорепозитория монтируется только для чтения. Сборка интерфейса чата читает примеры из `../contracts/api.md`, поэтому `apps/chat/contracts` монтируется в `/work/contracts`. Команды выполняются из корня монорепозитория:
+Образ sandbox и сквозная проверка: сборка `apps/chat/web` внутри контейнера и открытие собранного приложения в браузере Playwright. Каталог `apps/chat/web` репозитория продукта монтируется только для чтения. Сборка интерфейса чата читает примеры из `../contracts/api.md`, поэтому `apps/chat/contracts` монтируется в `/work/contracts`. Команды выполняются из корня `vibe-studio`:
 
 ```bash
 docker build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox
 ```
 
 ```bash
-docker run --rm -v "$PWD/apps/chat/web:/src:ro" -v "$PWD/apps/chat/contracts:/work/contracts:ro" vibe-factory-sandbox:p4 sandbox-smoke /src
+docker run --rm --pull never -v "$VIBE_CHAT_APP_DIR/apps/chat/web:/src:ro" -v "$VIBE_CHAT_APP_DIR/apps/chat/contracts:/work/contracts:ro" vibe-factory-sandbox:p4 sandbox-smoke /src
 ```
 
 ## Деплой на VPS
 
 Фабрика целиком работает на одном VPS: API фабрики раздаёт и API, и сборку панели на одном адресе, Caddy принимает HTTPS и передаёт запросы на `127.0.0.1:8001`. Состояние — SQLite на диске VPS. Коды входа — тот же реестр `access_codes` в Supabase, что у локальной фабрики.
 
-Раскладка на VPS (пользователь `factory`, домен `vibe-studio.twc1.net`):
+Раскладка на VPS (пользователь `factory`, домен `factory.example.org`):
 
 | Путь | Назначение |
 | --- | --- |
-| `/home/factory/vibe-studio` | Клон монорепозитория, из которого запускается фабрика |
+| `/home/factory/vibe-studio` | Клон `vibe-studio`, из которого запускается фабрика |
 | `/home/factory/factory/.env` | Переменные фабрики с ключами (копия локального `apps/factory/.env`), права `600` |
 | `/home/factory/factory/vps.env` | Переопределения для VPS из `infra/vps.env.example`, права `600` |
 | `/home/factory/factory/vibe-factory.private-key.pem` | Закрытый ключ GitHub App, права `600` |
@@ -407,7 +407,7 @@ docker run --rm -v "$PWD/apps/chat/web:/src:ro" -v "$PWD/apps/chat/contracts:/wo
 
 ### Один экземпляр фабрики на репозиторий
 
-Фабрика с настроенным GitHub App сразу при запуске API начинает обслуживать очередь выпуска и ветки `factory/*` репозитория. Две фабрики на один репозиторий конфликтуют. Поэтому:
+Фабрика после успешной проверки настроек при запуске API начинает обслуживать очередь выпуска и ветки `factory/*` репозитория. Две фабрики на один репозиторий конфликтуют. Поэтому:
 
 1. Перед первым `systemctl start factory-api` на VPS остановить локальную фабрику (`factory-run`). Перед остановкой проверить, что нет задач в работе и операций `started` или `unknown`.
 2. Для возврата к локальной фабрике сначала выполнить `sudo systemctl stop factory-api` на VPS.
@@ -435,7 +435,7 @@ docker run --rm -v "$PWD/apps/chat/web:/src:ro" -v "$PWD/apps/chat/contracts:/wo
 
    Параметр `--ref <ветка или commit>` выбирает версию клона (по умолчанию `main`). Скрипт можно запускать повторно: выполненные шаги пропускаются. Сервис `factory-api` скрипт не запускает.
 
-2. С компьютера владельца из корня монорепозитория перенести секреты и, если есть, резервную копию состояния (подраздел «Резервная копия»):
+2. С компьютера владельца из корня `vibe-studio` перенести секреты и, если есть, резервную копию состояния (подраздел «Резервная копия»):
 
    ```bash
    bash apps/factory/infra/restore.sh --host factory-vps --backup ~/backups/vibe-factory/<ГГГГ-ММ-ДД>/factory
@@ -457,7 +457,7 @@ docker run --rm -v "$PWD/apps/chat/web:/src:ro" -v "$PWD/apps/chat/contracts:/wo
 3. Открывает в `ufw` OpenSSH, `80/tcp` и `443/tcp`. Если `~/.ssh/authorized_keys` непустой, записывает `/etc/ssh/sshd_config.d/00-hardening.conf` (`PermitRootLogin no`, `PasswordAuthentication no`).
 4. Ставит `uv` в `/home/factory/.local/bin` и Node 24 из репозитория NodeSource.
 5. Клонирует репозиторий в `/home/factory/vibe-studio` (или обновляет до `--ref`), выполняет `uv sync --locked` в `apps/factory/api` и `npm ci && npm run build` в `apps/factory/web`.
-6. Собирает образы `vibe-factory-sandbox:p4` и `factory-python-sandbox:p5` (повторная сборка берёт слои из кэша) и загружает `postgres:16-alpine`.
+6. Собирает образы `vibe-factory-sandbox:p4` и `factory-python-sandbox:p5` (повторная сборка берёт слои из кэша) и загружает `postgres:17-alpine`.
 7. Создаёт `/home/factory/factory` с правами `700` и `vps.env` из `infra/vps.env.example` с `FACTORY_ALLOWED_HOSTS=<домен>` и `FACTORY_ALLOWED_ORIGINS=https://<домен>`. В существующем `vps.env` заменяются только эти две строки. Записывает `/etc/caddy/Caddyfile` по образцу `infra/Caddyfile` с переданным доменом и перезагружает Caddy. Устанавливает `infra/factory-api.service` в `/etc/systemd/system/` и включает автозапуск (`enable`) без запуска.
 
 Что делает `restore.sh`:
@@ -465,7 +465,7 @@ docker run --rm -v "$PWD/apps/chat/web:/src:ro" -v "$PWD/apps/chat/contracts:/wo
 1. Проверяет, что на VPS есть `/home/factory/factory` и сервис `factory-api` не активен. Без `--backup` проверяет, что состояния на VPS ещё нет.
 2. Копирует `apps/factory/.env` и `~/.config/vibe-factory/vibe-factory.private-key.pem` с компьютера владельца. Секреты из резервной копии не используются.
 3. С `--backup` копирует состояние в `/home/factory/factory`: файлы на VPS, которых нет в копии, удаляются. `vps.env`, `.env`, `*.pem` и `factory-api.service` из копии не переносятся: `vps.env` с новым доменом создаёт `install.sh`.
-4. Ставит права `600` на `.env`, `vps.env` и ключ. С `--backup` проверяет, что у задач `needs_attention` в `workspace/vibe-studio` есть ветка `factory/<id>`. Без ветки повтор задачи начнёт работу разработчика заново, скрипт выводит предупреждение.
+4. Ставит права `600` на `.env`, `vps.env` и ключ. С `--backup` проверяет, что у задач `needs_attention` в `workspace/vibe-chat-app` есть ветка `factory/<id>`. Без ветки повтор задачи начнёт работу разработчика заново, скрипт выводит предупреждение.
 
 Переменные читает systemd, а не `uv --env-file`: строки `.env` должны иметь вид `ИМЯ=значение`, без `export`. Значения из `vps.env` заменяют значения из `.env`: адрес репозитория по HTTPS, путь к ключу App, `Host` и `Origin` домена, абсолютные пути БД, рабочей области и артефактов, каталог сборки панели. Caddy получает сертификат для домена автоматически, если DNS домена указывает на VPS и порты 80 и 443 открыты. Поток SSE (`text/event-stream`) Caddy передаёт без буферизации.
 
@@ -481,7 +481,7 @@ bash apps/factory/infra/backup.sh --host factory-vps --dest ~/backups/vibe-facto
 По умолчанию `--host factory-vps`, `--dest ~/backups/vibe-factory/<текущая дата>`. При активном сервисе скрипт останавливается с ошибкой. Состав копии:
 
 - `<dest>/factory/` — `/home/factory/factory` целиком, кроме `*.bak-*`: `.env`, `vps.env`, ключ GitHub App, `factory.sqlite`, `factory.checkpoints.sqlite` с `-wal` и `-shm`, `artifacts/` (журналы и состояние QA), `workspace/` (клон и worktree; локальные ветки `factory/*` незавершённых задач есть только там);
-- `<dest>/versions.txt` — commit клона `/home/factory/vibe-studio`, образы Docker (id, дата, размер), ветки `factory/*` в `workspace/vibe-studio`.
+- `<dest>/versions.txt` — commit клона `/home/factory/vibe-studio`, образы Docker (id, дата, размер), ветки `factory/*` в `workspace/vibe-chat-app`.
 
 Скрипт проверяет обе базы `PRAGMA integrity_check` и выводит путь, размер копии и список веток. Хранить копию вне репозитория: в ней `.env` и ключ GitHub App. Каталог копии получает права `700`.
 
@@ -511,20 +511,20 @@ sudo systemctl restart factory-api
 ### Проверка
 
 ```bash
-curl https://vibe-studio.twc1.net/api/health
+curl https://factory.example.org/api/health
 systemctl status factory-api
 journalctl -u factory-api -n 100
 docker ps
 docker image ls
 ```
 
-`/api/health` возвращает `{"status":"ok"}`. Панель открывается по `https://vibe-studio.twc1.net`. Запрос по IP получает `403 forbidden_origin`: API проверяет `Host`. Сервис запускается после перезагрузки VPS (`enable`).
+`/api/health` возвращает `{"status":"ok"}`. Панель открывается по `https://factory.example.org`. Запрос по IP получает `403 forbidden_origin`: API проверяет `Host`. Сервис запускается после перезагрузки VPS (`enable`).
 
 ## Ручной сценарий `P4`
 
 Сценарий проверяет критерий этапа `P4` на реальных моделях из таблицы ролей: облачные вызовы платные (до 30 обращений на задачу `frontend_ui`, до 60 — на задачу `backend_api`). Экспорт диалога в Markdown в сценарии не ставится: это первая функция демонстрации.
 
-1. Подготовка. Пересобрать образ sandbox (`docker build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox` из корня монорепозитория). В `.env` задать `TARGET_REPO_URL=git@github.com:SlavaPush/vibe-studio.git`, `FACTORY_CODES_DATABASE_URL` и выдать участникам личные коды с ролью фабрики (раздел «Вход по личному коду»), новую SQLite в `FACTORY_DATABASE_URL`, ключи Anthropic и OpenAI. Запустить API на `127.0.0.1:8001` и панель на `http://localhost:5173` (раздел «Запуск локально»).
+1. Подготовка. Пересобрать образ sandbox (`docker build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox` из корня `vibe-studio`). В `.env` задать адрес `TARGET_REPO_URL` репозитория `vibe-chat-app`, `FACTORY_CODES_DATABASE_URL` и выдать участникам личные коды с ролью фабрики (раздел «Вход по личному коду»), новую SQLite в `FACTORY_DATABASE_URL`, ключи Anthropic и OpenAI. Запустить API на `127.0.0.1:8001` и панель на `http://localhost:5173` (раздел «Запуск локально»).
 2. Участник А работает в панели, участник Б — через `curl` с отдельным файлом cookie. А ставит две задачи по интерфейсу `vibe-chat` и одну постороннюю, Б — две задачи. Ожидание: четыре задачи приняты, посторонняя отклонена с причиной; три задачи занимают слоты, четвёртая в `queued`; `GET /api/slots` показывает 3 из 3; в `workspace/wt/` три каталога на ветках `factory/<task_id>`.
 3. Дождаться события `decision_required` у трёх задач в слотах, ничего не утверждая. Остановить API и запустить снова. Ожидание: у трёх задач сохранились статус `awaiting_spec_approval`, требования и `version`, четвёртая осталась в `queued`. Затем А утверждает свои требования в панели, Б — через `curl`; после утверждения у каждой задачи появляется `role_started` разработчика.
 4. Права. А открывает задачу Б: кнопки решений недоступны, видна причина. Б через `curl` пытается утвердить и отменить задачу А: ответ `403 forbidden_not_owner`. Для проверки выпуска в БД создаётся кандидат `pending` через `TaskStore.create_candidate`: А видит его без кнопок выпуска, Б через `curl` получает `403 forbidden_role`.

@@ -1,19 +1,35 @@
 import json
-from pathlib import Path
 
 import yaml
+from conftest import PRODUCT, git, product_file
 
+from app.config import REPO_ROOT
 from app.required_checks import PR_EVENTS, _events
+from app.roles import QA_API_FILES, QA_PYTEST_FILES
 
-ROOT = Path(__file__).resolve().parents[4]
-RULESET = ROOT / ".github" / "rulesets" / "main.json"
-WORKFLOWS = ROOT / ".github" / "workflows"
 GITHUB_ACTIONS = 15368
 ADMIN_ROLE = 5
 
 
 def load_ruleset() -> dict:
-    return json.loads(RULESET.read_text(encoding="utf-8"))
+    return json.loads(product_file(".github/rulesets/main.json"))
+
+
+def test_product_is_separate_and_prompt_files_exist():
+    assert git(PRODUCT, "rev-parse", "--show-toplevel") == str(PRODUCT)
+    apps = git(PRODUCT, "ls-tree", "--name-only", "refs/heads/main:apps").splitlines()
+    assert "chat" in apps and "factory" not in apps and "qa" not in apps
+    for path in set(QA_API_FILES + QA_PYTEST_FILES):
+        assert product_file(path), path
+
+
+def test_chat_migrations_match_registry():
+    directory = "apps/chat/api/tests/migrations"
+    copies = git(PRODUCT, "ls-tree", "--name-only", f"refs/heads/main:{directory}").splitlines()
+    assert {"0001_access.sql", "0002_environments.sql", "0003_test_users.sql"} <= set(copies)
+    for name in copies:
+        if name.endswith(".sql"):
+            assert product_file(f"{directory}/{name}") == (REPO_ROOT.parents[1] / "access/migrations" / name).read_bytes()
 
 
 def rule(ruleset: dict, kind: str) -> dict:
@@ -24,10 +40,12 @@ def rule(ruleset: dict, kind: str) -> dict:
 
 def workflow_jobs() -> set[str]:
     jobs: set[str] = set()
-    files = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+    files = git(PRODUCT, "ls-tree", "--name-only", "refs/heads/main:.github/workflows").splitlines()
     assert files
     for path in files:
-        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not path.endswith((".yml", ".yaml")):
+            continue
+        workflow = yaml.safe_load(product_file(f".github/workflows/{path}"))
         if any(event in PR_EVENTS for event in _events(workflow)):
             jobs.update(workflow["jobs"])
     return jobs

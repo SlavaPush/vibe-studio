@@ -95,6 +95,17 @@ def test_task_changes_only_its_own_worktree(factory, app, owner):
     assert not (other / "apps/chat/web/src" / "Feature.tsx").exists()
 
 
+def test_old_repository_is_rejected_before_clone(factory, owner, tmp_path, monkeypatch):
+    app = factory.new_app(workspace=True, target_repo_url="https://github.com/SlavaPush/vibe-studio.git",
+                          workspace_dir=tmp_path / "ws")
+    monkeypatch.setattr("app.workspace.run_git", lambda *args, **kwargs: pytest.fail("Git не должен запускаться"))
+    [task_id] = factory.start_tasks(app, owner)
+    assert app.state.store.get_task(task_id).status == TaskStatus.failed
+    [event] = tool_events(app.state.store, task_id, "git_worktree")
+    assert "TARGET_REPO_URL" in event.payload["reason"]
+    assert not app.state.workspace.clone.exists()
+
+
 def test_fetch_error_fails_task(factory, app, origin, owner):
     factory.start_tasks(app, owner)
     origin.bare.rename(origin.bare.with_name("moved.git"))

@@ -1,3 +1,3 @@
-vibe-studio.twc1.net {
+factory.example.org {
 	reverse_proxy 127.0.0.1:8001
 }

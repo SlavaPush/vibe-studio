@@ -29,7 +29,7 @@ def option(args, flag):
 class FakeDocker:
     def __init__(self):
         self.calls = []
-        self.images = {"factory-python-sandbox:p5", "postgres:16-alpine"}
+        self.images = {"factory-python-sandbox:p5", "postgres:17-alpine"}
         self.image_ids = {}
         self.volumes = {}
         self.networks = set()
@@ -233,7 +233,7 @@ def test_install_and_tests_run_in_isolated_containers(setup, monkeypatch):
     assert "--read-only" in postgres
     assert option(postgres, "--memory") == ["512m"]
     assert option(postgres, "--pids-limit") == ["256"]
-    assert postgres[-1] == "postgres:16-alpine"
+    assert postgres[-1] == "postgres:17-alpine"
     assert ["docker", "start", name] in docker.calls
 
     for args in docker.calls:
@@ -397,7 +397,7 @@ def test_missing_lock_file_is_refused(setup):
     assert not any(args[:2] == ["docker", "create"] for args in docker.calls)
 
 
-@pytest.mark.parametrize("image", ["factory-python-sandbox:p5", "postgres:16-alpine"])
+@pytest.mark.parametrize("image", ["factory-python-sandbox:p5", "postgres:17-alpine"])
 def test_missing_image_is_refused(setup, image):
     _, docker, _, python, task_id, src = setup
     docker.images.discard(image)
@@ -418,7 +418,7 @@ def test_stale_containers_and_networks_are_removed(setup):
     assert ["docker", "network", "ls", "-q", "--filter", f"label={sandbox.label}"] in docker.calls
 
 
-IMAGE_IDS = {"factory-python-sandbox:p5": "sha256:python-1", "postgres:16-alpine": "sha256:postgres-1"}
+IMAGE_IDS = {"factory-python-sandbox:p5": "sha256:python-1", "postgres:17-alpine": "sha256:postgres-1"}
 
 
 def check_events(app, task_id):
@@ -455,7 +455,7 @@ def test_api_tests_are_reused_for_same_tree(setup):
     (src / "api" / "tests" / "test_new.py").write_text("def test_new():\n    pass\n")
     python.run_api_tests(task_id, src)
     assert len(docker.step_args("api-test")) == 3
-    docker.image_ids["postgres:16-alpine"] = "sha256:postgres-2"
+    docker.image_ids["postgres:17-alpine"] = "sha256:postgres-2"
     python.run_api_tests(task_id, src)
     assert len(docker.step_args("api-test")) == 4
 
@@ -483,7 +483,8 @@ def test_api_compat_reuses_base_pytest_when_task_version_changes(setup, tmp_path
     assert mounts(second_pg)["/restore/base.sql"] == ("bind", str(dumps[0]), True)
     assert docker.psql == [
         ["-U", "vibe", "-d", "vibe", "-v", "ON_ERROR_STOP=1", "-q", "-c", "CREATE DATABASE vibe_test"],
-        ["-U", "vibe", "-d", "vibe_test", "-v", "ON_ERROR_STOP=1", "-q", "-f", "/restore/base.sql"],
+        ["-U", "vibe", "-d", "vibe_test", "-v", "ON_ERROR_STOP=1", "-q", "-c", python_sandbox.RESTORE_ROLES,
+         "-f", "/restore/base.sql"],
     ]
     assert [check.command for check in second] == list(COMPAT_COMMANDS)
     assert second[0] == first[1]

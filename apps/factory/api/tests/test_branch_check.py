@@ -3,7 +3,7 @@ import uuid
 
 import psycopg
 import pytest
-from conftest import CHAT_SCHEMA, PG_URL
+from conftest import PG_URL, product_file
 
 from app.branch_check import npm_violation, python_violation, schema_violation
 
@@ -78,7 +78,7 @@ def test_changed_or_removed_lines_are_rejected():
 def test_rolled_back_version_keeps_data_of_additive_schema():
     if not PG_URL:
         pytest.skip("FACTORY_TEST_POSTGRES_URL не задан")
-    base = CHAT_SCHEMA.read_text(encoding="utf-8")
+    base = product_file("apps/chat/api/app/schema.sql").decode()
     new = base + (
         "\nALTER TABLE users ADD COLUMN IF NOT EXISTS nickname text;\n"
         "CREATE TABLE IF NOT EXISTS notes (\n    id uuid PRIMARY KEY,\n"
@@ -92,12 +92,12 @@ def test_rolled_back_version_keeps_data_of_additive_schema():
         try:
             conn.execute(f"SET search_path = {schema}")
             conn.execute(base)
-            conn.execute("INSERT INTO users (id, source_hash) VALUES (%s, 'old')", (old_user,))
+            conn.execute("INSERT INTO users (id, account_id, source_hash) VALUES (%s, gen_random_uuid(), 'old')", (old_user,))
             conn.execute(new)
-            conn.execute("INSERT INTO users (id, source_hash, nickname) VALUES (%s, 'new', 'Мария')", (new_user,))
+            conn.execute("INSERT INTO users (id, account_id, source_hash, nickname) VALUES (%s, gen_random_uuid(), 'new', 'Мария')", (new_user,))
             conn.execute("INSERT INTO notes (id, user_id, body) VALUES (%s, %s, 'заметка')", (note, new_user))
             conn.execute(base)
-            conn.execute("INSERT INTO users (id, source_hash) VALUES (%s, 'late')", (late_user,))
+            conn.execute("INSERT INTO users (id, account_id, source_hash) VALUES (%s, gen_random_uuid(), 'late')", (late_user,))
             users = conn.execute("SELECT id, source_hash, nickname FROM users").fetchall()
             notes = conn.execute("SELECT id, user_id, body FROM notes").fetchall()
         finally:

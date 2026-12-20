@@ -13,7 +13,7 @@ usage() {
 Использование: bash apps/factory/infra/restore.sh [--host <ssh-хост>] [--backup <копия>/factory]
 
 Переносит секреты и, если указана копия, состояние фабрики с компьютера владельца
-на VPS. Запускать на компьютере владельца из корня монорепозитория после install.sh
+на VPS. Запускать на компьютере владельца из корня vibe-studio после install.sh
 на VPS, пока сервис factory-api на VPS не запущен.
 
 Параметры:
@@ -33,7 +33,7 @@ usage() {
      которых нет в копии, удаляются; vps.env, .env, *.pem и factory-api.service
      не копируются и не удаляются (vps.env с новым доменом создаёт install.sh).
   4. Закрывает права (600) на .env, vps.env и *.pem; с --backup проверяет, что
-     у задач needs_attention есть ветка factory/<id> в workspace/vibe-studio.
+     у задач needs_attention есть ветка factory/<id> в workspace/vibe-chat-app.
 EOF
 }
 
@@ -144,7 +144,7 @@ finally:
 for task_id in ids:
     branch = f"factory/{task_id}"
     found = subprocess.run(
-        ["git", "-C", "/home/factory/factory/workspace/vibe-studio", "branch", "--list", branch],
+        ["git", "-C", "/home/factory/factory/workspace/vibe-chat-app", "branch", "--list", branch],
         capture_output=True,
         text=True,
     ).stdout.strip()
