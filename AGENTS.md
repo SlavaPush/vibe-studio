@@ -4,7 +4,7 @@
 
 | Репозиторий | Что в нём лежит |
 |---|---|
-| `vibe-studio` | Back-office в `apps/office`, QA Studio в `apps/qa`, реестр доступа и админка в `access`, локальный стенд в `infra/local`, документация и журнал |
+| `vibe-studio` | Фабрика агентов в `apps/factory`, QA Studio в `apps/qa`, реестр доступа и админка в `access`, локальный стенд в `infra/local`, документация и журнал |
 | `vibe-chat-app` | Чат в `apps/chat` |
 | `vibe-chat-e2e` | Тесты Playwright |
 

@@ -8,9 +8,14 @@
 
 BEGIN;
 
+SELECT 'ALTER ROLE office RENAME TO factory'
+WHERE EXISTS (SELECT FROM pg_roles WHERE rolname = 'office')
+  AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'factory')
+\gexec
+
 SELECT format('CREATE ROLE %I', name)
 FROM (VALUES
-  ('chat_stage'), ('chat_demo_a'), ('registry_owner'), ('registry_admin'), ('office'), ('qa_api'), ('qa_runner')
+  ('chat_stage'), ('chat_demo_a'), ('registry_owner'), ('registry_admin'), ('factory'), ('qa_api'), ('qa_runner')
 ) AS wanted (name)
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = name)
 \gexec
@@ -25,7 +30,7 @@ CREATE SCHEMA IF NOT EXISTS chat_demo_a AUTHORIZATION chat_demo_a;
 
 ALTER ROLE registry_owner NOLOGIN;
 ALTER ROLE registry_admin LOGIN PASSWORD :'registry_admin_password';
-ALTER ROLE office NOLOGIN;
+ALTER ROLE factory NOLOGIN;
 \if :{?qa_api_password}
 ALTER ROLE qa_api LOGIN PASSWORD :'qa_api_password';
 \else
@@ -48,7 +53,7 @@ INSERT INTO access.applications AS a (role_name, app, environment)
 VALUES
   ('chat_stage', 'chat', 'stage'),
   ('chat_demo_a', 'chat', 'demo-a'),
-  ('office', 'office', NULL),
+  ('factory', 'factory', NULL),
   ('qa_api', 'qa', NULL),
   ('qa_runner', 'qa_runner', NULL),
   ('registry_admin', 'admin', NULL)

@@ -2,10 +2,10 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { Participant } from '@/api/types'
 import { Brand, Icon } from '@/components/Icon'
 import { Button } from '@/components/ui'
-import { officeUrl } from '@/lib/history'
+import { factoryUrl } from '@/lib/history'
 import type { StreamState } from '@/lib/stream'
 
-const office = officeUrl(import.meta.env.VITE_OFFICE_URL)
+const factory = factoryUrl(import.meta.env.VITE_FACTORY_URL)
 const connection: Record<StreamState, string> = {
   connecting: 'Подключение',
   open: 'На связи',
@@ -30,7 +30,7 @@ export function Header({ participant, theme, stream, leaving, logoutError, onLea
         <Brand />
         <nav aria-label="Приложения">
           <a href="#/" aria-current="page"><Icon name="qa" />QA Studio</a>
-          {office && <a href={office} referrerPolicy="no-referrer"><Icon name="office" />Office</a>}
+          {factory && <a href={factory} referrerPolicy="no-referrer"><Icon name="factory" />Factory</a>}
         </nav>
         <div className="tools">
           <span className={`connection ${stream}`}>{connection[stream]}</span>

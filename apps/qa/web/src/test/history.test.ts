@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Run } from '@/api/types'
-import { defaultFilters, officeUrl, range, runSelection } from '@/lib/history'
+import { defaultFilters, factoryUrl, range, runSelection } from '@/lib/history'
 import { example } from '@/test/fake-api'
 
 describe('границы истории в UTC', () => {
@@ -27,15 +27,15 @@ describe('границы истории в UTC', () => {
   })
 })
 
-describe('переход в Office', () => {
+describe('переход в Factory', () => {
   it.each([undefined, '', '/', 'https://', 'http:///admin', 'https://?url=x', 'https://#x',
-    'https://example.test/a b', 'http://example.test/\\office', 'https://name:pass@example.test/',
-    'javascript:alert(1)', 'file:///office', '//example.test'])('скрывает непригодный адрес %s', (address) => {
-    expect(officeUrl(address)).toBeNull()
+    'https://example.test/a b', 'http://example.test/\\factory', 'https://name:pass@example.test/',
+    'javascript:alert(1)', 'file:///factory', '//example.test'])('скрывает непригодный адрес %s', (address) => {
+    expect(factoryUrl(address)).toBeNull()
   })
 
   it('сохраняет абсолютный адрес приложения', () => {
-    expect(officeUrl('https://office.example.test')).toBe('https://office.example.test/')
-    expect(officeUrl('http://127.0.0.1:18440/office/')).toBe('http://127.0.0.1:18440/office/')
+    expect(factoryUrl('https://factory.example.test')).toBe('https://factory.example.test/')
+    expect(factoryUrl('http://127.0.0.1:18440/factory/')).toBe('http://127.0.0.1:18440/factory/')
   })
 })

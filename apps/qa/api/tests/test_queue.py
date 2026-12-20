@@ -118,7 +118,7 @@ def test_fifo_and_overview(control, user, db, monkeypatch):
 def test_stage_wait_and_cancel(control, user, db):
     db.execute("""
         INSERT INTO environments.stage_requests (kind, object_id, initiator, state)
-        VALUES ('release', 'rel_1', 'Офис', 'held')
+        VALUES ('release', 'rel_1', 'Фабрика', 'held')
     """)
     waiting = user.create()["first_run_id"]
     demo = user.create(environment="demo-a", version_no=1)["first_run_id"]
@@ -126,7 +126,7 @@ def test_stage_wait_and_cancel(control, user, db):
     work = queue.claim(control)
     assert work.lease.run_id == demo
     status = user.request("GET", "/api/overview")
-    assert status["stage_holder"] == {"kind": "release", "object_id": "rel_1", "initiator": "Офис", "waiting_for": None}
+    assert status["stage_holder"] == {"kind": "release", "object_id": "rel_1", "initiator": "Фабрика", "waiting_for": None}
     assert [(item["object_id"], item["waiting_for"]) for item in status["queue"]] == [
         (waiting, "stage"), (queued, "browser"),
     ]
@@ -237,7 +237,7 @@ def test_waiting_survives_restart_and_claim_checks_access(control, user, clients
     other = clients().login()
     db.execute("""
         INSERT INTO environments.stage_requests (kind, object_id, initiator, state)
-        VALUES ('rollback', 'rel_1', 'Офис', 'held')
+        VALUES ('rollback', 'rel_1', 'Фабрика', 'held')
     """)
     first = user.create()["first_run_id"]
     second = other.create()["first_run_id"]

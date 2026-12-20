@@ -69,7 +69,7 @@ export function utcTime(value: string, now?: number, seconds = false) {
   return `${sameDay ? '' : date.format(at) + ', '}${at.toISOString().slice(11, seconds ? 19 : 16)}`
 }
 
-export function officeUrl(value: string | undefined): string | null {
+export function factoryUrl(value: string | undefined): string | null {
   if (!value || /[\\\s]/.test(value) || !/^https?:\/\/[^/?#]/i.test(value)) return null
   try {
     const url = new URL(value)

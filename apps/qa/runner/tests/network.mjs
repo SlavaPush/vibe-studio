@@ -15,7 +15,7 @@ assert.equal(statfsSync('/tmp').type, 0x01021994)
 const origin = process.env.BASE_URL
 const other = origin === 'https://stage.test' ? 'demo-a.test' : 'stage.test'
 const destinations = [
-  other, 'example.com', 'host.docker.internal', 'postgres:5432', 'office.test', 'qa.test',
+  other, 'example.com', 'host.docker.internal', 'postgres:5432', 'factory.test', 'qa.test',
   '169.254.169.254', ...process.argv.slice(2),
 ]
 const client = await request.newContext({ proxy: { server: process.env.PROXY_SERVER }, timeout: 3000 })

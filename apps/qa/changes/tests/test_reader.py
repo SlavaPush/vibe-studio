@@ -130,7 +130,7 @@ class Fixture(unittest.TestCase):
 
 
 class Changes(Fixture):
-    def test_target_without_office_task(self):
+    def test_target_without_factory_task(self):
         result = self.read()
         self.assertTrue(result["diff_known"])
         self.assertIsNone(result["diff_reason"])
@@ -146,8 +146,8 @@ class Changes(Fixture):
         self.assertEqual(result["product"], "# Описание\n")
         json.dumps(result)
 
-    def test_office_fields_are_rejected(self):
-        for field in ("office_task", "url", "path", "repository"):
+    def test_factory_fields_are_rejected(self):
+        for field in ("factory_task", "url", "path", "repository"):
             with self.subTest(field):
                 self.assert_error("invalid_target", read_changes, self.target(**{field: "x"}), self.test_sha, self.repositories)
 
