@@ -1,5 +1,6 @@
-import type { Conclusion, EnvironmentName, Overview, Run, RunStatus, Task } from '@/api/types'
+import type { Comparison, Conclusion, EnvironmentName, Overview, Run, RunStatus, Task } from '@/api/types'
 import { shortSha } from '@/lib/labels'
+import { observedShas } from '@/lib/readiness'
 
 export const periods = { day: 'Сегодня', yesterday: 'Вчера', week: '7 дней', all: 'Вся история' }
 export const outcomes = {
@@ -14,14 +15,24 @@ export const outcomes = {
 export interface Filters {
   period: keyof typeof periods
   env: EnvironmentName | ''
+  sha: string
   status: RunStatus | ''
   result: keyof typeof outcomes | ''
 }
 
-export const defaultFilters: Filters = { period: 'day', env: '', status: '', result: '' }
+export const defaultFilters: Filters = { period: 'day', env: '', sha: '', status: '', result: '' }
 export const outcome = (run: Run) => run.conclusion ?? (run.status === 'cancelled' ? 'none' : 'pending')
 export const taskPath = (id: string) => `#/tasks/${encodeURIComponent(id)}`
 export const runPath = (run: Run) => `${taskPath(run.task_id)}/runs/${encodeURIComponent(run.id)}`
+export const buildPath = (sha: string) => `#/?sha=${encodeURIComponent(sha)}`
+export const buildFromPath = (hash: string) => /^#\/\?sha=([a-f0-9]{40})$/.exec(hash)?.[1]
+export const comparisonPath = (pair: Comparison) =>
+  `#/compare/${encodeURIComponent(pair.left_run_id)}/${encodeURIComponent(pair.right_run_id)}`
+
+export function comparisonFromPath(hash: string): Comparison | null {
+  const match = /^#\/compare\/(run_[A-Za-z0-9_-]{1,64})\/(run_[A-Za-z0-9_-]{1,64})$/.exec(hash)
+  return match ? { left_run_id: match[1], right_run_id: match[2] } : null
+}
 
 export function taskTitle(task: Task, overview: Overview) {
   const title = task.kind === 'saved'
@@ -36,14 +47,15 @@ export function runSelection(runs: Run[], filters: Filters, now: number) {
   const today = Math.floor(now / day) * day
   const start = { day: today, week: today - 6 * day, yesterday: today - day, all: -Infinity }[filters.period]
   const end = filters.period === 'yesterday' ? today - 1 : now
-  const scope = runs.filter((run) => {
+  const selected = runs.filter((run) => {
     const at = Date.parse(run.created_at)
     return at >= start && at <= end
       && (!filters.env || filters.env === run.target.environment)
-      && (!filters.status || filters.status === run.status)
+      && (!filters.sha || observedShas(run).includes(filters.sha))
   })
+  const scope = filters.status ? selected.filter((run) => run.status === filters.status) : selected
   const shown = filters.result ? scope.filter((run) => outcome(run) === filters.result) : scope
-  return { start, end, scope, shown }
+  return { start, end, selected, scope, shown }
 }
 
 const date = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', timeZone: 'UTC' })

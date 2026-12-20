@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiRequestError, asApiError, getReport } from '@/api/client'
-import type { Report, Run } from '@/api/types'
+import { ApiRequestError, asApiError, getReport, listPlans } from '@/api/client'
+import type { Plan, Report, Run } from '@/api/types'
 import { POLL_MS } from '@/lib/use-live'
 
 export interface ReportProps {
   run: Run
   tick: number
-  onLoaded: (report: Report) => void
+  onLoaded?: (report: Report) => void
 }
 
 export function useRunReport({ run, tick, onLoaded }: ReportProps) {
@@ -36,7 +36,7 @@ export function useRunReport({ run, tick, onLoaded }: ReportProps) {
         }
         setReport(value)
         setError(null)
-        notify.current(value)
+        notify.current?.(value)
         if (value.analysis?.explanation_state === 'pending') timer = setTimeout(reload, POLL_MS)
       },
       (failure: unknown) => {
@@ -51,4 +51,36 @@ export function useRunReport({ run, tick, onLoaded }: ReportProps) {
   }, [run.id, tick, again, reload])
 
   return { report, error, reload }
+}
+
+function useTaskPlans(task?: string) {
+  const [state, setState] = useState<{ task: string; plans?: Plan[]; error?: ApiRequestError }>()
+  const [again, setAgain] = useState(0)
+  useEffect(() => {
+    if (!task) return
+    let active = true
+    listPlans(task).then(
+      (plans) => { if (active) setState({ task, plans }) },
+      (failure: unknown) => {
+        const problem = asApiError(failure)
+        if (active && problem.status !== 401) setState({ task, error: problem })
+      },
+    )
+    return () => { active = false }
+  }, [task, again])
+  return { ...(state?.task === task && state), reload: () => setAgain((value) => value + 1) }
+}
+
+export function useRunPlans(left?: Run | null, right?: Run | null) {
+  const first = left?.task_id ?? right?.task_id
+  const a = useTaskPlans(first)
+  const b = useTaskPlans(right?.task_id !== first ? right?.task_id : undefined)
+  return (run: Run) => {
+    const { plans, error, reload } = run.task_id === first ? a : b
+    const plan = plans?.find((item) => item.task_id === run.task_id && item.version === run.plan_version && item.status === 'approved')
+    return {
+      plan, reload, loading: !plans && !error,
+      error: error ?? (plans && !plan ? new ApiRequestError(0, 'plan_missing', 'Подтверждённый план запуска не найден.') : null),
+    }
+  }
 }

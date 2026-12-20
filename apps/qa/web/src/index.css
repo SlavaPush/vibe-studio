@@ -160,32 +160,32 @@
   .textlink { color: var(--brand); min-height: 2rem }
   .textlink:hover { color: var(--brand-hover) }
   .textlink .icon { width: 1rem; height: 1rem }
-  .breadcrumb { margin-bottom: .85rem }
+  .breadcrumb { margin-bottom: .85rem; flex-wrap: wrap }
   .breadcrumb a { font-weight: 560 }
   .breadcrumb a .icon { width: 1rem }
   .detail-title h1 { font-size: clamp(1.75rem,2.15vw,2rem) }
   .detail-title .meta { font-size: .9rem }
-  .board { display: grid; grid-template-columns: minmax(0, 2.22fr) minmax(21.5rem,1fr); grid-template-areas: "focus context" "listing side"; gap: var(--gap) }
+  .board { display: grid; grid-template-columns: minmax(0, 2.22fr) minmax(21.5rem,1fr); grid-template-areas: "readiness context" "focus side" "listing side"; gap: var(--gap) }
   .board.detail { grid-template-areas: none; align-items: start }
   .column { display: grid; gap: var(--gap); min-width: 0 }
   .panel { min-width: 0; background: var(--paper); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow) }
-  .pad,.attention,.context,.side { padding: var(--pad) }
+  .pad,.attention,.side { padding: var(--pad) }
   .sectionhead { flex-wrap: wrap }
   .sectionhead h2 { font-size: 1.16rem }
   .sectionhead + p { margin-top: .8rem }
   .focus { grid-area: focus }
-  .context { grid-area: context }
+  .context { grid-area: context; align-content: start }
   .listing { grid-area: listing }
   .side { grid-area: side; align-self: start }
-  .attention { padding-block: 1.38rem 1.14rem; background: var(--attention); border-color: var(--amber-edge) }
+  .attention { padding-block: 1rem; background: var(--attention); border-color: var(--amber-edge) }
   .attention.quiet { background: var(--paper); border-color: var(--line) }
   .flag { font-size: .9rem; gap: .48rem; color: var(--amber); letter-spacing: 0; font-weight: 640 }
   .flag .icon { stroke-width: 1.85 }
   .flagrow { flex-wrap: wrap }
   .flagrow .meta { color: var(--amber-ink) }
-  .attention h3 { font-size: 1.38rem; line-height: 1.32; letter-spacing: -.026em; margin: 1.1rem 0 .35rem }
+  .attention h3 { font-size: 1.09rem; line-height: 1.32; letter-spacing: -.026em; margin: .5rem 0 .18rem }
   .attention p { color: var(--amber-ink); font-size: .94rem }
-  .attention .textlink,.attention .btn { margin-top: 1.05rem }
+  .attention .textlink,.attention .btn { margin-top: .28rem }
   .attention.quiet p,.quiet .flag { color: var(--body) }
   .tally { font-size: .8125rem; line-height: 1.2; border-radius: 1rem; background: var(--amber-bg); justify-content: center; padding: .18rem .43rem }
   .signal { display: inline-flex; width: fit-content; max-width: 100%; gap: .34rem; font-size: .8rem; font-weight: 575; border-radius: .44rem; line-height: 1.4; padding: .24rem .5rem; text-align: left }
@@ -228,11 +228,13 @@
   .sample-range { gap: .2rem 1rem; margin-top: .48rem; color: var(--muted); font-size: .815rem; justify-content: space-between }
   .sample-range > span { text-wrap: pretty }
   .sample-range #range { color: var(--body) }
-  .runs .filters { display: grid; grid-template-columns: minmax(0,1.06fr) minmax(0,.99fr) minmax(0,1.11fr) minmax(0,1.24fr) auto; align-items: end; margin: .88rem 0 .8rem }
+  .runs .filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)) auto; align-items: end; margin: .88rem 0 .8rem }
   .runs .select select { width: 100%; min-width: 0 }
   .caption { display: block; color: var(--body); font-size: .818rem; font-weight: 550; margin-bottom: .3rem }
   .runs .textlink { font-size: .82rem; min-height: 2.25rem; margin-left: .5rem }
-  .runs button:disabled { color: var(--muted); font-weight: 460; cursor: default; text-decoration: none }
+  .textlink:disabled,.inline-action:disabled { color: var(--muted); font-weight: 460; cursor: default; text-decoration: none }
+  .runs .compare-link { margin: .4rem var(--pad) }
+  .runs [data-label="Среда"] .summary { max-width: 7rem; white-space: normal; font-size: .79rem }
   .outcomes { gap: .45rem; margin-bottom: 1rem; scroll-margin: .75rem }
   .outcomes button { display: inline-flex; min-height: 2.1rem; gap: .46rem; align-items: center; justify-content: center; padding: .23rem .54rem; border-radius: .55rem; border: 1px solid transparent; background: var(--shade); color: var(--body); font-size: .833rem; font-weight: 480 }
   .outcomes strong { font-weight: 655; font-variant-numeric: tabular-nums; color: var(--ink) }
@@ -325,27 +327,132 @@
   .copyline > div { display: flex; justify-content: space-between; align-items: center; gap: .5rem }
   .copyline code { overflow-wrap: anywhere }
   .copyline + .copyline { margin-top: .4rem }
+  .toolbar { display: grid; grid-template-columns: .83fr 1.18fr 1fr 1fr auto; align-items: end; gap: 1rem; margin-bottom: var(--gap) }
+  .toolbar .textlink,.toolbar .btn,.toolbar select { min-height: 2.5rem }
+  .toolbar .btn { padding-block: .45rem }
+  .readiness { grid-area: readiness; display: flex; flex-direction: column; container-type: inline-size; scroll-margin-block: 1rem }
+  .readiness:has(.segments) { justify-content: space-between }
+  .readiness > .meta,.readiness .unavailable > .meta { margin-top: .45rem }
+  .readiness > .back-to-all { margin: -.4rem 0 .32rem; font-size: .86rem }
+  .readiness:has(.environment-run) > .meta { margin-bottom: .95rem }
+  .environment-run { display: grid; grid-template-columns: 12.2rem minmax(0,1fr) auto auto; grid-template-areas: "title result when link" "sha why why link"; gap: .48rem 1rem; align-items: center; padding-block: 1.18rem; border-top: 1px solid var(--line) }
+  .environment-run:last-child { padding-bottom: 0 }
+  .environment-run h3 { grid-area: title; display: flex; align-items: center; gap: .5rem; font-size: 1.08rem }
+  .environment-run h3 .icon { color: var(--muted) }
+  .environment-run .commit { grid-area: sha; align-self: start; font-size: .86rem; color: var(--body) }
+  .environment-run .commit span { display: block; margin-top: .32rem; font-size: .82rem; color: var(--muted) }
+  .environment-run .result { grid-area: result; font-size: .87rem }
+  .environment-run .reason { grid-area: why; font-size: .91rem; min-width: 0 }
+  .environment-run .reason strong { display: block; text-wrap: balance }
+  .environment-run .reason p { margin-top: .18rem }
+  .environment-run .summary { grid-area: when }
+  .environment-run .textlink { grid-area: link }
+  @media (min-width: 67.001rem) {
+    .board:has(.environment-run) { grid-template-areas: "readiness context" "focus context" "listing side" }
+  }
+  @container (max-width: 44rem) {
+    .environment-run { grid-template-columns: 11rem auto 1fr; grid-template-areas: "title result when" "sha why why" "sha link link"; gap: .4rem .65rem }
+    .environment-run .summary { justify-self: end }
+  }
+  @container (max-width: 33rem) {
+    .environment-run { grid-template-columns: 1fr auto; grid-template-areas: "title result" "sha sha" "why why" "when link"; gap: .3rem .42rem; padding-block: .85rem .52rem }
+    .environment-run h3 { font-size: 1rem }
+    .environment-run .summary,.environment-run .commit { font-size: .79rem; justify-self: start }
+    .environment-run .commit span { display: inline-block; margin: 0 0 0 .45rem; font-size: inherit }
+    .environment-run .reason { font-size: .875rem }
+    .environment-run .result,.environment-run .textlink { justify-self: end }
+  }
+  .selection { display: grid; gap: .28rem; margin-top: 1.16rem }
+  .selection h3 { font-size: 1.26rem; letter-spacing: -.024em }
+  .selection + .textlink { margin-top: .33rem }
+  .plan,.metrics,.case { border-top: 1px solid var(--line); padding-top: 1rem; margin-top: .95rem }
+  .plan > .meta { gap: .2rem .9rem }
+  .segments { display: grid; position: relative; grid-template-columns: .9fr .85fr 1.62fr 1.2fr; gap: .42rem; padding-top: 2.25rem; margin-bottom: .15rem }
+  .segments button { display: flex; gap: .4rem; align-items: center; border-radius: .55rem; padding: .5rem .32rem; color: var(--body); font-size: .865rem; line-height: 1.25; font-weight: 540 }
+  .segments .bar { position: absolute; top: .12rem; padding: .5rem .09rem; cursor: pointer }
+  .segments .bar::before { content: ""; display: block; height: .88rem; background: var(--chart); border-radius: .24rem }
+  .segments strong { color: var(--chart); line-height: 1.1; font-size: 1.48rem; letter-spacing: -.04em }
+  .segments .icon { width: 1rem; height: 1rem; color: var(--chart); stroke-width: 1.9 }
+  .segments button:disabled { cursor: default }
+  .segments button:disabled strong { color: var(--muted) }
+  .segments button:hover:enabled,.segments button:focus-visible { background: var(--shade) }
+  .segments button:hover .bar::before,.segments button:focus-visible .bar::before { outline: 2px solid var(--chart) }
+  [data-segment=passed] { --chart: var(--green) }
+  [data-segment=failed] { --chart: var(--red) }
+  [data-segment=unreliable] { --chart: var(--amber) }
+  [data-segment=pending] { --chart: var(--muted) }
+  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 1.1rem }
+  .metrics > div + div { padding-left: 1.3rem; border-left: 1px solid var(--line) }
+  .metrics h3 { display: flex; align-items: baseline; gap: .15rem .6rem; flex-wrap: wrap; font-size: .89rem; letter-spacing: 0 }
+  .metrics strong { font-size: 1rem; letter-spacing: -.02em }
+  .metrics p { margin-top: .25rem; color: var(--muted); font-size: .85rem }
+  .sample .meta { margin: .36rem 0 .8rem }
+  .pair-line { display: flex; gap: .56rem; align-items: center; flex-wrap: wrap }
+  .sample .pair-line { padding-block: .4rem }
+  .sample .signal { margin-left: auto }
+  .sample code { font-size: .815rem; color: var(--muted) }
+  .sample .note { margin: .55rem 0; font-size: .855rem }
+  .letter { display: inline-grid; place-items: center; height: 1.75rem; width: 1.75rem; color: var(--brand); background: var(--accent); border-radius: .49rem; font-size: .88rem; font-weight: 650 }
+  .sample .textlink,.compared .textlink { margin-top: .55rem }
+  .pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1rem }
+  .pair > * { min-width: 0 }
+  .compared h3 { margin: .85rem 0 .3rem }
+  .compared h2 { font-size: 1.14rem }
+  .textlink.jump { display: none }
+  #results-title { scroll-margin-top: 1rem }
+  .conditions { margin-top: .8rem; table-layout: fixed; width: 100%; text-align: left; color: var(--body); font-size: .9rem }
+  .conditions td,.conditions th { border-block-start: 1px solid var(--line); padding: .56rem; vertical-align: top }
+  .changes { display: flex; flex-wrap: wrap; gap: .2rem; background: var(--shade); border-radius: .6rem; padding: .22rem }
+  .changes button { padding: .37rem .75rem; color: var(--muted); font-size: .865rem; font-weight: 560; border-radius: .46rem }
+  .changes button[aria-pressed=true] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 4px #10244424,0 0 0 1px #10244408 }
+  .compare-results .outcomes { padding: 0; margin-top: .75rem }
+  .compare-results .outcomes button { border-color: var(--line) }
+  .case > summary { font-size: .98rem; scroll-margin-block: 5rem }
+  .case > summary .signal { flex-shrink: 0 }
+  .case > p,.case > .pair,.case .discrepancy { margin-top: .8rem }
+  .case .discrepancy,.dialogbody .case .discrepancy { padding: 1rem; background: var(--shade); border: 0; box-shadow: none }
+  .case .comparison { background: var(--paper); padding: .78rem .88rem; gap: .6rem }
+  .case .comparison strong,.case h2 { font-size: 1rem }
+  .case .proofs,.case .fold { margin-top: .6rem }
+  .case .proofs { padding-top: .6rem; border-color: var(--line) }
+  .case .proofs .tile { background: var(--paper) }
+  .case .file { font-size: .86rem; padding-block: .35rem }
+  .case .proofs p { font-size: .81rem }
+  .dialogbody > .case { margin: 0 }
+  .btn:disabled { opacity: .65; cursor: not-allowed }
+  @container (max-width: 46rem) {
+    .segments { grid-template-columns: repeat(2,minmax(0,1fr)) }
+    .segments strong { margin-left: auto }
+  }
+  @container (max-width: 21rem) {
+    .segments button { font-size: .79rem; gap: .32rem }
+    .segments strong { font-size: 1.16rem }
+  }
+  @container (max-width: 19rem) {
+    .segments button .icon { display: none }
+    .metrics { grid-template-columns: minmax(0,1fr) }
+    .metrics > div + div { padding: 0; border: 0 }
+  }
   .runs { container-type: inline-size }
   @container (max-width: 52.5rem) {
     .runs .select select { padding-inline: .55rem 1.45rem }
     .runs .select .icon:first-child { display: none }
     .select .icon:last-child { right: .4rem }
   }
-  @container (max-width: 46.5rem) {
-    .runs .filters { grid-template-columns: 1fr .96fr 1.13fr 1.24fr }
-    .runs .filters .textlink { grid-column: 1/-1; margin-left: 0 }
-  }
   @media(max-width: 76rem) {
     :root { --pad: 1.22rem; --gap: 1.12rem }
     .wrap { width: calc(100% - 3rem) }
     .board { grid-template-columns: minmax(0,1fr) 20rem }
-    .attention h3 { font-size: 1.23rem }
+    .toolbar { gap: .67rem }
     .records th,.records td { padding-inline: .4rem }
     .env { gap: .57rem }
     .filters { gap: .4rem }
   }
   @media(max-width: 67rem) {
-    .board:not(.detail) { grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-areas: "focus context" "listing listing" "side side" }
+    .board:not(.detail) { grid-template-columns: minmax(0,1fr); grid-template-areas: "readiness" "context" "focus" "listing" "side" }
+    .context:has(.sample) { grid-template-columns: repeat(2,minmax(0,1fr)) }
+    .toolbar { grid-template-columns: repeat(3,minmax(0,1fr)) auto }
+    .toolbar .textlink { display: none }
     .side .queue { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1.25rem }
     .side .queue li { padding-bottom: 0 }
     .side .track::after { display: none }
@@ -370,7 +477,35 @@
   }
   @media(max-width: 46rem) {
     :root { --pad: 1.05rem; --gap: 1rem; --r: .84rem }
-    .board:not(.detail) { grid-template-columns: minmax(0,1fr); grid-template-areas: "focus" "context" "listing" "side" }
+    .context:has(.sample),.pair { grid-template-columns: minmax(0,1fr) }
+    .textlink.jump { display: flex; text-align: left; padding: .55rem .75rem; background: var(--accent) }
+    .toolbar { grid-template-columns: .86fr 1.14fr; gap: .47rem .7rem }
+    .toolbar .btn { width: 100%; font-size: .83rem; gap: .4rem; padding-inline: .52rem }
+    .toolbar .btn,.toolbar select,.changes button,.segments button { min-height: 2.75rem }
+    .toolbar .btn .icon { width: 1rem }
+    .readiness > .meta,.plan .meta { gap: .18rem .4rem; font-size: .8rem }
+    .readiness:has(.environment-run) > .meta { margin-bottom: .6rem; font-size: .785rem }
+    .readiness > .back-to-all { margin-block: -.6rem .3rem }
+    .readiness .sectionhead { gap: .3rem }
+    .readiness .sectionhead h3 { font-size: .92rem }
+    .selection { margin-top: .7rem; gap: .18rem }
+    .selection .meta { font-size: .785rem }
+    .selection h3 { font-size: 1.065rem }
+    .selection p { font-size: .88rem }
+    .selection + .textlink { margin-top: 0 }
+    .plan,.metrics,.case { padding-top: .75rem; margin-top: .5rem }
+    .segments button { border: 1px solid var(--line); padding: .4rem .3rem }
+    .segments .icon { width: .9rem }
+    .metrics { gap: .65rem }
+    .metrics h3 { font-size: .85rem }
+    .metrics p { font-size: .8rem }
+    .metrics > div + div { padding-left: .7rem }
+    .case > summary { font-size: .9rem; display: grid; grid-template-columns: minmax(0,1fr) auto }
+    .case > summary .signal { grid-row: 2 }
+    .case > summary::after { grid-area: 1/2/3/3 }
+    .dialogbody .case .discrepancy,.case .discrepancy { padding: .75rem }
+    .case .comparison { font-size: .85rem; padding: .65rem; gap: .42rem }
+    .case .comparison strong { font-size: .93rem }
     #header { display: grid; grid-template-columns: minmax(0,1fr) auto auto; grid-template-areas: "brand theme profile" "connection theme profile" "nav nav nav"; gap: 0 .5rem; padding-top: .5rem }
     nav { grid-area: nav; gap: 0; margin-top: .2rem }
     nav a { flex: 1; align-items: center; justify-content: center; min-height: 2.8rem; font-size: .97rem }
@@ -397,7 +532,7 @@
     .breadcrumb a,.breadcrumb button { min-height: 2.75rem }
     .flagrow { gap: .7rem }
     .attention { padding-block: 1rem .72rem }
-    .attention h3 { margin-top: .72rem; font-size: 1.22rem }
+    .attention h3 { margin-top: .72rem; font-size: 1.1rem }
     .attention p { font-size: .925rem }
     .attention .textlink { margin-top: .35rem }
     .attention .btn { margin: .9rem 0 .25rem }
@@ -470,7 +605,8 @@
     .stamp { font-size: .8rem }
     .caption { font-size: .78rem; line-height: 1.32 }
     .runs .filters { gap: .5rem .42rem }
-    .runs .control:nth-child(3),.runs .control:nth-child(4) { grid-column: 1/-1 }
+    .toolbar { grid-template-columns: repeat(2,minmax(0,1fr)) }
+    .toolbar .btn .icon { display: none }
     .outcomes button { font-size: .795rem; padding: .32rem .38rem }
     .topline .btn { margin-top: .3rem }
     .env .tile,.file .tile { display: none }

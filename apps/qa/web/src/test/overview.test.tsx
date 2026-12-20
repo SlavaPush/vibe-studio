@@ -39,7 +39,7 @@ describe('обзор проверок', () => {
     render(<App />)
     const region = await screen.findByRole('region', { name: 'Последние запуски' })
     const list = within(region)
-    const selector = (name: string) => list.getByRole('combobox', { name })
+    const selector = (name: string) => screen.getByRole('combobox', { name })
     const result = selector('Результат')
     const status = selector('Состояние запуска')
     expect(list.getByText('Показано 6 из 6')).toBeVisible()
@@ -84,14 +84,30 @@ describe('обзор проверок', () => {
     const user = userEvent.setup()
     render(<App />)
     const list = within(await screen.findByRole('region', { name: 'Последние запуски' }))
-    await user.selectOptions(list.getByLabelText('Период'), 'all')
+    await user.selectOptions(screen.getByLabelText('Период'), 'all')
     expect(list.getByText('Показано 2 из 2')).toBeVisible()
-    await user.click(screen.getByRole('link', { name: 'Разобрать расхождение' }))
+    await user.click(screen.getByRole('link', { name: 'Открыть отчёт о сбое' }))
     expect(await screen.findByRole('heading', { name: 'О проверке' })).toBeVisible()
     expect(window.location.hash).toBe(runPath(base))
     await user.click(screen.getByRole('link', { name: 'Все проверки' }))
     expect(await screen.findByRole('combobox', { name: 'Период' })).toHaveValue('all')
     expect(screen.getByText('Показано 2 из 2')).toBeVisible()
+  })
+
+  it('оставляет основание сбоя без повторения статуса и не называет сбоем отсутствие заключения', async () => {
+    const failed = { ...base, reasons: ['Тест не пройден.', 'Утверждение a6 нарушено в двух попытках.'] }
+    const api = setup([failed])
+    render(<App />)
+    const issue = await screen.findByRole('link', { name: 'Открыть отчёт о сбое' })
+    expect(issue).toHaveAttribute('href', runPath(failed))
+    expect(screen.getByText('Не пройден · Утверждение a6 нарушено в двух попытках.')).toBeVisible()
+    const blocked = { ...base, id: 'run_unknown', conclusion: 'blocked' as const, reasons: ['retry_missing'] }
+    api.on('GET /api/runs', [blocked])
+    api.stream('/api/events').send({ event_id: 51, seq: 1, type: 'run_changed', object_id: blocked.id,
+      task_id: blocked.task_id, at: blocked.finished_at!, status: blocked.status, actor: null, detail: '' })
+    await screen.findByText(/Для заключения нужна вторая попытка/)
+    expect(screen.queryByRole('link', { name: 'Открыть отчёт о сбое' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'Открыть отчёт' })).toHaveAttribute('href', runPath(blocked))
   })
 
   it('показывает ответственного за задачу без запуска и открывает её по названию', async () => {
@@ -163,7 +179,7 @@ describe('обзор проверок', () => {
     })
     api.stream('/api/events').end()
     await waitFor(() => expect(api.count(route)).toBe(2))
-    await user.click(screen.getByRole('link', { name: 'Разобрать расхождение' }))
+    await user.click(screen.getByRole('link', { name: 'Открыть отчёт о сбое' }))
     expect(await screen.findByRole('button', { name: 'Новый запуск' })).toBeEnabled()
     expect(screen.getByText('На связи')).toBeVisible()
     const reads = api.count('GET /api/runs')

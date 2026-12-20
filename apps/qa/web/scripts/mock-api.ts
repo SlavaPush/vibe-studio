@@ -236,8 +236,8 @@ export function mockApi(): Plugin {
       return send(res, 200, [...state.runs].reverse().filter((run) => !taskId || run.task_id === taskId))
     }
 
-    const task = /^\/api\/tasks\/([^/]+)(\/events)?$/.exec(url.pathname)
-    const events = url.pathname === '/api/events' || task?.[2]
+    const task = /^\/api\/tasks\/([^/]+)(\/events|\/plans)?$/.exec(url.pathname)
+    const events = url.pathname === '/api/events' || task?.[2] === '/events'
     if (req.method === 'GET' && events) {
       const taskId = task ? decodeURIComponent(task[1]) : null
       const cursor = Number(req.headers['last-event-id'] ?? url.searchParams.get('after') ?? 0)
@@ -261,7 +261,16 @@ export function mockApi(): Plugin {
     }
     if (route.startsWith('GET /api/tasks/') && task) {
       const found = state.tasks.find((item) => item.id === decodeURIComponent(task[1]))
-      return found ? send(res, 200, found) : apiError(res, 404, 'not_found', 'Объект не найден.')
+      if (!found) return apiError(res, 404, 'not_found', 'Объект не найден.')
+      if (task[2] === '/plans') {
+        const plans = examples.Plan.filter((plan: Json) => plan.task_id === found.id)
+        return send(res, 200, plans.map((plan: Json) => {
+          const approval = state.events.find((event) => event.type === 'plan_changed' && event.status === 'approved'
+            && event.object_id === `${found.id}/${plan.version}`)
+          return approval ? { ...plan, status: 'approved', approved_by: approval.actor, approved_at: approval.at } : plan
+        }))
+      }
+      return send(res, 200, found)
     }
     if (route === 'POST /api/tasks') {
       return idempotent(req, res, who, url.pathname, (body) => {

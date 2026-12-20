@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
-import type { EnvironmentName, Overview, Run, StageRequest, Task } from '@/api/types'
+import { ENVIRONMENTS, type EnvironmentName, type Overview, type Run, type StageRequest, type Task } from '@/api/types'
 import { Icon } from '@/components/Icon'
-import type { HistoryData } from '@/components/RunHistory'
+import { BuildLink, type HistoryData } from '@/components/RunHistory'
 import { CopyLine, Dialog } from '@/components/Workspace'
 import { describeRequest, reasonText } from '@/lib/describe'
 import { runPath, taskPath, taskTitle, utcTime } from '@/lib/history'
@@ -12,14 +12,17 @@ interface OverviewProps {
   name: (run: Run) => string
 }
 
+const availability = { ...ENVIRONMENT_STATUS, ready: 'Можно запускать' }
+
 function runIssue(run: Run, name: string) {
   const retry = run.conclusion === 'blocked' && run.reasons.includes('retry_missing')
+  const details = run.reasons.filter((item) => run.conclusion !== 'fail' || item !== 'Тест не пройден.')
   const reason = retry
     ? 'Первая попытка не прошла. Для заключения нужна вторая попытка.'
-    : [run.conclusion && CONCLUSION[run.conclusion], ...run.reasons.map(reasonText)].filter(Boolean).join(' · ')
+    : [run.conclusion && CONCLUSION[run.conclusion], ...details.map(reasonText)].filter(Boolean).join(' · ')
   return {
     path: runPath(run), target: run.target, at: run.finished_at ?? run.created_at, title: name, reason,
-    action: retry || run.conclusion === 'fail' ? 'Разобрать расхождение' : 'Открыть отчёт',
+    action: run.conclusion === 'fail' ? 'Открыть отчёт о сбое' : 'Открыть отчёт',
   }
 }
 
@@ -81,12 +84,13 @@ export function Attention({ data, name }: OverviewProps) {
 
 export function Environments({ data, onFilter }: { data: HistoryData; onFilter: (name: EnvironmentName) => void }) {
   const [selected, setSelected] = useState<EnvironmentName>()
-  const environments = data.overview.environments.toSorted((a, b) => a.environment.localeCompare(b.environment))
+  const environments = data.overview.environments.toSorted((a, b) => ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment))
   const active = environments.find((env) => env.environment === selected)
   const checked = environments[0]?.checked_at
-  const common = checked && environments.every((env) => env.checked_at === checked)
+  const common = checked && environments.every((env) => env.checked_at &&
+    Math.floor(Date.parse(env.checked_at) / 60_000) === Math.floor(Date.parse(checked) / 60_000))
   return (
-    <section className="panel context environments" aria-labelledby="environments-title">
+    <section className="panel pad environments" aria-labelledby="environments-title">
       <div className="sectionhead">
         <h2 id="environments-title">Среды</h2>
         {common && <span className="summary">Проверены в {utcTime(checked, data.now)} UTC</span>}
@@ -106,16 +110,17 @@ export function Environments({ data, onFilter }: { data: HistoryData; onFilter: 
             {!common && <span>{item.checked_at ? `${utcTime(item.checked_at, data.now)} UTC` : 'Нет замера'}</span>}
           </span>
           <span className={`signal ${item.status === 'ready' ? 'good' : 'warn'}`}>
-            <Icon name={item.status === 'ready' ? 'good' : 'alert'} />{ENVIRONMENT_STATUS[item.status]}
+            <Icon name={item.status === 'ready' ? 'good' : 'alert'} />{availability[item.status]}
           </span>
           <Icon name="next" />
         </button>
       ))}
       {active && (
         <Dialog title={`Среда ${active.environment}`} open onClose={() => setSelected(undefined)}>
-          <p>{ENVIRONMENT_STATUS[active.status]} · {active.target && `Версия ${active.target.version_no} · `}{formatTime(active.checked_at)}</p>
+          <p>{availability[active.status]} · {active.target && `Версия ${active.target.version_no} · `}{formatTime(active.checked_at)}</p>
           <CopyLine label="Ожидаемый SHA" value={active.target?.commit_sha ?? null} />
           <CopyLine label="Фактический SHA" value={active.commit} />
+          {active.commit && <p>Все запуски сборки <BuildLink sha={active.commit} /></p>}
           <CopyLine label="Экземпляр приложения" value={active.instance} />
           <button className="textlink" onClick={(event) => {
             event.currentTarget.closest('dialog')?.close()

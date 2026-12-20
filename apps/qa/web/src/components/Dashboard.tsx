@@ -1,14 +1,16 @@
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { createTask, getOverview, listRuns, listTasks } from '@/api/client'
-import type { CreateSavedTask, CreateTextTask, EnvironmentName, Overview, Remaining, Run, Task, TaskExample } from '@/api/types'
+import type { Comparison, CreateSavedTask, CreateTextTask, EnvironmentName, Overview, Remaining, Run, Task, TaskExample } from '@/api/types'
 import { EnvironmentSelect, LoadProblem, StreamStatus } from '@/components/common'
 import { Icon } from '@/components/Icon'
 import { Attention, Environments, Runner } from '@/components/Overview'
-import { RunHistory, TaskHistory, type FilterProps, type HistoryData } from '@/components/RunHistory'
-import { Dialog, PageTitle } from '@/components/Workspace'
+import { Readiness } from '@/components/Readiness'
+import { ChoosePair, RunComparison, Sample, type ComparisonNavigation } from '@/components/RunComparison'
+import { OverviewFilters, RunHistory, TaskHistory, type FilterProps, type HistoryData } from '@/components/RunHistory'
+import { BackLink, Dialog, PageTitle } from '@/components/Workspace'
 import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui'
 import { readyTarget } from '@/lib/describe'
-import { defaultFilters, taskTitle, updatedAt } from '@/lib/history'
+import { comparisonPath, defaultFilters, runSelection, taskTitle, updatedAt } from '@/lib/history'
 import { formatTime, shortSha } from '@/lib/labels'
 import type { StreamSession, StreamState } from '@/lib/stream'
 import { useAction } from '@/lib/use-action'
@@ -39,15 +41,6 @@ function Limits({ overview }: { overview: Overview }) {
           <li>Сброс: {formatTime(limits.resets_at)}.</li>
           <li>{limits.paid_allowed ? 'Платные операции разрешены.' : 'Новые платные операции остановлены владельцем.'}</li>
         </ul>
-      )}
-      <h3 className="mt-3 text-sm font-medium">Покрытие каталога</h3>
-      {overview.coverage === null ? (
-        <Muted>Покрытие неизвестно: каталог сценариев не записан или пуст.</Muted>
-      ) : (
-        <p className="text-sm">
-          Проверенный тест есть у {overview.coverage.verified} из {overview.coverage.total} сценариев каталога{' '}
-          <span className="font-mono">{shortSha(overview.coverage.catalog_sha)}</span>.
-        </p>
       )}
     </div>
   )
@@ -236,40 +229,61 @@ const lastEventId = (data: HistoryData) => data.overview.last_event_id
 interface DashboardProps extends FilterProps, StreamSession {
   stream: StreamState
   onOpenTask: (task: Task) => void
+  build?: string
+  comparison: Comparison | null
+  navigation: ComparisonNavigation
 }
 
-export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, filters, setFilters }: DashboardProps) {
+export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, filters, setFilters, build, comparison, navigation }: DashboardProps) {
   const live = useLive(loadDashboard, { path: '/api/events', memory, cursor: lastEventId, onState, checkSession })
   const [creating, setCreating] = useState(false)
+  const [choosing, setChoosing] = useState(false)
+  const choose = () => setChoosing(true)
   const { data } = live
   const names = new Map(data?.tasks.map((task) => [task.id, taskTitle(task, data.overview)]))
   const name = (run: Run) => names.get(run.task_id) ?? `Проверка в ${run.target.environment} · ${shortSha(run.target.commit_sha)}`
   const writable = stream === 'open' && !live.error
+  const selection = data && !comparison && runSelection(data.runs, filters, data.now)
+  const sample = data?.overview.comparison
 
   return (
     <>
       <StreamStatus state={stream} />
-      <div className="topline">
+      {comparison && <BackLink />}
+      <div className={comparison ? 'topline detail-title' : 'topline'}>
         <div>
-          <PageTitle title="Проверки" />
-          {data && <div className="stamp">Обновлено · {updatedAt(data.now)}</div>}
+          <PageTitle key={comparison ? comparisonPath(comparison) : 'overview'} title={comparison ? 'Сравнение запусков' : 'Проверки'} />
+          {data && <div className="stamp">
+            {comparison && sample && comparisonPath(sample) === comparisonPath(comparison) && 'Сохранённый образец · '}
+            Обновлено · {updatedAt(data.now)}
+          </div>}
         </div>
-        {data && writable && (
+        {data && comparison ? (
+          <button className="btn" onClick={choose}><Icon name="compare" />Выбрать другую пару</button>
+        ) : data && writable && (
           <button className="btn solid" onClick={() => setCreating(true)}><Icon name="plus" />Новая проверка</button>
         )}
       </div>
       <LoadProblem error={live.error} hasData={data !== null} onRetry={live.refresh} />
       {data === null ? (
         !live.error && <p role="status" className="panel loading">Загрузка обзора…</p>
-      ) : (
+      ) : comparison ? (
+        <RunComparison data={data} comparison={comparison} name={name} navigation={navigation} />
+      ) : selection && (
         <>
+          <OverviewFilters data={data} filters={filters} setFilters={setFilters} choose={choose} />
           <div className="board">
+            <Readiness data={data} selected={selection.selected} filters={filters} setFilters={setFilters} name={name}
+              outdated={!!live.error || stream === 'lost' || stream === 'unavailable'} />
+            <div className="column context">
+              <Environments data={data} onFilter={(env) => {
+                setFilters({ ...defaultFilters, env })
+                document.querySelector<HTMLSelectElement>('.toolbar select[name="env"]')?.focus()
+              }} />
+              <Sample data={data} name={name} />
+            </div>
             <Attention data={data} name={name} />
-            <Environments data={data} onFilter={(env) => {
-              setFilters({ ...defaultFilters, env })
-              document.querySelector<HTMLSelectElement>('.runs select[name="env"]')?.focus()
-            }} />
-            <RunHistory data={data} filters={filters} setFilters={setFilters} name={name} />
+            <RunHistory data={data} filters={filters} setFilters={setFilters} name={name} choose={choose} selection={selection} build={build} />
             <Runner data={data} name={name}><Limits overview={data.overview} /></Runner>
           </div>
           <TaskHistory {...data} />
@@ -282,6 +296,7 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
           </Dialog>
         </>
       )}
+      {choosing && data && <ChoosePair data={data} comparison={comparison} name={name} close={() => setChoosing(false)} />}
     </>
   )
 }
