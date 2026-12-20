@@ -17,7 +17,7 @@ from psycopg.types.json import Jsonb
 from apps.qa.changes import reader
 from apps.qa.changes.reader import ChangesError
 from apps.qa.changes.rules import select_checks
-from app import actions, explain, model_calls, queries
+from app import actions, explain, model_calls, publisher, queries
 from app.db import access_timeout, many, one
 from app.errors import Error
 from app.schemas import Plan
@@ -227,11 +227,13 @@ def prepare(context, target, test_sha):
 
 
 class Context:
-    def __init__(self, dsn, repositories, source, transport):
+    def __init__(self, dsn, repositories, source, transport, publishing=None):
         self.dsn = dsn
         self.repositories = repositories
         self.source = source
         self.transport = transport
+        self.publishing = publishing
+        self.deferred = {}
         self.mode = "mock" if isinstance(transport, httpx.MockTransport) else "live"
 
 
@@ -483,6 +485,31 @@ async def explanation(context, item):
                         await explain.fail(conn, item["run_id"], "internal_error")
 
 
+async def previews(context):
+    loop = asyncio.get_running_loop()
+    for run_id in [key for key, until in context.deferred.items() if until <= loop.time()]:
+        del context.deferred[run_id]
+    skipped = list(context.deferred)
+    try:
+        async with await connect(context.dsn) as conn:
+            await publisher.expire_stale(conn)
+            for _ in range(publisher.LIMIT):
+                item = await publisher.claim(conn, skipped)
+                if not item:
+                    return
+                skipped.append(item["run_id"])
+                try:
+                    await publisher.store(conn, item, await asyncio.to_thread(publisher.build_preview, context, item))
+                except Exception as error:
+                    context.deferred[item["run_id"]] = loop.time() + publisher.RETRY_SECONDS
+                    code = error.code if isinstance(error, publisher.Deferred) else type(error).__name__
+                    print(f"Просмотр публикации {item['run_id']} отложен: {code}.", file=sys.stderr)
+                    if conn.broken:
+                        return
+    except Exception as error:
+        print(f"Ошибка подготовки просмотров публикации: {type(error).__name__}", file=sys.stderr)
+
+
 async def serve(context, stop: asyncio.Event):
     async with await connect(context.dsn) as conn:
         if not (await one(conn, "SELECT pg_try_advisory_lock(hashtext('qa.planner')) AS free"))["free"]:
@@ -490,6 +517,7 @@ async def serve(context, stop: asyncio.Event):
         await conn.execute("UPDATE qa.tasks SET lease_until = NULL WHERE lease_until IS NOT NULL AND status = 'planning'")
         jobs = {}
         explaining = {}
+        previewing = None
         next_check = 0
         loop = asyncio.get_running_loop()
         try:
@@ -500,6 +528,8 @@ async def serve(context, stop: asyncio.Event):
                         await explain.recover(conn, explaining)
                         await check_waiting(conn)
                         await finish_cancellations(conn)
+                        if context.publishing and (previewing is None or previewing.done()):
+                            previewing = asyncio.create_task(previews(context))
                         next_check = loop.time() + CHECK_SECONDS
                     await renew(conn, jobs)
                     for task_id in [key for key, (_, running) in jobs.items() if running.done()]:
@@ -522,7 +552,7 @@ async def serve(context, stop: asyncio.Event):
                 except TimeoutError:
                     pass
         finally:
-            running = [task for _, task in jobs.values()] + list(explaining.values())
+            running = [task for _, task in jobs.values()] + list(explaining.values()) + ([previewing] if previewing else [])
             for task in running:
                 task.cancel()
             await asyncio.gather(*running, return_exceptions=True)
@@ -606,10 +636,11 @@ def main():
     try:
         repositories = reader.Repositories.from_environment()
         source = reader.source_from_environment()
-    except ChangesError as exc:
+        publishing = publisher.settings()
+    except (ChangesError, ValueError) as exc:
         parser.error(str(exc))
     transport = mock_transport(load_mock(args.mock_answers)) if args.mock_answers else None
-    context = Context(dsn, repositories, source, transport)
+    context = Context(dsn, repositories, source, transport, publishing)
 
     async def run():
         stop = asyncio.Event()

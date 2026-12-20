@@ -7,7 +7,7 @@ from apps.qa.runner import files, verdict
 from apps.qa.runner.catalog import SCENARIOS
 from app.db import access_timeout, many, one
 from app.errors import Error
-from app.schemas import EnvironmentStatus, Overview, Report, Run, Task
+from app.schemas import EnvironmentStatus, Overview, Preview, Publication, Report, Run, Task
 
 TASKS = """
     SELECT t.id, jsonb_build_object('id', t.author_id, 'display_name', t.author_name) AS author,
@@ -315,6 +315,79 @@ async def report(conn, run_id):
         timing={"queue_ms": row["queue_ms"], "generation_ms": unmeasured, "execution_ms": row["execution_ms"],
                 "human_wait_ms": unmeasured},
     )
+
+
+PUBLICATION_SOURCE = """
+    FROM qa.runs r JOIN qa.tasks k ON k.id = r.task_id JOIN qa.tests t ON t.id = r.test_id
+    JOIN qa.plans p ON p.task_id = t.task_id AND p.version = t.plan_version
+    LEFT JOIN qa.verifications v ON v.task_id = t.task_id AND v.plan_version = t.plan_version
+                                AND v.file_sha256 = t.file_sha256
+"""
+PUBLISHABLE = """
+    r.status = 'finished' AND k.kind = 'text' AND k.status = 'ready' AND k.test_id = t.id AND t.content IS NOT NULL
+    AND t.status = 'verified' AND t.structure_ok AND t.review_ok AND v.structure_ok AND v.review_ok
+    AND p.status = 'approved' AND r.file_sha256 = t.file_sha256
+"""
+PREVIEW_FIELDS = ("run_id", "base_sha", "file_sha256", "path", "diff_sha256", "diff", "commit_sha", "commit_message",
+                  "pr_title", "pr_body", "existing_url")
+PUBLICATIONS = """
+    SELECT b.id, b.version, b.task_id, b.run_id,
+           jsonb_build_object('id', b.initiator_id, 'display_name', b.initiator_name) AS initiator,
+           b.created_at, b.updated_at, b.status, b.branch, v.report_url, b.pr_url, b.pr_status, b.ci_status,
+           b.reason, to_jsonb(v) AS preview
+    FROM qa.publications b JOIN qa.previews v ON v.id = b.preview_id
+"""
+
+
+async def publishable(conn, run_id):
+    row = await one(conn, f"SELECT coalesce(({PUBLISHABLE}), false) AS allowed {PUBLICATION_SOURCE} WHERE r.id = %s",
+                    (run_id,))
+    if not row:
+        raise Error("not_found")
+    if not row["allowed"]:
+        raise Error("decision_not_allowed")
+
+
+async def current_preview(conn, run_id):
+    row = await one(conn, """
+        SELECT v.* FROM qa.previews v JOIN qa.catalog c ON c.catalog_sha = v.base_sha WHERE v.run_id = %s
+    """, (run_id,))
+    if not row:
+        raise Error("preview_pending")
+    if row["status"] == "withheld":
+        raise Error("file_withheld")
+    texts = [row[key] for key in ("diff", "commit_message", "pr_title", "pr_body", "existing_url") if row[key]]
+    try:
+        for text in texts:
+            files.scan(text.encode())
+    except files.Refused:
+        raise Error("file_withheld") from None
+    if row["diff"] is not None and files.digest(row["diff"].encode()) != row["diff_sha256"]:
+        raise Error("file_withheld")
+    return row
+
+
+async def preview(conn, run_id):
+    await publishable(conn, run_id)
+    row = await current_preview(conn, run_id)
+    return Preview(**{key: row[key] for key in PREVIEW_FIELDS})
+
+
+def public_publication(row):
+    row["preview"] = {key: row["preview"][key] for key in PREVIEW_FIELDS}
+    return Publication(**row)
+
+
+async def publication(conn, publication_id):
+    row = await one(conn, PUBLICATIONS + " WHERE b.id = %s", (publication_id,))
+    if not row:
+        raise Error("not_found")
+    return public_publication(row)
+
+
+async def publications(conn, task_id):
+    rows = await many(conn, PUBLICATIONS + " WHERE b.task_id = %s ORDER BY b.created_at, b.id", (task_id,))
+    return [public_publication(row) for row in rows]
 
 
 async def evidence(conn, run_id, file_id):
