@@ -27,7 +27,7 @@ LEASE = "15 seconds"
 BACKOFF = "5 seconds"
 CHECK_SECONDS = 5
 TICK = 0.5
-MAX_TOKENS = 3000
+MAX_TOKENS = 12000
 TEXT_LIMIT = 1000
 VALUE_LIMIT = 200
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -42,6 +42,15 @@ SUPPORTED = (
     "Тёмная тема сохраняется после обновления вкладки.",
     "Список текстовых моделей совпадает с каталогом API.",
 )
+MODEL_CHOICES = {
+    "model-reload": re.compile(r"\b(?:обнов|перезагру)|\bf5\b"),
+    "model-session-boundary": re.compile(
+        r"\b(?:смен|друг|втор)\w*\s+(?:\w+\s+)?(?:пользовател|аккаунт)"
+        r"|\b(?:выход|вход)(?:а|е|ом)?\b|\b(?:выйти|войти)\b|\b(?:выйд|войд)"
+    ),
+}
+MODEL_QUESTION = "После какого действия проверять выбранную модель?"
+OPTION = re.compile(r"\b(?:перв|втор)|\b[12]\b")
 CHANGE_REASONS = (
     "commit_missing", "not_commit", "invalid_sha", "invalid_target", "catalog_missing", "catalog_invalid",
     "catalog_duplicate", "git_failed", "repository_invalid", "repository_not_registered",
@@ -79,15 +88,26 @@ SCHEMA = {
 }
 PROMPT = """Ты составляешь план проверки чата vibe-chat для QA Studio.
 Верни один объект по схеме.
-Поле kind = "question", если из текста и ответов автора нельзя определить ключевое действие или ожидаемый результат,
-либо текст подходит к нескольким сценариям каталога. Тогда question содержит один вопрос, options содержит от 2 до 6
-вариантов ответа из каталога и описания продукта, остальные массивы пусты, scenario_id = null.
-Поле kind = "unsupported", если проверку нельзя выразить операциями из operations или она оценивает качество ответа
-модели. Тогда question объясняет ограничение, остальные массивы пусты, scenario_id = null.
-Поле kind = "plan", если критерий однозначен. Тогда question = null и options пуст. criteria содержит от 1 до 5 критериев
-с уникальными id из строчных латинских букв, цифр, - и _. source равен text, answer или catalog. data содержит
-синтетические значения для теста, имена из строчных латинских букв, цифр и _. scenario_id равен идентификатору
-сценария каталога с trigger = task или rules, который проверяет задача, либо null для нового сценария.
+Ключевое действие и ожидаемый результат задаёт только автор: текст задачи, его ответы и правки в history. Каталог,
+описание продукта, список required и прежние редакции плана в history выбор автора не выражают. Сценарии из required
+выполняются в регрессе в любом случае, и это не означает, что автор выбрал их действие.
+Поле kind = "question", если из текста и ответов автора нельзя определить ключевое действие или ожидаемый результат.
+Так бывает, когда текст без названного действия подходит к нескольким сценариям каталога, в том числе к сценариям из
+required. Тогда question содержит один вопрос о недостающем действии или результате, options содержит от 2 до 6
+вариантов ответа из каталога и описания продукта, по одному на каждое подходящее действие, остальные массивы пусты,
+scenario_id = null. Не выбирай вариант за автора.
+Поле kind = "unsupported", если названную автором проверку нельзя выразить операциями из operations или она оценивает
+качество ответа модели. Тогда question объясняет ограничение, остальные массивы пусты, scenario_id = null.
+Поле kind = "plan", если из текста и ответов автора однозначно следуют ключевое действие и ожидаемый результат. Тогда
+question = null и options пуст. criteria содержит от 1 до 5 критериев с уникальными id из строчных латинских букв,
+цифр, - и _. source равен text, answer или catalog. Критерий содержит только условия из текста и ответов автора и из
+критерия выбранного сценария каталога, которые проверяются операциями из operations.
+Критерий сохраняет названные автором границы. Не добавляй сетевые запросы, ответы ассистента, состояние сервера
+и другие следствия, которых автор не называл.
+data содержит синтетические значения для операций: вводимый текст, подпись пункта, ожидаемое значение. Имена в data
+состоят из строчных латинских букв, цифр и _. Логины и пароли в data не добавляй: тестовых пользователей выдаёт
+исполнитель. scenario_id равен идентификатору сценария каталога с trigger = task или rules, который проверяет задача,
+либо null для нового сценария.
 additions может содержать только сценарии из candidates с непустым обоснованием reason.
 Убрать обязательную проверку нельзя. Не добавляй сценарии с trigger = separate_task."""
 
@@ -107,7 +127,20 @@ def compose(kind, text, options):
     return "\n".join(lines)
 
 
-def interpret(answer, changes, candidates, task_id):
+def mentions(text, groups):
+    return any(group.search((text or "").casefold()) for group in groups)
+
+
+def boundary_chosen(task):
+    groups = list(MODEL_CHOICES.values())
+    return mentions(task.text, groups) or any(
+        mentions(item.text, groups) or (item.action == "answer" and OPTION.search(item.text.casefold())
+                                        and all(mentions(item.question, [group]) for group in groups))
+        for item in task.history
+    )
+
+
+def interpret(answer, changes, candidates, task):
     kind = answer["kind"]
     if kind != "plan":
         options = [plain(option, VALUE_LIMIT) for option in answer["options"]]
@@ -140,11 +173,14 @@ def interpret(answer, changes, candidates, task_id):
         if exc.code == "addition_rejected":
             raise
         raise ChangesError("invalid_response", str(exc)) from None
+    if scenario in MODEL_CHOICES and set(MODEL_CHOICES) <= scenarios.keys() and not boundary_chosen(task):
+        options = [plain(scenarios[name]["title"], VALUE_LIMIT) for name in MODEL_CHOICES]
+        return {"kind": "question", "question": compose("question", MODEL_QUESTION, options)}
     checks, blocks = selection["checks"], selection["blocks_if_missing"]
     if scenario is None:
-        checks.insert(1, {"scenario_id": task_id, "selection": "required",
+        checks.insert(1, {"scenario_id": task.id, "selection": "required",
                           "reason": "Новый тест задачи: сценария в каталоге нет.", "has_test": False})
-        blocks.insert(1, task_id)
+        blocks.insert(1, task.id)
     return {"kind": kind, "criteria": criteria, "data": data, "checks": checks, "blocks": blocks,
             "rules_sha": selection["rules_sha"], "caveat": selection["answer_quality_caveat"]}
 
@@ -311,13 +347,13 @@ async def plan_task(conn, context, task_id, lease_no):
                   if item["trigger"] == "rules" and item["scenario_id"] not in required}
     data = request_data(task, changes, required, candidates, plans)
 
-    async def apply(conn, task, answer, record):
-        await save(conn, task_id, interpret(answer, changes, candidates, task_id), changes)
+    async def apply(conn, current, answer, record):
+        await save(conn, task_id, interpret(answer, changes, candidates, current), changes)
 
     try:
         await model_calls.call_model(
             conn, "plan", task_id, task.author.id, PROMPT, SCHEMA, MAX_TOKENS, data=data,
-            validate=lambda value: interpret(value, changes, candidates, task_id), transport=context.transport,
+            validate=lambda value: interpret(value, changes, candidates, task), transport=context.transport,
             version=task.version, guard=guard(context, lease_no), apply=apply,
         )
     except Error as exc:

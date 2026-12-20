@@ -145,7 +145,11 @@ class Model:
     def transport(self):
         async def handle(request):
             body = json.loads(request.content)
-            self.requests.append({"body": body, "data": json.loads(body["input"]), "raw": request.content.decode()})
+            anthropic = "messages" in body
+            self.requests.append({
+                "body": body, "data": json.loads(body["messages"][0]["content"] if anthropic else body["input"]),
+                "instructions": body["system" if anthropic else "instructions"], "raw": request.content.decode(),
+            })
             entry = self.answers[min(len(self.requests) - 1, len(self.answers) - 1)]
             self.received.set()
             if self.gate is not None:
@@ -154,6 +158,12 @@ class Model:
             if isinstance(entry, httpx.Response):
                 return entry
             text = json.dumps(entry, ensure_ascii=False)
+            if anthropic:
+                return httpx.Response(200, headers={"request-id": "mock"}, json={
+                    "stop_reason": "end_turn",
+                    "content": [{"type": "thinking", "thinking": "", "signature": "mock"}, {"type": "text", "text": text}],
+                    "usage": {"input_tokens": 100, "cache_read_input_tokens": 0, "output_tokens": 50},
+                })
             return httpx.Response(200, headers={"x-request-id": "mock"}, json={
                 "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}],
                 "usage": {"input_tokens": 100, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 50},
@@ -411,7 +421,7 @@ def test_invalid_and_unknown_answers(user, db, e2e):
     assert (task.status, task.reason) == ("failed", "invalid_response")
     assert stored(db, task.test_id)[:3] == ("generated", None, None)
     assert calls(db, task_id) == [("verify", "failed", "invalid_response"), ("verify", "failed", "invalid_response")]
-    assert "Предыдущий ответ отклонён" in model.requests[1]["body"]["instructions"]
+    assert "Предыдущий ответ отклонён" in model.requests[1]["instructions"]
 
     unknown = make_task(db, user, "draft", test_sha=e2e["sha"])
     task = run(e2e, unknown, Model(httpx.Response(500, json={"error": {"type": "server_error"}})))
