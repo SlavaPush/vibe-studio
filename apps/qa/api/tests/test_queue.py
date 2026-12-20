@@ -44,6 +44,20 @@ def passed(work, instance="process"):
     }
 
 
+def failed(work, instance="process"):
+    return passed(work, instance) | {
+        "result": "failed", "reasons": [{"result": "failed", "reason": "тест не прошёл"}],
+        "details": {"category": "assertion", "assertion_id": "a6", "expected": "Модель", "actual": "Авто",
+                    "steps": ["Обновить вкладку"]},
+    }
+
+
+def attempts(db, run_id):
+    return db.execute("""
+        SELECT scenario_id, number, status, result, reasons FROM qa.attempts WHERE run_id = %s ORDER BY lease_no
+    """, (run_id,)).fetchall()
+
+
 def wait_for(condition):
     start = time.monotonic()
     while not condition():
@@ -207,7 +221,8 @@ def test_lease_and_recovery(control, user, db):
         assert db.execute("SELECT count(*) FROM qa.events").fetchone() == events
         assert read(user, first)["status"] == "running" and read(user, first)["image"] is None
     queue.check_pending(control, recovering=True)
-    assert read(user, first)["conclusion"] == "blocked" and read(user, first)["reasons"] == ["interrupted"]
+    assert read(user, first)["conclusion"] == "blocked"
+    assert read(user, first)["reasons"] == ["interrupted", "retry_missing"]
     next_work = queue.claim(control)
     assert next_work.lease.run_id == second and next_work.lease.number != work.lease.number
     with pytest.raises(queue.LostLease):
@@ -293,3 +308,57 @@ def test_repeat_and_version_change(control, user, clients, db):
     assert other.login()
     assert read(other, first)["conclusion"] == "stale"
     assert read(other, repeated["id"])["reasons"] == ["access_suspended"]
+
+
+def test_cancel_during_second_attempt(control, user, db, monkeypatch):
+    run_id = user.create()["first_run_id"]
+    calls = []
+    second = threading.Event()
+
+    def execute(conn, work):
+        assert not sandbox.stop.is_set()
+        calls.append(work.lease.attempt_id)
+        if len(calls) == 2:
+            second.set()
+            assert sandbox.stop.wait(9)
+        return failed(work)
+
+    with running(monkeypatch, execute):
+        assert second.wait(8)
+        run = read(user, run_id)
+        report = user.request("GET", f"/api/runs/{run_id}/report")
+        assert run["status"] == "running" and "retry_missing" not in run["reasons"]
+        assert report["results"] == [] and [item["status"] for item in report["attempts"]] == ["finished", "running"]
+        cancel(user, run_id, run["version"])
+        wait_for(lambda: read(user, run_id)["status"] == "cancelled")
+    assert len(set(calls)) == 2
+    run = read(user, run_id)
+    assert (run["conclusion"], run["reasons"]) == (None, ["user_cancelled"])
+    assert [row[:4] for row in attempts(db, run_id)] == [("smoke", 1, "finished", "failed"),
+                                                        ("smoke", 2, "cancelled", None)]
+    assert db.execute("""
+        SELECT count(*) FROM qa.events WHERE object_id = %s AND type = 'cancel_requested'
+    """, (run_id,)).fetchone() == (1,)
+    assert db.execute("SELECT count(*) FROM environments.stage_requests WHERE state <> 'released'").fetchone() == (0,)
+    assert user.request("GET", f"/api/runs/{run_id}/report")["results"] == []
+
+
+def test_recovery_during_second_attempt(control, user, db):
+    run_id = user.create()["first_run_id"]
+    work = queue.claim(control)
+    retry = queue.complete(control, work, failed(work))
+    assert retry.scenario == "smoke" and retry.lease.number > work.lease.number
+    queue.check_pending(control, recovering=True)
+    run = read(user, run_id)
+    assert (run["status"], run["conclusion"]) == ("finished", "blocked")
+    assert run["reasons"] == ["Тест не пройден.", "interrupted"]
+    assert [row[:4] for row in attempts(db, run_id)] == [("smoke", 1, "finished", "failed"),
+                                                        ("smoke", 2, "finished", "blocked")]
+    result, = user.request("GET", f"/api/runs/{run_id}/report")["results"]
+    assert (result["result"], result["category"], result["flaky"]) == ("blocked", "environment", True)
+    assert result["reasons"] == run["reasons"]
+    with pytest.raises(queue.LostLease):
+        queue.complete(control, retry, failed(retry))
+    queue.check_pending(control, recovering=True)
+    assert read(user, run_id) == run
+    assert db.execute("SELECT count(*) FROM environments.stage_requests WHERE state <> 'released'").fetchone() == (0,)

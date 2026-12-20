@@ -47,6 +47,7 @@ def port(container, number):
 class DockerCase(unittest.TestCase):
     login_delay = 0
     broken_heading = False
+    broken_session = False
     server_script = "environments.mjs"
     @classmethod
     def setUpClass(cls):
@@ -168,7 +169,8 @@ ENV TEST_SHA={sha}
             "-v", f"{key}:/key.pem:ro", "-v", f"{sandbox.ROOT_CA}:/cert.pem:ro",
             "-v", f"{TESTS}/{cls.server_script}:/server.mjs:ro",
             "-e", f"CHAT_SHA={CHAT_SHA}", "-e", f"LOGIN_DELAY={cls.login_delay}",
-            "-e", f"BROKEN_HEADING={int(cls.broken_heading)}", "node:24-alpine", "node", "/server.mjs",
+            "-e", f"BROKEN_HEADING={int(cls.broken_heading)}", "-e", f"BROKEN_SESSION={int(cls.broken_session)}",
+            "node:24-alpine", "node", "/server.mjs",
         )
         addresses = {f"https://{env.host}/api/version": f"https://127.0.0.1:{port(cls.server, env.caddy_port)}/api/version"
                      for env in sandbox.ENVIRONMENTS.values()}

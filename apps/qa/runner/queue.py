@@ -3,8 +3,15 @@ from dataclasses import dataclass
 
 from psycopg.types.json import Jsonb
 
-from . import attempt, files, registry, results
+from . import attempt, files, registry, results, verdict
 from .catalog import SCENARIOS
+
+RUN = """
+    SELECT r.*, t.scenario_id AS selected, t.content AS generated_content, t.path AS generated_path,
+           p.checks, p.blocks_if_missing
+    FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
+    JOIN qa.plans p ON p.task_id = r.task_id AND p.version = r.plan_version
+"""
 
 
 class LostLease(Exception):
@@ -45,7 +52,8 @@ def end_attempt(conn, run, result, reasons, data=None):
         UPDATE qa.attempts SET status = %s, result = %s, reasons = %s,
                category = %s, assertion_id = %s, expected = %s, actual = %s, steps = %s, omission = %s,
                finished_at = clock_timestamp(), lease_until = NULL
-        WHERE run_id = %s AND status = 'running' RETURNING id
+        WHERE run_id = %s AND status = 'running'
+        RETURNING id, scenario_id, number, status, result, category, assertion_id, reasons, omission
     """, (status, result, reasons, category, details.get("assertion_id"), details.get("expected"),
           details.get("actual"), details.get("steps", []), details.get("omission"), run["id"])).fetchone()
     if row:
@@ -55,16 +63,40 @@ def end_attempt(conn, run, result, reasons, data=None):
         elif result or (attempt.ATTEMPTS / row["id"]).is_dir():
             results.save(conn, [{"attempt_id": row["id"], "kind": "attempt", "artifact": None,
                                  "size_bytes": None, "sha256": None, "source_sha256": None, "reason": "missing"}])
+    return row
 
 
 def finish(conn, run, conclusion, reasons):
     release(conn, run)
     status = "finished" if conclusion else "cancelled"
     conn.execute("""
-        UPDATE qa.runs SET status = %s, version = version + 1, finished_at = clock_timestamp(),
-               conclusion = %s, reasons = reasons || %s::text[] WHERE id = %s
-    """, (status, conclusion, reasons, run["id"]))
+        UPDATE qa.runs SET status = %s, version = version + 1, finished_at = clock_timestamp(), conclusion = %s,
+               reasons = reasons || ARRAY(
+                   SELECT item FROM unnest(%s::text[]) WITH ORDINALITY AS added(item, n)
+                   WHERE item <> ALL(reasons) ORDER BY n
+               ) WHERE id = %s
+    """, (status, conclusion, verdict.union(reasons), run["id"]))
     event(conn, run, conclusion or reasons[0], status=status)
+
+
+def attempts_of(conn, run_id):
+    return conn.execute("""
+        SELECT id, scenario_id, number, status, result, category, assertion_id, reasons, omission
+        FROM qa.attempts WHERE run_id = %s ORDER BY started_at, id
+    """, (run_id,)).fetchall()
+
+
+def conclude(conn, run):
+    plan = conn.execute("""
+        SELECT p.checks, p.blocks_if_missing, t.scenario_id AS selected, t.content IS NOT NULL AS generated
+        FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
+        JOIN qa.plans p ON p.task_id = r.task_id AND p.version = r.plan_version WHERE r.id = %s
+    """, (run["id"],)).fetchone()
+    return verdict.conclude(
+        plan["checks"], attempts_of(conn, run["id"]),
+        present=verdict.available(plan["checks"], plan["selected"], plan["generated"], SCENARIOS),
+        blocking=plan["blocks_if_missing"], observations=run["observations"], expected=run["target"]["commit_sha"],
+    )
 
 
 def cancellation(conn, run):
@@ -96,8 +128,12 @@ def check_pending(conn, *, recovering=False):
             if run["status"] == "running":
                 if not recovering:
                     continue
-                end_attempt(conn, run, None if reason else "blocked", [reason or "interrupted"])
-                finish(conn, run, None if reason else "blocked", [reason or "interrupted"])
+                if reason:
+                    end_attempt(conn, run, None, [reason])
+                    finish(conn, run, None, [reason])
+                else:
+                    end_attempt(conn, run, "blocked", [verdict.INTERRUPTED])
+                    finish(conn, run, *conclude(conn, run))
             elif reason:
                 finish(conn, run, None, [reason])
         if recovering:
@@ -124,14 +160,15 @@ def cancel_cleaned(conn, work):
         return False
 
 
-def start_attempt(conn, run, scenarios):
+def start_attempt(conn, run, scenarios, number=1):
     scenario, *remaining = scenarios
     attempt_id = "att_" + secrets.token_hex(12)
     row = conn.execute("""
         INSERT INTO qa.attempts (id, run_id, scenario_id, number)
-        VALUES (%s, %s, %s, 1) RETURNING lease_no
-    """, (attempt_id, run["id"], scenario)).fetchone()
-    event(conn, run, f"Начат {scenario}.", attempt=attempt_id, status="running")
+        VALUES (%s, %s, %s, %s) RETURNING lease_no
+    """, (attempt_id, run["id"], scenario, number)).fetchone()
+    event(conn, run, f"Начат {scenario}." if number == 1 else f"Начата повторная попытка {scenario}.",
+          attempt=attempt_id, status="running")
     lease = registry.Lease(run["id"], attempt_id, row["lease_no"], run["image"],
                            run["file_sha256"] if scenario == run["selected"] else None)
     generated = None
@@ -141,16 +178,10 @@ def start_attempt(conn, run, scenarios):
 
 
 def scenarios_for(run):
-    generated = run["generated_content"] is not None
+    present = verdict.available(run["checks"], run["selected"], run["generated_content"] is not None, SCENARIOS)
     scenarios, missing = [], []
-    for check in run["checks"]:
-        if check["selection"] != "required":
-            continue
-        scenario = check["scenario_id"]
-        if scenario == run["selected"] and generated or check["has_test"] and scenario in SCENARIOS:
-            scenarios.append(scenario)
-        else:
-            missing.append(scenario)
+    for scenario in verdict.required(run["checks"]):
+        (scenarios if scenario in present else missing).append(scenario)
     blocking = [scenario for scenario in missing if scenario in run["blocks_if_missing"]]
     if run["selected"] not in scenarios or "smoke" not in scenarios or blocking:
         return None, missing
@@ -159,11 +190,7 @@ def scenarios_for(run):
 
 def claim(conn):
     with conn.transaction():
-        rows = conn.execute("""
-            SELECT r.*, t.scenario_id AS selected, t.content AS generated_content, t.path AS generated_path,
-                   p.checks, p.blocks_if_missing
-            FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
-            JOIN qa.plans p ON p.task_id = r.task_id AND p.version = r.plan_version
+        rows = conn.execute(RUN + """
             WHERE r.status IN ('queued', 'waiting_environment')
               AND (r.status = 'queued' OR NOT EXISTS (SELECT FROM environments.stage_queue() WHERE state = 'held'))
             ORDER BY r.created_at, r.id FOR UPDATE OF r SKIP LOCKED
@@ -189,7 +216,7 @@ def claim(conn):
             event(conn, run, "Начат запуск.", status="running")
             scenarios, missing = scenarios_for(run)
             if scenarios is None:
-                finish(conn, run, "blocked", ["missing", *(f"Нет теста: {scenario}." for scenario in missing)])
+                finish(conn, run, *conclude(conn, run))
                 continue
             if missing:
                 skipped = [f"Нет теста, проверка не обязательна: {scenario}." for scenario in missing]
@@ -214,19 +241,19 @@ def renew(conn, work):
         return True
 
 
-def summary(data, observations, stopping):
+def summary(data, observations, stopping, expected):
     result = data["result"]
     reasons = list(data.get("problems", []))
     if data.get("registry_changed"):
-        reasons.append("Изменилась запись среды в реестре.")
-    changed = len({v["instance"] for v in observations if v["instance"]}) > 1
-    if changed:
+        reasons.append(verdict.REGISTRY_CHANGED)
+    stale, unconfirmed = verdict.version(observations + data.get("reported_versions", []), expected)
+    if stale:
         result = "stale"
-        reasons.append("Изменился instance среды.")
-    if result == "stale" and not data.get("registry_changed") and not changed:
-        reasons.append("Версия среды отличается от ожидаемой.")
-    if any(v["error"] or not v["commit"] for v in observations):
-        reasons.append("Не удалось подтвердить версию среды.")
+        reasons.extend(stale)
+    elif result == "stale" and not data.get("registry_changed"):
+        reasons.append(verdict.COMMIT_CHANGED)
+    if unconfirmed or not data["versions"] and result != "stale" and not stopping:
+        reasons.append(verdict.UNCONFIRMED)
         if result != "stale":
             result = "blocked"
     if data["cleanup_errors"]:
@@ -236,7 +263,7 @@ def summary(data, observations, stopping):
     if stopping:
         if result != "stale":
             result = "blocked"
-        reasons.append("interrupted")
+        reasons.append(verdict.INTERRUPTED)
     if result == "blocked" and not reasons:
         reasons.append("Не удалось подтвердить результат попытки.")
     return result, reasons
@@ -246,33 +273,24 @@ def complete(conn, work, data, *, stopping=False):
     with conn.transaction():
         if not work.lease.lock(conn) or not renew_stage(conn, work):
             raise LostLease
-        run = conn.execute("""
-            SELECT r.*, t.scenario_id AS selected, t.content AS generated_content, t.path AS generated_path
-            FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
-            WHERE r.id = %s
-        """, (work.lease.run_id,)).fetchone()
+        run = conn.execute(RUN + " WHERE r.id = %s", (work.lease.run_id,)).fetchone()
         if reason := cancellation(conn, run):
             end_attempt(conn, run, None, [reason])
             finish(conn, run, None, [reason])
             return None
         observations = run["observations"] + files.observations(data)
-        result, reasons = summary(data, observations, stopping)
+        result, reasons = summary(data, observations, stopping, run["target"]["commit_sha"])
         image = (data["image"] or {}).get("id")
         conn.execute("""
             UPDATE qa.runs SET observations = %s, image = coalesce(image, %s),
                    playwright = coalesce(playwright, %s), chromium = coalesce(chromium, %s) WHERE id = %s
         """, (Jsonb(observations), image, data["playwright"], data["chromium"], run["id"]))
-        end_attempt(conn, run, result, reasons, data)
-        if result == "failed":
-            reasons.append("retry_missing")
-        assertion = result == "failed" and (data.get("details") or {}).get("category") == "assertion"
-        if (result == "passed" or assertion) and work.remaining:
-            if result == "failed":
-                conn.execute("UPDATE qa.runs SET reasons = reasons || %s::text[] WHERE id = %s", (reasons, run["id"]))
-            run["image"] = run["image"] or image
-            return start_attempt(conn, run, work.remaining)
-        conclusion = {"stale": "stale", "passed": "pass"}.get(result, "blocked")
-        if conclusion == "pass" and "retry_missing" in run["reasons"]:
-            conclusion = "blocked"
-        finish(conn, run, conclusion, reasons)
+        run["observations"], run["image"] = observations, run["image"] or image
+        current = end_attempt(conn, run, result, reasons, data)
+        if not stopping:
+            if verdict.retry_allowed(work.scenario, current):
+                return start_attempt(conn, run, [work.scenario, *work.remaining], number=2)
+            if work.remaining and not verdict.stops(current):
+                return start_attempt(conn, run, work.remaining)
+        finish(conn, run, *conclude(conn, run))
     return None
