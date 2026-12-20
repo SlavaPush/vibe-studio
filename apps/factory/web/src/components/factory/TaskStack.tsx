@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   SLOT_STATUSES,
   TASK_STATUSES,
@@ -101,11 +101,18 @@ export function TaskStack({ tasks, slots, pulses, participant, releases, queue, 
   const now = useNow(tasks.some((task) => isLive(task.status) && pulses[task.id]))
   const [stage, setStage] = useState('')
   const [owner, setOwner] = useState('')
+  const stageFilter = useRef<HTMLSelectElement>(null)
   const owners = new Map(tasks.map((task) => [task.owner_id, task.owner_name]))
   const waiting = tasks.filter((task) => needsOwner(task) || needsSpec(task) || task.status === 'needs_attention')
     .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
   const entries = tasks.filter((task) => (!stage || task.status === stage) && (!owner || task.owner_id === owner))
   const busy = tasks.filter((task) => SLOT_STATUSES.includes(task.status))
+
+  function resetFilters() {
+    setStage('')
+    setOwner('')
+    stageFilter.current?.focus()
+  }
 
   return (
     <div className="board factory">
@@ -127,7 +134,7 @@ export function TaskStack({ tasks, slots, pulses, participant, releases, queue, 
         <div className="filters" role="group" aria-label="Фильтры">
           <label className="select">
             <Icon name="filter" />
-            <select aria-label="Этап задачи" value={stage} onChange={(event) => setStage(event.target.value)}>
+            <select ref={stageFilter} aria-label="Этап задачи" value={stage} onChange={(event) => setStage(event.target.value)}>
               <option value="">Все этапы</option>
               {TASK_STATUSES.map((status) => (
                 <option key={status} value={status}>
@@ -148,7 +155,7 @@ export function TaskStack({ tasks, slots, pulses, participant, releases, queue, 
             <Icon name="down" />
           </label>
           {(owner || stage) && (
-            <button type="button" className="textlink" onClick={() => { setStage(''); setOwner('') }}>
+            <button type="button" className="textlink" onClick={resetFilters}>
               Сбросить фильтры
             </button>
           )}

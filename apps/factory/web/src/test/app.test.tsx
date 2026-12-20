@@ -1173,6 +1173,38 @@ describe('обзор Factory', () => {
     expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
   })
 
+  it.each([
+    ['developing', ''],
+    ['', developing.owner_id],
+    ['developing', developing.owner_id],
+    ['developing', tasks[0].owner_id],
+  ])('при сбросе фильтров возвращает фокус к этапу (этап «%s», заказчик «%s»)', async (status, id) => {
+    backend()
+    render(<App />)
+    await ready()
+    const filters = screen.getByRole('group', { name: 'Фильтры' })
+    const stage = within(filters).getByRole('combobox', { name: 'Этап задачи' })
+    const owner = within(filters).getByRole('combobox', { name: 'Заказчик' })
+    if (status) fireEvent.change(stage, { target: { value: status } })
+    if (id) fireEvent.change(owner, { target: { value: id } })
+    if (id === tasks[0].owner_id) expect(screen.getByText('Совпадений нет.')).toBeInTheDocument()
+    const reset = within(filters).getByRole('button', { name: 'Сбросить фильтры' })
+    reset.focus()
+    fireEvent.click(reset)
+    expect(reset).not.toBeInTheDocument()
+    expect(stage).toHaveFocus()
+    expect(stage).toHaveValue('')
+    expect(owner).toHaveValue('')
+    expect(within(stack()).getAllByRole('link')).toHaveLength(tasks.length)
+    const controls = Array.from(filters.querySelectorAll<HTMLElement>('*')).filter(el => el.tabIndex >= 0)
+    expect(controls).toEqual([stage, owner])
+    for (const control of controls) {
+      expect(control).toBeVisible()
+      expect(control).toBeEnabled()
+      expect(control.tabIndex).toBe(0)
+    }
+  })
+
   it('закрывает подтверждение при потере связи и возвращает действия после синхронизации', async () => {
     const api = backend()
     api.on('GET /api/tasks', [waiting])
