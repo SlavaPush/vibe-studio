@@ -427,6 +427,23 @@ class ReleaseQueueState(ContractModel):
     published_sha: str | None
 
 
+class MergeQueueEntry(ContractModel):
+    task_id: str
+    state: Literal["merging", "verifying", "active", "waiting", "awaiting_owner"]
+    position: int | None = Field(ge=1)
+    wait_reason: str | None
+    ready_at: datetime | None
+    base_sha: str | None
+    head_sha: str | None
+    merge_sha: str | None
+
+
+class MergeQueueState(ContractModel):
+    slot_task_id: str | None
+    release_blocked_by: str | None
+    entries: list[MergeQueueEntry]
+
+
 class Slots(ContractModel):
     used: int = Field(ge=0)
     total: int = Field(ge=1)

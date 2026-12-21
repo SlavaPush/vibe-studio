@@ -4,7 +4,8 @@ CREATE TABLE IF NOT EXISTS scheduler (
     active_release_id TEXT,
     release_blocked_by TEXT,
     published_sha TEXT,
-    external_wait_since TEXT
+    external_wait_since TEXT,
+    merge_task_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS participants (
@@ -65,7 +66,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
     halt_reason TEXT,
     suspension_seq INTEGER,
-    rework_wait TEXT
+    rework_wait TEXT,
+    merge_ready_at TEXT,
+    merge_check TEXT
 );
 
 CREATE INDEX IF NOT EXISTS tasks_status_created ON tasks (status, created_at);

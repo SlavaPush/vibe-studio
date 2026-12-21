@@ -20,6 +20,7 @@ from app.errors import ErrorCode, FactoryError, error_response, install_error_ha
 from app.events import EventNotifier, EventStream, parse_last_event_id, stream_events
 from app.github import github_client
 from app.intake import UNAVAILABLE, IntakeFilter
+from app.merge_queue import MergeQueue
 from app.models_gateway import ModelsGateway
 from app.registry import Registry, access_unavailable
 from app.release import ReleaseWorker
@@ -31,6 +32,7 @@ from app.schemas import (
     CheckReport,
     Decision,
     FactorySessionRequest,
+    MergeQueueState,
     Participant,
     ReleaseCandidate,
     ReleaseDecisionRequest,
@@ -342,6 +344,11 @@ def create_app(
             blocked_reason=blocked.blocked_reason if blocked else None,
             published_sha=state["published_sha"],
         )
+
+    @app.get("/api/merge-queue")
+    def merge_queue(_: CurrentParticipant) -> MergeQueueState:
+        with db.connection() as conn:
+            return MergeQueue(store).state(conn)
 
     @app.get("/api/slots")
     def slots(_: CurrentParticipant) -> Slots:

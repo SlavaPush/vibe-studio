@@ -1014,12 +1014,22 @@ def test_failed_push_check_of_merge_commit_fails_and_failure_blocks_for_revert(s
     run_id = setup.fake.add_push_runs(setup.task().merge_sha, chat_web=conclusion)
     drive(worker, setup.task_id)
     task = setup.task()
-    assert (task.status, task.failure_kind) == (TaskStatus.failed, FailureKind.checks_failed)
     assert setup.suite.calls == []
-    assert decide(setup, "retry", "retry-merge-checks").status_code == 409
     if conclusion != "failure":
+        assert (task.status, task.failure_kind) == (TaskStatus.needs_attention, None)
         assert candidates_of(setup) == []
+        assert decide(setup, "retry", "retry-merge-checks").status_code == 200
+        setup.fake.add_run(
+            "ci.yml", "push", task.merge_sha, [], {name: "success" for name in CI_JOBS}, run_attempt=2,
+            head_branch="main",
+        )
+        drive(worker, setup.task_id)
+        assert setup.task().status == TaskStatus.awaiting_release
+        assert [release.commit_sha for release in candidates_of(setup)] == [task.merge_sha]
+        assert setup.fake.merges() == 1
         return
+    assert (task.status, task.failure_kind) == (TaskStatus.failed, FailureKind.checks_failed)
+    assert decide(setup, "retry", "retry-merge-checks").status_code == 409
     candidate = blocked_by_checks(setup)
     assert candidate.ci_run_ids == [str(run_id)]
     assert "chat-web (failure)" in candidate.blocked_reason

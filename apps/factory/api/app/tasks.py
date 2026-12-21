@@ -97,7 +97,7 @@ LIMIT_REACHED = "Лимит доработки исчерпан: повторн�
 REWORK_RESET = (
     "rework_priority = :no, branch = NULL, base_sha = NULL, head_sha = NULL, pr_number = NULL, pr_url = NULL, "
     "merge_sha = NULL, checks = NULL, failure_kind = NULL, changed_files = '[]', fix_cycles = 0, pr_review_calls = 0, "
-    "contour = NULL, owner_review = NULL, halt_reason = NULL"
+    "contour = NULL, owner_review = NULL, halt_reason = NULL, merge_ready_at = NULL, merge_check = NULL"
 )
 HALT_REASON_LIMIT = 1000
 HALT_STATUSES = frozenset({TaskStatus.needs_attention, TaskStatus.failed, TaskStatus.cancelled})
