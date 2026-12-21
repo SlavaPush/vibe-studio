@@ -122,7 +122,9 @@ def connect():
 def call(conn, name, *params, check=None):
     try:
         return conn.execute(QUERIES[name], params).fetchall()
-    except psycopg.OperationalError:
+    except psycopg.OperationalError as error:
+        if name == "register" and error.sqlstate == "55006":
+            raise Fail(4, "Фабрика ожидает или удерживает доступ к stage. Дождитесь завершения выпуска или отката.") from None
         if check:
             raise Fail(
                 8, f"Соединение с базой прервано. Результат неизвестен. Проверьте его командой {check} до повтора."

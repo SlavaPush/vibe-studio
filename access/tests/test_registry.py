@@ -45,25 +45,25 @@ def remove_container(container_id):
         time.sleep(0.5)
 
 
-def connect(role, password=None):
+def connect(role, password=None, dbname="vibe", autocommit=True):
     return psycopg.connect(
         host="127.0.0.1",
         port=STAND["port"],
-        dbname="vibe",
+        dbname=dbname,
         user=role,
         password=PASSWORDS[role] if password is None else password,
-        autocommit=True,
+        autocommit=autocommit,
         connect_timeout=5,
     )
 
 
-def run(role, query, params=None):
-    with connect(role) as conn:
+def run(role, query, params=None, dbname="vibe"):
+    with connect(role, dbname=dbname) as conn:
         cursor = conn.execute(query, params)
         return cursor.fetchall() if cursor.description else None
 
 
-def prepare(admin_password=None):
+def prepare(admin_password=None, dbname="vibe", script="/prepare-db.sql"):
     env = {
         "PGPASSWORD": PASSWORDS["postgres"],
         "CHAT_STAGE_PASSWORD": PASSWORDS["chat_stage"],
@@ -73,7 +73,7 @@ def prepare(admin_password=None):
     options = [item for name, value in env.items() for item in ("-e", f"{name}={value}")]
     docker(
         "exec", *options, STAND["id"],
-        "psql", "-X", "-q", "-h", "127.0.0.1", "-U", "postgres", "-d", "vibe", "-f", "/prepare-db.sql",
+        "psql", "-X", "-q", "-h", "127.0.0.1", "-U", "postgres", "-d", dbname, "-f", script,
     )
 
 
@@ -182,10 +182,22 @@ def register(role, environment, url, commit_sha, base_sha=None, change="register
     )[0][0]
 
 
+def request_release(ref, kind="release", name="Участник"):
+    return run("factory", "SELECT environments.request_factory_stage(%s, %s, %s)", (kind, ref, name))[0][0]
+
+
+def take_release(request):
+    return run("factory", "SELECT environments.take_factory_stage(%s)", (request,))[0][0]
+
+
+def finish_release(request):
+    return run("factory", "SELECT environments.release_factory_stage(%s)", (request,))[0][0]
+
+
 class RegistryCase(unittest.TestCase):
-    def assertSqlstate(self, sqlstate, role, query, params=None):
+    def assertSqlstate(self, sqlstate, role, query, params=None, dbname="vibe"):
         with self.assertRaises(psycopg.Error) as caught:
-            run(role, query, params)
+            run(role, query, params, dbname=dbname)
         self.assertEqual(caught.exception.sqlstate, sqlstate)
 
     def assertDenied(self, role, args, account_id, reason):
@@ -212,6 +224,8 @@ class Preparation(RegistryCase):
 
     def test_repeat_keeps_state(self):
         try:
+            self.assertTrue(run("qa_runner", "SELECT environments.take_stage('run_repeat', 'QA')")[0][0])
+            request_release("rel_repeat")
             prepare()
             login, account_id = create_participant()
             self.assertEqual(len(finish("chat_stage", account_id, 1, True)), 1)
@@ -222,6 +236,11 @@ class Preparation(RegistryCase):
             logins = dict(run("postgres", "SELECT rolname, rolcanlogin FROM pg_roles"))
         finally:
             grant_logins()
+            run("registry_owner", "UPDATE environments.stage_requests SET state = 'released', lease_until = NULL"
+                                  " WHERE state <> 'released'")
+        self.assertIn("0007_stage_factory", before["dump"])
+        self.assertIn("run_repeat", after["dump"])
+        self.assertIn("rel_repeat", after["dump"])
         for part in before:
             with self.subTest(part):
                 self.assertEqual(before[part], after[part])
@@ -276,6 +295,7 @@ INTERNAL = {
     "access.caller(text[])",
     "access.visible(access.accounts,access.applications)",
     "access.state_of(access.accounts)",
+    "environments.check_stage_registration()",
 }
 
 
@@ -305,7 +325,14 @@ def permission_calls():
         "environments.current()": (
             "SELECT * FROM environments.current()", None, {"factory", "qa_api", "qa_runner", "registry_admin"},
         ),
-        "environments.stage_queue()": ("SELECT * FROM environments.stage_queue()", None, {"qa_api", "qa_runner"}),
+        "environments.stage_queue()": (
+            "SELECT * FROM environments.stage_queue()", None, {"qa_api", "qa_runner", "factory"},
+        ),
+        "environments.request_factory_stage(text,text,text)": (
+            "SELECT environments.request_factory_stage('release', 'rel_test', 'Участник')", None, {"factory"},
+        ),
+        "environments.take_factory_stage(bigint)": ("SELECT environments.take_factory_stage(0)", None, {"factory"}),
+        "environments.release_factory_stage(bigint)": ("SELECT environments.release_factory_stage(0)", None, {"factory"}),
         "environments.take_stage(text,text)": (
             "SELECT environments.take_stage('run_test', 'Участник')", None, {"qa_runner"},
         ),
@@ -854,6 +881,8 @@ class Environments(RegistryCase):
         self.assertInvalid("registry_admin", "stage", url, a.upper())
         self.assertInvalid("registry_admin", "prod", url, a)
 
+        first = request_release("rel_one")
+        self.assertTrue(take_release(first))
         self.assertEqual(register("factory", "stage", url, d, change="release", release_ref="rel_one"), 6)
         self.assertEqual(self.version("stage", 6), (d, c, "release", "rel_one", "factory"))
         self.assertEqual(register("factory", "stage", url, d, change="release", release_ref="rel_one"), 6)
@@ -870,8 +899,12 @@ class Environments(RegistryCase):
         self.assertInvalid("factory", "stage", url, a, change="release", release_ref="two")
         self.assertEqual(self.count("stage"), 6)
 
+        self.assertTrue(finish_release(first))
+        second = request_release("rel_two", "rollback")
+        self.assertTrue(take_release(second))
         self.assertEqual(register("factory", "stage", url, c, change="rollback", release_ref="rel_two"), 7)
         self.assertEqual(self.version("stage", 7), (c, d, "rollback", "rel_two", "factory"))
+        self.assertTrue(finish_release(second))
         self.assertEqual(register("registry_admin", "stage", other_url, a), 8)
         self.assertEqual(self.version("stage", 8)[:2], (a, c))
         self.assertEqual(register("factory", "stage", url, d, change="release", release_ref="rel_one"), 6)
@@ -955,6 +988,426 @@ class StageResearch(RegistryCase):
             with self.subTest(query):
                 self.assertSqlstate("22023", "qa_runner", query)
         self.assertEqual(self.queue(), [])
+
+
+class StageFactory(RegistryCase):
+    def tearDown(self):
+        run("registry_owner", "UPDATE environments.stage_requests SET state = 'released', lease_until = NULL"
+                              " WHERE state <> 'released'")
+
+    def test_four_kinds_and_expired_browser(self):
+        self.assertTrue(run("qa_runner", "SELECT environments.take_stage('run_one', 'QA')")[0][0])
+        first = request_release("rel_first")
+        research = run("qa_runner", "SELECT environments.request_research('tsk_research', 'QA')")[0][0]
+        last = request_release("rel_last", "rollback")
+        self.assertEqual(request_release("rel_first"), first)
+        self.assertFalse(take_release(first))
+        self.assertFalse(finish_release(research))
+        self.assertFalse(take_release(research))
+        run("registry_owner", "UPDATE environments.stage_requests SET lease_until = clock_timestamp() WHERE state = 'held'")
+        self.assertFalse(take_release(first))
+        query = "SELECT kind, state FROM environments.stage_queue()"
+        self.assertEqual(run("factory", query), [
+            ("run", "held"), ("release", "waiting"), ("research", "waiting"), ("rollback", "waiting"),
+        ])
+        run("qa_runner", "SELECT environments.release_stage('run_one')")
+        self.assertFalse(take_release(last))
+        self.assertTrue(take_release(first))
+        self.assertEqual(request_release("rel_first"), first)
+        self.assertTrue(take_release(first))
+        self.assertFalse(take_release(last))
+        self.assertFalse(run("qa_runner", "SELECT environments.release_research(%s)", (first,))[0][0])
+        run("qa_runner", "SELECT environments.release_stage(%s)", ("rel_first",))
+        self.assertEqual(run("registry_owner", "SELECT request_no, lease_until FROM environments.stage_requests"
+                                              " WHERE state = 'held'"), [(first, None)])
+        self.assertTrue(finish_release(first))
+        self.assertFalse(take_release(last))
+        self.assertTrue(run("qa_runner", "SELECT environments.take_research(%s)", (research,))[0][0])
+        self.assertTrue(run("qa_runner", "SELECT environments.release_research(%s)", (research,))[0][0])
+        self.assertTrue(take_release(last))
+        self.assertFalse(run("qa_runner", "SELECT environments.take_stage('run_next', 'QA')")[0][0])
+        self.assertEqual(run("qa_api", query), [("rollback", "held"), ("run", "waiting")])
+
+    def test_one_grant_and_stale_request(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, other = pool.map(request_release, ["rel_repeated"] * 2)
+            self.assertEqual(first, other)
+            self.assertTrue(finish_release(first))
+            current = request_release("rel_repeated")
+            self.assertNotEqual(current, first)
+            later = request_release("rel_later", "rollback")
+            self.assertEqual(list(pool.map(take_release, [later, current])), [False, True])
+            self.assertEqual(list(pool.map(take_release, [current] * 2)), [True, True])
+        self.assertFalse(finish_release(first))
+        self.assertFalse(take_release(first))
+        self.assertEqual(run("factory", "SELECT request_no, state FROM environments.stage_queue()"),
+                         [(current, "held"), (later, "waiting")])
+        self.assertTrue(finish_release(later))
+        self.assertFalse(finish_release(later))
+        self.assertFalse(take_release(later))
+        self.assertTrue(finish_release(current))
+        self.assertFalse(take_release(current))
+        self.assertEqual(run("factory", "SELECT * FROM environments.stage_queue()"), [])
+
+    def test_registration_and_automatic_rollback(self):
+        url = "https://stage.test"
+        commit = sha()
+        register("registry_admin", "stage", url, commit)
+        publish = "SELECT environments.register('stage', %s, %s, NULL, %s, %s)"
+        manual = ("SELECT environments.register('stage', %s, %s, NULL, 'register', NULL)", (url, sha()))
+        self.assertSqlstate("55006", "factory", publish, (url, commit, "release", "rel_auto"))
+        release = request_release("rel_auto")
+        self.assertSqlstate("55006", "registry_admin", *manual)
+        self.assertSqlstate("55006", "factory", publish, (url, commit, "release", "rel_auto"))
+        self.assertTrue(take_release(release))
+        self.assertSqlstate("55006", "registry_admin", *manual)
+        self.assertSqlstate("55006", "factory", publish, (url, commit, "release", "rel_other"))
+        register("registry_admin", "demo-a", "https://demo-a.test", sha(), commit)
+        rollback = register("factory", "stage", url, commit, change="rollback", release_ref="rel_auto")
+        before = run("registry_owner", "SELECT count(*) FROM environments.versions")
+        self.assertSqlstate("22023", "factory", publish, (url, sha(), "release", "rel_auto"))
+        self.assertSqlstate("22023", "factory", publish, (url, commit, "release", "rel_auto"))
+        self.assertEqual(run("registry_owner", "SELECT count(*) FROM environments.versions"), before)
+        self.assertFalse(run("qa_runner", "SELECT environments.take_stage('run_after_rollback', 'QA')")[0][0])
+        self.assertEqual(run("factory", "SELECT request_no, kind, state FROM environments.stage_queue()")[0],
+                         (release, "release", "held"))
+        self.assertEqual(run("factory", "SELECT kind, state FROM environments.stage_queue()")[1:],
+                         [("run", "waiting")])
+        run("qa_runner", "SELECT environments.release_stage('run_after_rollback')")
+        self.assertSqlstate("55006", "registry_admin", *manual)
+        self.assertTrue(finish_release(release))
+        self.assertEqual(register("factory", "stage", url, commit, change="rollback", release_ref="rel_auto"), rollback)
+        self.assertEqual(run("registry_admin", *manual)[0][0], rollback + 1)
+        self.assertSqlstate("55006", "factory", "SELECT environments.request_factory_stage('release', 'rel_auto', 'QA')")
+        manual_rollback = request_release("rel_manual", "rollback")
+        self.assertTrue(take_release(manual_rollback))
+        self.assertSqlstate("55006", "factory", publish, (url, commit, "release", "rel_manual"))
+
+    def test_invalid_and_conflicting_requests(self):
+        query = "SELECT environments.request_factory_stage(%s, %s, %s)"
+        for args in [(None, "rel_a", "QA"), ("run", "rel_a", "QA"), ("release", None, "QA"),
+                     ("release", "rel_a_b", "QA"), ("release", "rel_a", ""), ("rollback", "rel_a", None),
+                     ("release", "rel_a", "x" * 65)]:
+            with self.subTest(args=args):
+                self.assertSqlstate("22023", "factory", query, args)
+        first = request_release("rel_a")
+        self.assertSqlstate("22023", "factory", query, ("release", "rel_a", "Другой"))
+        self.assertSqlstate("22023", "factory", query, ("rollback", "rel_a", "Участник"))
+        self.assertSqlstate("22023", "factory", "SELECT environments.take_factory_stage(NULL)")
+        self.assertSqlstate("22023", "factory", "SELECT environments.release_factory_stage(NULL)")
+        self.assertEqual(run("factory", "SELECT request_no FROM environments.stage_queue()"), [(first,)])
+
+    def test_other_isolation_refused(self):
+        register("registry_admin", "stage", "https://stage.test", sha())
+        first = request_release("rel_isolation")
+        calls = [
+            ("factory", "SELECT environments.request_factory_stage('release', 'rel_isolationtwo', 'QA')"),
+            ("factory", f"SELECT environments.take_factory_stage({first})"),
+            ("registry_admin", f"SELECT environments.register('stage', 'https://stage.test', '{sha()}', NULL, 'register', NULL)"),
+        ]
+        for level in ("REPEATABLE READ", "SERIALIZABLE"):
+            for role, query in calls:
+                with self.subTest(level=level, query=query), connect(role) as conn:
+                    with self.assertRaises(psycopg.Error) as caught, conn.transaction():
+                        conn.execute(f"SET TRANSACTION ISOLATION LEVEL {level}")
+                        conn.execute(query)
+                    self.assertEqual(caught.exception.sqlstate, "25000")
+        self.assertEqual(run("factory", "SELECT request_no, state FROM environments.stage_queue()"), [(first, "waiting")])
+
+
+def waits_for_lock(pid, future):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not future.done():
+        rows = run("postgres", "SELECT wait_event_type, wait_event FROM pg_stat_activity WHERE pid = %s", (pid,))
+        if rows == [("Lock", "advisory")]:
+            return not future.done()
+        time.sleep(0.05)
+    return False
+
+
+def race(first, second, dbname="vibe"):
+    with connect(first[0], dbname=dbname, autocommit=False) as holder, connect(second[0], dbname=dbname) as waiter:
+        held = holder.execute(*first[1:]).fetchone()[0]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(lambda: waiter.execute(*second[1:]).fetchone()[0])
+            blocked = waits_for_lock(waiter.info.backend_pid, future)
+            holder.commit()
+            future.exception(timeout=10)
+    return held, blocked, future
+
+
+class StageConcurrency(RegistryCase):
+    def tearDown(self):
+        run("registry_owner", "UPDATE environments.stage_requests SET state = 'released', lease_until = NULL"
+                              " WHERE state <> 'released'")
+
+    def race(self, first, second):
+        return race(first, second)
+
+    def queue(self):
+        return run("factory", "SELECT kind, object_id, state FROM environments.stage_queue()")
+
+    def test_research_request_blocks_run_grant(self):
+        research, blocked, future = self.race(
+            ("qa_runner", "SELECT environments.request_research('tsk_race', 'QA')", None),
+            ("qa_runner", "SELECT environments.take_stage('run_race', 'QA')", None),
+        )
+        self.assertTrue(blocked)
+        self.assertFalse(future.result(timeout=10))
+        self.assertEqual(self.queue(), [("research", "tsk_race", "waiting"), ("run", "run_race", "waiting")])
+        self.assertTrue(run("qa_runner", "SELECT environments.take_research(%s)", (research,))[0][0])
+
+    def test_factory_request_blocks_run_grant(self):
+        release, blocked, future = self.race(
+            ("factory", "SELECT environments.request_factory_stage('release', 'rel_race', 'QA')", None),
+            ("qa_runner", "SELECT environments.take_stage('run_race_two', 'QA')", None),
+        )
+        self.assertTrue(blocked)
+        self.assertFalse(future.result(timeout=10))
+        self.assertEqual(self.queue(), [("release", "rel_race", "waiting"), ("run", "run_race_two", "waiting")])
+        self.assertTrue(take_release(release))
+
+    def test_run_grant_blocks_factory_request(self):
+        granted, blocked, future = self.race(
+            ("qa_runner", "SELECT environments.take_stage('run_race_three', 'QA')", None),
+            ("factory", "SELECT environments.request_factory_stage('rollback', 'rel_racethree', 'QA')", None),
+        )
+        self.assertTrue(granted)
+        self.assertTrue(blocked)
+        release = future.result(timeout=10)
+        self.assertFalse(take_release(release))
+        run("qa_runner", "SELECT environments.release_stage('run_race_three')")
+        self.assertTrue(take_release(release))
+
+    def test_factory_request_blocks_manual_registration(self):
+        url = "https://stage.test"
+        register("registry_admin", "stage", url, sha())
+        _, blocked, future = self.race(
+            ("factory", "SELECT environments.request_factory_stage('release', 'rel_raceadmin', 'QA')", None),
+            ("registry_admin", "SELECT environments.register('stage', %s, %s, NULL, 'register', NULL)", (url, sha())),
+        )
+        self.assertTrue(blocked)
+        with self.assertRaises(psycopg.Error) as caught:
+            future.result(timeout=10)
+        self.assertEqual(caught.exception.sqlstate, "55006")
+
+    def test_manual_registration_blocks_factory_request(self):
+        url = "https://stage.test"
+        version, blocked, future = self.race(
+            ("registry_admin", "SELECT environments.register('stage', %s, %s, NULL, 'register', NULL)", (url, sha())),
+            ("factory", "SELECT environments.request_factory_stage('release', 'rel_afteradmin', 'QA')", None),
+        )
+        self.assertTrue(blocked)
+        release = future.result(timeout=10)
+        self.assertEqual(run("factory", "SELECT version_no FROM environments.current() WHERE environment = 'stage'"),
+                         [(version,)])
+        self.assertTrue(take_release(release))
+
+    def test_order_under_load(self):
+        blocker = request_release("rel_blocker")
+        self.assertTrue(take_release(blocker))
+        callers = []
+        for index in range(4):
+            callers.append(("factory", "SELECT environments.request_factory_stage(%s, %s, 'QA')",
+                            ("release" if index % 2 else "rollback", f"rel_load{index}")))
+            callers.append(("qa_runner", "SELECT environments.request_research(%s, 'QA')", (f"tsk_load{index}",)))
+            callers.append(("qa_runner", "SELECT environments.take_stage(%s, 'QA')", (f"run_load{index}",)))
+        start = threading.Barrier(len(callers))
+
+        def enqueue(caller):
+            role, query, params = caller
+            with connect(role) as conn:
+                start.wait()
+                return conn.execute(query, params).fetchone()[0]
+
+        with ThreadPoolExecutor(max_workers=len(callers)) as pool:
+            results = list(pool.map(enqueue, callers))
+        self.assertNotIn(True, [result for (role, query, _), result in zip(callers, results) if "take_stage" in query])
+        waiting = run("registry_owner", "SELECT request_no, kind, object_id FROM environments.stage_requests"
+                                        " WHERE state = 'waiting' ORDER BY request_no")
+        self.assertEqual(len(waiting), len(callers))
+        self.assertTrue(finish_release(blocker))
+
+        take = {
+            "release": ("factory", "SELECT environments.take_factory_stage(%s)"),
+            "rollback": ("factory", "SELECT environments.take_factory_stage(%s)"),
+            "research": ("qa_runner", "SELECT environments.take_research(%s)"),
+        }
+        release = {
+            "release": ("factory", "SELECT environments.release_factory_stage(%s)"),
+            "rollback": ("factory", "SELECT environments.release_factory_stage(%s)"),
+            "research": ("qa_runner", "SELECT environments.release_research(%s)"),
+        }
+        granted = []
+        guard = threading.Lock()
+        holders = []
+
+        def work(request):
+            number, kind, object_id = request
+            role = "qa_runner" if kind == "run" else take[kind][0]
+            with connect(role) as conn:
+                deadline = time.monotonic() + 60
+                while time.monotonic() < deadline:
+                    if kind == "run":
+                        ok = conn.execute("SELECT environments.take_stage(%s, 'QA')", (object_id,)).fetchone()[0]
+                    else:
+                        ok = conn.execute(take[kind][1], (number,)).fetchone()[0]
+                    if ok:
+                        holders.append(run("postgres", "SELECT count(*) FROM environments.stage_requests"
+                                                       " WHERE state = 'held'", dbname="vibe")[0][0])
+                        with guard:
+                            granted.append(number)
+                        if kind == "run":
+                            conn.execute("SELECT environments.release_stage(%s)", (object_id,))
+                        else:
+                            conn.execute(release[kind][1], (number,))
+                        return
+                    time.sleep(0.01)
+                raise AssertionError(f"обращение {number} не получило доступ")
+
+        with ThreadPoolExecutor(max_workers=len(waiting)) as pool:
+            list(pool.map(work, waiting))
+        self.assertEqual(granted, [number for number, _, _ in waiting])
+        self.assertEqual(holders, [1] * len(waiting))
+        self.assertEqual(self.queue(), [])
+
+
+class Upgrade(RegistryCase):
+    DB = "vibe_upgrade"
+
+    def tearDown(self):
+        grant_logins()
+        run("postgres", f"DROP DATABASE IF EXISTS {self.DB} WITH (FORCE)")
+
+    def catalog(self, dbname):
+        return {
+            "functions": run(
+                "postgres",
+                "SELECT p.oid::regprocedure::text, pg_get_userbyid(p.proowner)::text, p.prosecdef, p.proconfig,"
+                " p.proacl::text, md5(p.prosrc) FROM pg_proc AS p"
+                " WHERE p.pronamespace IN ('access'::regnamespace, 'environments'::regnamespace) ORDER BY 1",
+                dbname=dbname,
+            ),
+            "relations": run(
+                "postgres",
+                "SELECT n.nspname, c.relname, c.relkind, c.relacl::text FROM pg_class AS c"
+                " JOIN pg_namespace AS n ON n.oid = c.relnamespace"
+                " WHERE n.nspname IN ('access', 'environments') ORDER BY 1, 2",
+                dbname=dbname,
+            ),
+            "triggers": run(
+                "postgres",
+                "SELECT tgrelid::regclass::text, tgname, pg_get_triggerdef(oid) FROM pg_trigger"
+                " WHERE NOT tgisinternal ORDER BY 1, 2",
+                dbname=dbname,
+            ),
+            "schemas": run(
+                "postgres",
+                "SELECT nspname, nspacl::text FROM pg_namespace WHERE nspname IN ('access', 'environments') ORDER BY 1",
+                dbname=dbname,
+            ),
+        }
+
+    def data(self):
+        queries = {
+            "requests": "SELECT request_no, kind, object_id, initiator, requested_at, state, lease_until"
+                        " FROM environments.stage_requests ORDER BY request_no",
+            "versions": "SELECT * FROM environments.versions ORDER BY environment, version_no",
+            "accounts": "SELECT id, login, state, access_version FROM access.accounts ORDER BY login",
+            "events": "SELECT * FROM access.events ORDER BY id",
+            "applications": "SELECT * FROM access.applications ORDER BY role_name",
+        }
+        return {name: run("registry_owner", query, dbname=self.DB) for name, query in queries.items()}
+
+    def migrations(self):
+        return [row[0] for row in run("registry_owner", "SELECT name FROM access.migrations ORDER BY name", dbname=self.DB)]
+
+    def dump(self):
+        return docker(
+            "exec", "-e", f"PGPASSWORD={PASSWORDS['postgres']}", STAND["id"], "pg_dump", "-h", "127.0.0.1",
+            "-U", "postgres", f"--restrict-key={RESTRICT_KEY}", "-d", self.DB, "-n", "access", "-n", "environments",
+        )
+
+    def test_previous_database(self):
+        old = docker(
+            "exec", STAND["id"], "sh", "-c",
+            "rm -rf /tmp/v6 && mkdir /tmp/v6 && cp /migrations/000[1-6]_*.sql /tmp/v6/"
+            " && sed '/0007_stage_factory/,/endif/d' /migrations/migrate.sql > /tmp/v6/migrate.sql"
+            " && sed 's#/migrations/migrate.sql#/tmp/v6/migrate.sql#' /prepare-db.sql > /tmp/v6/prepare-db.sql"
+            " && ls /tmp/v6 && grep -c 0007 /tmp/v6/migrate.sql /tmp/v6/prepare-db.sql || true",
+        )
+        self.assertIn("/tmp/v6/migrate.sql:0", old)
+        run("postgres", f"DROP DATABASE IF EXISTS {self.DB} WITH (FORCE)")
+        run("postgres", f"CREATE DATABASE {self.DB}")
+        try:
+            prepare(dbname=self.DB, script="/tmp/v6/prepare-db.sql")
+        finally:
+            grant_logins()
+        self.assertEqual(self.migrations(), [
+            "0001_access", "0002_environments", "0003_test_users", "0004_stage_requests",
+            "0005_stage_research", "0006_factory_rename",
+        ])
+
+        url = "https://stage.test"
+        login = new_login()
+        run("registry_admin", "SELECT access.admin_create(%s, NULL, %s)", (login, HASH), dbname=self.DB)
+        run("registry_admin", "SELECT environments.register('stage', %s, %s, NULL, 'register', NULL)",
+            (url, sha()), dbname=self.DB)
+        run("factory", "SELECT environments.register('stage', %s, %s, NULL, 'release', 'rel_old')",
+            (url, sha()), dbname=self.DB)
+        research, blocked, future = race(
+            ("qa_runner", "SELECT environments.request_research('tsk_old', 'QA')", None),
+            ("qa_runner", "SELECT environments.take_stage('run_old', 'QA')", None),
+            dbname=self.DB,
+        )
+        self.assertFalse(blocked)
+        self.assertTrue(future.result())
+        open_requests = run("registry_owner", "SELECT request_no, kind, state FROM environments.stage_requests"
+                                              " ORDER BY request_no", dbname=self.DB)
+        self.assertEqual([row[1:] for row in open_requests], [("research", "waiting"), ("run", "held")])
+        self.assertEqual(open_requests[0][0], research)
+        before = self.data()
+
+        try:
+            prepare(dbname=self.DB)
+        finally:
+            grant_logins()
+        self.assertEqual(self.migrations()[-1], "0007_stage_factory")
+        self.assertEqual(len(self.migrations()), 7)
+        self.assertEqual(self.data(), before)
+        self.assertEqual(self.catalog(self.DB), self.catalog("vibe"))
+        dump = self.dump()
+        try:
+            prepare(dbname=self.DB)
+        finally:
+            grant_logins()
+        self.assertEqual(self.dump(), dump)
+        self.assertEqual(self.data(), before)
+
+        for role in APP_ROLES:
+            with connect(role, dbname=self.DB) as conn:
+                for table in ("stage_requests", "versions"):
+                    with self.subTest(role=role, table=table):
+                        with self.assertRaises(psycopg.Error) as caught:
+                            conn.execute(sql.SQL("SELECT FROM {}").format(sql.Identifier("environments", table)))
+                        self.assertEqual(caught.exception.sqlstate, "42501")
+
+        release = run("factory", "SELECT environments.request_factory_stage('release', 'rel_new', 'QA')",
+                      dbname=self.DB)[0][0]
+        take = "SELECT environments.take_factory_stage(%s)"
+        self.assertFalse(run("factory", take, (release,), dbname=self.DB)[0][0])
+        self.assertSqlstate("55006", "registry_admin", "SELECT environments.register('stage', %s, %s, NULL, 'register', NULL)",
+                            (url, sha()), dbname=self.DB)
+        run("qa_runner", "SELECT environments.release_stage('run_old')", dbname=self.DB)
+        self.assertFalse(run("factory", take, (release,), dbname=self.DB)[0][0])
+        self.assertTrue(run("qa_runner", "SELECT environments.take_research(%s)", (research,), dbname=self.DB)[0][0])
+        self.assertTrue(run("qa_runner", "SELECT environments.release_research(%s)", (research,), dbname=self.DB)[0][0])
+        self.assertTrue(run("factory", take, (release,), dbname=self.DB)[0][0])
+        self.assertEqual(
+            run("factory", "SELECT environments.register('stage', %s, %s, NULL, 'release', 'rel_new')",
+                (url, sha()), dbname=self.DB)[0][0],
+            3,
+        )
 
 
 class Journal(RegistryCase):
