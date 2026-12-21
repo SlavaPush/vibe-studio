@@ -1,10 +1,12 @@
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 import psycopg
 import pytest
 
 from app.db import Database
+from app.merge_queue import MergeQueue
 from app.release_queue import fixes_of, targets_of
 from app.schemas import CheckResult, ReleaseKind, TaskStatus
 from app.tasks import TaskStore
@@ -18,6 +20,7 @@ P53_SCHEMA = Path(__file__).with_name("data") / "schema_3f92be1.sql"
 CODES_SCHEMA = Path(__file__).with_name("data") / "schema_c944fae.sql"
 ACCOUNTS_SCHEMA = Path(__file__).with_name("data") / "schema_bfe5d87.sql"
 STAGE_SCHEMA = Path(__file__).with_name("data") / "schema_2e98e91.sql"
+MERGE_SCHEMA = Path(__file__).with_name("data") / "schema_26bdb71.sql"
 NOW = "2026-10-23T09:00:00.000000Z"
 TABLES = (
     "scheduler", "participants", "sessions", "tasks", "task_events", "decisions", "release_candidates",
@@ -456,5 +459,62 @@ def test_release_database_gets_stage_request_columns(database_url):
         assert dump(db) == first
         with db.connection() as conn:
             assert conn.fetchone("SELECT stage_request FROM release_candidates")["stage_request"] == 9007199254740993
+    finally:
+        db.close()
+
+
+def test_merge_database_gets_queue_columns_and_keeps_running_merges(database_url):
+    db = Database(database_url)
+    try:
+        with db.transaction() as conn:
+            for statement in MERGE_SCHEMA.read_text(encoding="utf-8").split(";"):
+                if statement.strip():
+                    conn.execute(statement.strip())
+            conn.execute(
+                "INSERT INTO participants (id, display_name, role, created_at) VALUES ('prt_mq', 'Мария', 'admin', :now)",
+                {"now": NOW},
+            )
+            for task_id, status, merge_sha, number in (
+                ("tsk_merged", "awaiting_integration", "m" * 40, None),
+                ("tsk_pending", "awaiting_integration", None, 7),
+                ("tsk_unknown", "needs_attention", None, 8),
+                ("tsk_waiting", "awaiting_integration", None, 9),
+                ("tsk_done", "awaiting_release", "d" * 40, 10),
+            ):
+                conn.execute(
+                    "INSERT INTO tasks (id, owner_id, title, text, status, profile, version, created_at, updated_at, "
+                    "changed_files, fix_cycles, model_calls, model_calls_limit, input_tokens, output_tokens, event_seq, "
+                    "base_sha, head_sha, merge_sha, pr_number, branch) VALUES (:id, 'prt_mq', 'Задача', 'Текст задачи', "
+                    ":status, 'cloud', 3, :now, :now, '[]', 0, 1, 30, 10, 5, 0, :base, :head, :merge, :number, :branch)",
+                    {
+                        "id": task_id, "status": status, "now": NOW, "base": "b" * 40, "head": "h" * 40,
+                        "merge": merge_sha, "number": number, "branch": f"factory/{task_id}",
+                    },
+                )
+            for op_id, task_id, status in (("op_1", "tsk_pending", "started"), ("op_2", "tsk_unknown", "unknown")):
+                conn.execute(
+                    "INSERT INTO operations (id, task_id, release_id, kind, key, status, attempt, started_at) "
+                    "VALUES (:id, :task, NULL, 'merge_pr', :key, :status, 1, :now)",
+                    {"id": op_id, "task": task_id, "key": f"merge_pr:{task_id}:{'h' * 40}", "status": status, "now": NOW},
+                )
+        db.init_schema()
+        store = TaskStore(db)
+        queue = MergeQueue(store)
+        with db.connection() as conn:
+            for table, column in (("tasks", "merge_ready_at"), ("tasks", "merge_check"), ("scheduler", "merge_task_id")):
+                assert conn.fetchone(f"SELECT COUNT(*) AS n FROM {table} WHERE {column} IS NOT NULL")["n"] == 0
+            state = queue.state(conn)
+        assert state.slot_task_id in ("tsk_merged", "tsk_pending", "tsk_unknown")
+        assert {(entry.task_id, entry.state) for entry in state.entries} == {
+            ("tsk_merged", "verifying"), ("tsk_pending", "merging"), ("tsk_unknown", "merging"),
+        }
+        with db.transaction() as conn:
+            reason = queue.claim(conn, "tsk_waiting", datetime.now(timezone.utc))
+        assert reason is not None and reason.startswith("Место слияния занято")
+        first = dump(db)
+        db.init_schema()
+        assert dump(db) == first
+        with db.connection() as conn:
+            assert conn.fetchone("SELECT merge_ready_at FROM tasks WHERE id = 'tsk_waiting'")["merge_ready_at"] is not None
     finally:
         db.close()

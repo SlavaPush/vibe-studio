@@ -21,8 +21,8 @@ def queue(setup):
     return setup
 
 
-def add_task(setup, files, *, backend=False):
-    [task_id] = setup.factory.start_tasks(setup.app, setup.me["id"])
+def add_task(setup, files, *, backend=False, owner=None):
+    [task_id] = setup.factory.start_tasks(setup.app, owner or setup.me["id"])
     if backend:
         setup.factory.set_task(task_id, change_class="backend_api")
     tree = setup.workspace.worktree_path(task_id)
@@ -60,10 +60,12 @@ def merge_first(setup, second):
     return worker
 
 
-def run(setup, rounds=10, *, skip=(), restart=False):
+def run(setup, rounds=10, *, skip=(), restart=False, push=True, hooks=()):
     for _ in range(rounds):
         worker = setup.worker() if restart or setup.current is None else setup.current
-        green(setup, skip)
+        green(setup, skip, push=push)
+        for hook in hooks:
+            hook()
         worker.run_once()
     return setup.current
 
@@ -247,6 +249,18 @@ def test_conflict_before_first_checks_returns_once_then_needs_attention(queue):
     assert len(queue.pushes) == pushes
     assert len(events(queue, second, step="merge_queue")) >= 2
     assert queue.fake.merges() == 1
+    assert len(events(queue, second, TaskEventType.rework_started)) == 1
+    owner_push(queue, "apps/chat/web/src/App.tsx", "export function App() {\n  return 'copy button'\n}\n")
+    retry = queue.client.post(
+        f"/api/tasks/{second}/decisions",
+        json={"decision": "retry", "expected_version": other.version, "idempotency_key": "retry-conflict-resolved"},
+    )
+    assert retry.status_code == 200
+    run(queue, 10)
+    other = task(queue, second)
+    assert (other.status, other.rework_count) == (TaskStatus.awaiting_release, 1)
+    assert queue.fake.merges() == 2 and queue.fake.prs[3]["merged"] is True
+    assert git(queue.origin.bare, "show", "main:apps/chat/web/src/App.tsx") == "export function App() {\n  return 'again'\n}"
 
 
 def test_task_waiting_for_owner_does_not_hold_the_queue(queue):
