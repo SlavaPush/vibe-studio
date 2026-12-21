@@ -1,6 +1,7 @@
 import secrets
-import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
@@ -9,6 +10,7 @@ import pytest
 from conftest import Factory, PgAdmin
 from test_release_queue import Crash, admit, failed_verification, published, q  # noqa: F401
 
+from app.db import Database
 from app.registry import Registry, access_unavailable
 from app.schemas import ReleaseKind
 
@@ -18,32 +20,30 @@ STAGE_URL = "https://stage.example.org"
 STAGE_METHODS = ("request_stage", "take_stage", "release_stage", "stage_queue", "register_stage")
 
 
-def scheduler_locked(url: str) -> bool:
-    if url.startswith("sqlite:///"):
-        raw = sqlite3.connect(url.removeprefix("sqlite:///"), timeout=0, isolation_level=None)
-        try:
-            raw.execute("BEGIN IMMEDIATE")
-            raw.execute("ROLLBACK")
-            return False
-        except sqlite3.OperationalError:
-            return True
-        finally:
-            raw.close()
-    with psycopg.connect(url) as raw:
-        try:
-            raw.execute("SELECT id FROM scheduler WHERE id = 1 FOR UPDATE NOWAIT")
-            return False
-        except psycopg.errors.LockNotAvailable:
-            return True
-        finally:
-            raw.rollback()
+OPEN = threading.local()
+TRANSACTION = Database._transaction
+
+
+@contextmanager
+def tracked_transaction(self: Database, locked: bool) -> Iterator[Any]:
+    kinds = OPEN.__dict__.setdefault("kinds", [])
+    kinds.append("locked_transaction" if locked else "transaction")
+    try:
+        with TRANSACTION(self, locked) as conn:
+            yield conn
+    finally:
+        kinds.pop()
+
+
+def open_transactions() -> list[str]:
+    return list(OPEN.__dict__.get("kinds", []))
 
 
 class StageRegistry:
-    def __init__(self, inner: Registry, database_url: str) -> None:
+    def __init__(self, inner: Registry) -> None:
         self.inner = inner
-        self.database_url = database_url
         self.down: set[str] = set()
+        self.lose: set[str] = set()
         self.crash: dict[str, str] = {}
         self.results: list[tuple[str, Any]] = []
         self.locked: list[str] = []
@@ -55,8 +55,8 @@ class StageRegistry:
             return target
 
         def call(*args: Any) -> Any:
-            if scheduler_locked(self.database_url):
-                self.locked.append(name)
+            for kind in open_transactions():
+                self.locked.append(f"{name} в {kind}")
             if name in self.down:
                 raise access_unavailable()
             with self.lock:
@@ -69,6 +69,8 @@ class StageRegistry:
                 moment = self.crash.pop(name, None)
             if moment:
                 raise Crash()
+            if name in self.lose:
+                raise access_unavailable()
             return result
 
         return call
@@ -88,10 +90,11 @@ def reset_stage(stand: Any) -> None:
 
 
 @pytest.fixture
-def factory(database_url, tmp_path, registry_stand):
+def factory(database_url, tmp_path, registry_stand, monkeypatch):
+    monkeypatch.setattr(Database, "_transaction", tracked_transaction)
     stand = registry_stand.stand
     reset_stage(stand)
-    registry = StageRegistry(Registry(registry_stand.url), database_url)
+    registry = StageRegistry(Registry(registry_stand.url))
     instance = Factory(database_url, tmp_path, registry=registry, admin=PgAdmin(stand))
     instance.stand = stand
     yield instance
@@ -448,11 +451,104 @@ def test_lost_rollback_answer_keeps_release_request(q, found):
     assert posted(q) == ["/deploys", "/rollback"]
 
 
-@pytest.mark.parametrize("boundary", ["request", "take", "begin", "post"])
+def test_transaction_check_reports_registry_call_inside_factory_lock(q):
+    registry = q.factory.registry
+    registry.stage_queue()
+    with q.store.db.locked_transaction():
+        registry.stage_queue()
+    with q.store.db.transaction():
+        registry.stage_queue()
+    assert registry.locked == ["stage_queue в locked_transaction", "stage_queue в transaction"]
+
+
+@pytest.mark.parametrize("point", ["request_crash", "request_lost", "take_crash", "take_lost"])
+@pytest.mark.parametrize("fate", ["newer", "halted", "rollback"])
+def test_interrupted_request_is_freed_when_candidate_is_not_continued(q, point, fate):
+    registry = q.factory.registry
+    base = q.base
+    deploys = []
+    if fate == "rollback":
+        first, base = new_release(q)
+        admit(q, base, task_id=first.task_id)
+        published(q, first)
+        freed_once(q, first.id, [("release", base)])
+        deploys = ["/deploys"]
+    release, _ = new_release(q, "export const a = 2\n", base)
+    name, how = point.split("_")
+    if how == "crash":
+        registry.crash[f"{name}_stage"] = "after"
+        with pytest.raises(Crash):
+            q.settle(q.worker())
+    else:
+        registry.lose.add(f"{name}_stage")
+        q.settle(q.worker())
+        registry.lose.clear()
+    [orphan] = requests(q, release.id)
+    assert orphan["state"] == ("waiting" if name == "request" else "held")
+    assert local(q, release.id)["stage_request"] == (None if name == "request" else orphan["request_no"])
+    qa = QA(q, "run")
+    assert qa.take() is False
+    if fate == "newer":
+        follower, _ = new_release(q, "export const a = 3\n", base)
+    elif fate == "halted":
+        q.current.queue._halt(q.release(release.id), "Остановлен вручную в тесте.")
+        follower = None
+    else:
+        assert q.decide(first.id, "rollback", f"rollback-{point}", reason="Откат в тесте").status_code == 200
+        [follower] = [item for item in q.store.list_releases() if item.kind == ReleaseKind.rollback]
+    for _ in range(3):
+        q.settle(q.worker())
+    assert [row["state"] for row in requests(q, release.id)] == ["released"]
+    assert local(q, release.id)["stage_state"] == "released"
+    assert posted(q) == deploys
+    assert qa.take() is True
+    if follower is not None:
+        assert q.release(follower.id).status == "pending"
+        assert qa.object_id in local(q, follower.id)["stage_wait"]
+    qa.release()
+    q.settle(q.worker())
+    if follower is not None:
+        assert q.release(follower.id).status == "deploying"
+        assert len(posted(q)) == len(deploys) + 1
+    assert q.release(release.id).deploy is None
+    assert q.factory.registry.locked == []
+
+
+def test_lost_release_answer_is_repeated_and_frees_once(q):
+    registry = q.factory.registry
+    release, sha = new_release(q)
+    worker = q.worker()
+    q.settle(worker)
+    q.render.set("dep-2", "live")
+    registry.lose.add("release_stage")
+    q.settle(worker)
+    assert [row["state"] for row in requests(q, release.id)] == ["released"]
+    assert local(q, release.id)["stage_state"] == "held"
+    assert versions(q, release.id) == [("release", sha)]
+    registry.lose.clear()
+    q.settle(q.worker())
+    freed_once(q, release.id, [("release", sha)])
+    assert posted(q) == ["/deploys"]
+
+
+@pytest.mark.parametrize("boundary", ["request", "request_lost", "take", "take_lost", "begin", "post"])
 def test_restart_before_deploy_answer_continues_with_same_request(q, monkeypatch, boundary):
     release, sha = new_release(q)
     worker = q.worker()
     registry = q.factory.registry
+    if boundary.endswith("_lost"):
+        registry.lose.add(f"{boundary.removesuffix('_lost')}_stage")
+        q.settle(worker)
+        registry.lose.clear()
+        assert q.release(release.id).deploy is None
+        worker = q.worker()
+        q.settle(worker)
+        held_only(q, release.id)
+        q.render.set("dep-2", "live")
+        q.settle(worker)
+        freed_once(q, release.id, [("release", sha)])
+        assert posted(q) == ["/deploys"]
+        return
     if boundary == "request":
         registry.crash["request_stage"] = "after"
     elif boundary == "take":
