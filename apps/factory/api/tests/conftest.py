@@ -25,7 +25,7 @@ from app.branch_check import run_git
 from app.config import REPO_ROOT, Settings
 from app.main import create_app
 from app.models_gateway import ModelCall, ModelsGateway, ProviderReply
-from app.registry import access_unavailable
+from app.registry import StageRefused, access_unavailable
 from app.render import render_client
 from app.roles import SUPERVISOR_API
 from app.runner import Checkpoints, Runner
@@ -486,6 +486,73 @@ class FakeRegistry:
         self.closed = False
         self.paid = True
         self.before_finish: Callable[[], None] | None = None
+        self.stage: list[dict[str, Any]] = []
+        self.versions: list[dict[str, Any]] = []
+
+    def _stage_call(self) -> None:
+        if self.down:
+            raise access_unavailable()
+
+    def request_stage(self, kind: str, release_id: str, initiator: str) -> int:
+        self._stage_call()
+        with self.lock:
+            for row in self.stage:
+                if row["kind"] in ("release", "rollback") and row["object_id"] == release_id and row["state"] != "released":
+                    if (row["kind"], row["initiator"]) != (kind, initiator):
+                        raise StageRefused("22023", "параметры обращения изменились")
+                    return row["request_no"]
+            if any(version["release_ref"] == release_id for version in self.versions):
+                raise StageRefused("55006", "результат выпуска уже зарегистрирован")
+            row = {
+                "request_no": len(self.stage) + 1, "kind": kind, "object_id": release_id, "initiator": initiator,
+                "state": "waiting",
+            }
+            self.stage.append(row)
+            return row["request_no"]
+
+    def take_stage(self, request_no: int) -> bool:
+        self._stage_call()
+        with self.lock:
+            waiting = [row for row in self.stage if row["state"] == "waiting"]
+            held = [row for row in self.stage if row["state"] == "held"]
+            if not held and waiting and waiting[0]["request_no"] == request_no:
+                waiting[0]["state"] = "held"
+            return any(row["request_no"] == request_no and row["state"] == "held" for row in self.stage)
+
+    def release_stage(self, request_no: int) -> bool:
+        self._stage_call()
+        with self.lock:
+            for row in self.stage:
+                if row["request_no"] == request_no and row["state"] != "released":
+                    row["state"] = "released"
+                    return True
+            return False
+
+    def stage_queue(self) -> list[dict[str, Any]]:
+        self._stage_call()
+        with self.lock:
+            return [dict(row) for row in self.stage if row["state"] != "released"]
+
+    def register_stage(self, url: str, commit_sha: str, change: str, release_id: str) -> int:
+        self._stage_call()
+        with self.lock:
+            for version in self.versions:
+                if version["release_ref"] == release_id:
+                    if (version["url"], version["commit_sha"], version["change"]) != (url, commit_sha, change):
+                        raise StageRefused("22023", "данные регистрации изменились")
+                    return version["version_no"]
+            if not any(
+                row["state"] == "held" and row["object_id"] == release_id
+                and (row["kind"] == "release" or row["kind"] == change == "rollback")
+                for row in self.stage
+            ):
+                raise StageRefused("55006", "у выпуска нет доступа к stage")
+            version = {
+                "version_no": len(self.versions) + 1, "url": url, "commit_sha": commit_sha, "change": change,
+                "release_ref": release_id,
+            }
+            self.versions.append(version)
+            return version["version_no"]
 
     def _enter(self, name: str) -> None:
         self.calls.append(name)

@@ -17,6 +17,7 @@ P52_SCHEMA = Path(__file__).with_name("data") / "schema_8dc33dd.sql"
 P53_SCHEMA = Path(__file__).with_name("data") / "schema_3f92be1.sql"
 CODES_SCHEMA = Path(__file__).with_name("data") / "schema_c944fae.sql"
 ACCOUNTS_SCHEMA = Path(__file__).with_name("data") / "schema_bfe5d87.sql"
+STAGE_SCHEMA = Path(__file__).with_name("data") / "schema_2e98e91.sql"
 NOW = "2026-10-23T09:00:00.000000Z"
 TABLES = (
     "scheduler", "participants", "sessions", "tasks", "task_events", "decisions", "release_candidates",
@@ -413,5 +414,47 @@ def test_account_database_gets_model_calls_and_rework_wait(database_url):
         first = dump(db)
         db.init_schema()
         assert dump(db) == first
+    finally:
+        db.close()
+
+
+def test_release_database_gets_stage_request_columns(database_url):
+    db = Database(database_url)
+    try:
+        with db.transaction() as conn:
+            for statement in STAGE_SCHEMA.read_text(encoding="utf-8").split(";"):
+                if statement.strip():
+                    conn.execute(statement.strip())
+            conn.execute(
+                "INSERT INTO participants (id, display_name, role, created_at) VALUES ('prt_st', 'Мария', 'admin', :now)",
+                {"now": NOW},
+            )
+            conn.execute(
+                "INSERT INTO tasks (id, owner_id, title, text, status, profile, version, created_at, updated_at, "
+                "changed_files, fix_cycles, model_calls, model_calls_limit, input_tokens, output_tokens, event_seq) "
+                "VALUES ('tsk_st', 'prt_st', 'Задача', 'Текст задачи', 'deploying', 'cloud', 3, :now, :now, '[]', 0, "
+                "1, 30, 10, 5, 0)",
+                {"now": NOW},
+            )
+            conn.execute(
+                "INSERT INTO release_candidates (id, task_id, kind, status, version, commit_sha, expected_previous_sha, "
+                "spec_hash, suite_hash, ci_run_ids, created_at, is_published) VALUES ('rel_old1', 'tsk_st', 'release', "
+                "'deploying', 2, :sha, :base, :spec, :suite, '[]', :now, :no)",
+                {"sha": "c" * 40, "base": "a" * 40, "spec": "sha256:spec", "suite": "sha256:suite", "now": NOW, "no": False},
+            )
+        db.init_schema()
+        store = TaskStore(db)
+        assert store.get_candidate("rel_old1").version == 2
+        with db.connection() as conn:
+            assert conn.fetchone(
+                "SELECT stage_request, stage_initiator, stage_state, stage_wait FROM release_candidates WHERE id = 'rel_old1'"
+            ) == {"stage_request": None, "stage_initiator": None, "stage_state": None, "stage_wait": None}
+        with db.transaction() as conn:
+            conn.execute("UPDATE release_candidates SET stage_request = 9007199254740993 WHERE id = 'rel_old1'")
+        first = dump(db)
+        db.init_schema()
+        assert dump(db) == first
+        with db.connection() as conn:
+            assert conn.fetchone("SELECT stage_request FROM release_candidates")["stage_request"] == 9007199254740993
     finally:
         db.close()

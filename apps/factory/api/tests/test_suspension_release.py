@@ -78,11 +78,15 @@ def test_revoke_during_rollback_finishes_rollback_without_rework(q):
 def test_rework_waits_for_registry_and_starts_after_check(q):
     worker, release = rolled_back(q)
     candidate = finish_rollback(q, worker, release)
+    q.settle(worker)
     q.factory.registry.down = True
     try:
         publish(q, worker, candidate)
+        assert [row["state"] for row in q.factory.registry.stage if row["object_id"] == candidate.id] == ["held"]
     finally:
         q.factory.registry.down = False
+    q.settle(worker)
+    assert [row["state"] for row in q.factory.registry.stage if row["object_id"] == candidate.id] == ["released"]
     task = q.task(release.task_id)
     assert (task.status, task.rework_count) == (TaskStatus.failed, 0)
     assert rework_events(q.store, task.id) == [{"step": "rework", "outcome": "blocked", "summary": REWORK_DEFERRED}]
@@ -96,6 +100,7 @@ def test_rework_waits_for_registry_and_starts_after_check(q):
 def test_deferred_rework_after_restart_is_skipped_for_lost_access(q):
     worker, release = rolled_back(q)
     candidate = finish_rollback(q, worker, release)
+    q.settle(worker)
     q.factory.registry.down = True
     try:
         publish(q, worker, candidate)

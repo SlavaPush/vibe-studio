@@ -8,9 +8,11 @@ from typing import Any
 from app.config import Settings
 from app.db import Connection, from_text, to_text
 from app.decisions import decide_release
+from app.errors import FactoryError
 from app.github import GitHubClient, GitHubError, GitHubUnavailable
 from app.operations import Operation, OperationLog, OpStatus
 from app.permissions import not_allowed, require_admin
+from app.registry import StageRefused, access_unavailable
 from app.render import FAILED, LIVE, RenderClient, RenderError, RenderUnavailable, is_terminal
 from app.schemas import (
     ACTIVE_RELEASE_STATUSES,
@@ -47,6 +49,12 @@ CLOCK_SKEW = timedelta(minutes=1)
 ACTIVITY_PAGES = 10
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 RELEASABLE = frozenset({S.awaiting_release, S.deploying, S.needs_attention})
+FACTORY_INITIATOR = "Vibe Factory"
+REQUESTING = "requesting"
+WAITING = "waiting"
+HELD = "held"
+FREED = "released"
+STAGE_COLUMNS = "stage_request, stage_initiator, stage_state, stage_wait"
 
 
 class QueueBusy(Exception):
@@ -784,6 +792,13 @@ class ReleaseQueue:
         )
 
     def _next(self) -> bool:
+        picked = self._pick()
+        self._free_stage(picked[0].id if isinstance(picked, tuple) else None)
+        if not isinstance(picked, tuple):
+            return picked
+        return self._deploy(*picked)
+
+    def _pick(self) -> bool | tuple[ReleaseCandidate, str, list[ReleaseCandidate]]:
         pending = [item for item in self._pending() if not item.blocked_reason]
         if not pending:
             return False
@@ -797,7 +812,7 @@ class ReleaseQueue:
         pending = [item for item in self._pending() if not item.blocked_reason]
         rollbacks = [item for item in pending if item.kind == ReleaseKind.rollback]
         if rollbacks:
-            return self._deploy(rollbacks[0], base, [])
+            return rollbacks[0], base, []
         releases = [item for item in pending if item.kind == ReleaseKind.release]
         if any(not item.suite_hash for item in releases):
             return False
@@ -816,7 +831,7 @@ class ReleaseQueue:
             if self.contains(item.commit_sha, chosen.commit_sha):
                 chosen = item
         older = [item for item in releases if item.id != chosen.id and self.contains(chosen.commit_sha, item.commit_sha)]
-        return self._deploy(chosen, base, older)
+        return chosen, base, older
 
     def _own_ids(self) -> set[str]:
         with self.store.db.connection() as conn:
@@ -865,6 +880,8 @@ class ReleaseQueue:
             problems = self.composition(base, candidate.commit_sha)
             if problems:
                 return self._halt(candidate, f"Состав выпуска не подтверждён: {'; '.join(problems)}")
+        if not self._acquire(candidate):
+            return False
         with self.store.db.locked_transaction() as conn:
             current = self.store.load_candidate(conn, candidate.id)
             if (
@@ -872,6 +889,7 @@ class ReleaseQueue:
                 or current.status != R.pending
                 or current.blocked_reason
                 or current.version != candidate.version
+                or self._stage_of(conn, candidate.id)["stage_state"] != HELD
             ):
                 return False
             for item in older:
@@ -889,6 +907,133 @@ class ReleaseQueue:
         if candidate.kind == ReleaseKind.rollback:
             return self._call(candidate, operation, "deploy", lambda: self.render.rollback(target))
         return self._call(candidate, operation, "deploy", lambda: self.render.deploy(candidate.commit_sha))
+
+    def _registry(self) -> Any:
+        registry = self.store.access.registry
+        if registry is None:
+            raise access_unavailable()
+        return registry
+
+    def _stage_of(self, conn: Connection, release_id: str) -> dict[str, Any]:
+        return conn.fetchone(f"SELECT {STAGE_COLUMNS} FROM release_candidates WHERE id = :id", {"id": release_id})
+
+    def _set_stage(self, release_id: str, **fields: Any) -> None:
+        assignments = ", ".join(f"{name} = :{name}" for name in fields)
+        with self.store.db.transaction() as conn:
+            conn.execute(f"UPDATE release_candidates SET {assignments} WHERE id = :id", fields | {"id": release_id})
+
+    def _initiator(self, candidate: ReleaseCandidate) -> str:
+        with self.store.db.transaction() as conn:
+            saved = self._stage_of(conn, candidate.id)["stage_initiator"]
+            if saved:
+                return saved
+            row = conn.fetchone(
+                "SELECT p.display_name FROM decisions d JOIN participants p ON p.id = d.participant_id WHERE d.id = :id",
+                {"id": candidate.origin_decision_id or ""},
+            )
+            name = ((row["display_name"] if row else "") or "").strip()[:64] or FACTORY_INITIATOR
+            conn.execute(
+                "UPDATE release_candidates SET stage_initiator = :name WHERE id = :id AND stage_initiator IS NULL",
+                {"name": name, "id": candidate.id},
+            )
+            return self._stage_of(conn, candidate.id)["stage_initiator"]
+
+    def _acquire(self, candidate: ReleaseCandidate) -> bool:
+        initiator = self._initiator(candidate)
+        with self.store.db.connection() as conn:
+            stage = self._stage_of(conn, candidate.id)
+        kind = self._stage_kind(candidate)
+        if stage["stage_state"] not in (REQUESTING, WAITING, HELD):
+            self._set_stage(candidate.id, stage_request=None, stage_state=REQUESTING)
+        try:
+            registry = self._registry()
+            number = registry.request_stage(kind, candidate.id, initiator)
+            if number != stage["stage_request"] or stage["stage_state"] not in (WAITING, HELD):
+                self._set_stage(candidate.id, stage_request=number, stage_state=WAITING)
+            held = registry.take_stage(number)
+            queue = [] if held else registry.stage_queue()
+        except StageRefused as error:
+            return self._halt(candidate, f"Реестр сред отклонил обращение к stage: {error.message}. Деплой не начат.")
+        except FactoryError:
+            self._set_stage(candidate.id, stage_wait="Реестр сред недоступен: доступ к stage не получен, деплой не начат.")
+            return False
+        if not held:
+            self._set_stage(candidate.id, stage_wait=self._wait_reason(number, queue))
+            return False
+        self._set_stage(candidate.id, stage_state=HELD, stage_wait=None)
+        return True
+
+    def _stage_kind(self, candidate: ReleaseCandidate) -> str:
+        return ROLLBACK if candidate.kind == ReleaseKind.rollback else "release"
+
+    def _wait_reason(self, number: int, queue: list[dict[str, Any]]) -> str:
+        holder = next((row for row in queue if row["state"] == HELD), None)
+        first = holder or next(
+            (row for row in queue if row["state"] == WAITING and row["request_no"] < number), None
+        )
+        if first is None:
+            return "Ожидание доступа к stage: деплой не начат."
+        place = "stage удерживает" if first is holder else "Раньше в очереди stage стоит"
+        return (
+            f"{place} обращение №{first['request_no']} ({first['kind']} {first['object_id']}, "
+            f"{first['initiator']}): деплой не начат."
+        )
+
+    def _stage_result(self, candidate: ReleaseCandidate) -> tuple[str, str] | None:
+        if candidate.status == R.released and candidate.verify is not None and candidate.verify.ok:
+            return (ROLLBACK if candidate.kind == ReleaseKind.rollback else "release"), candidate.commit_sha
+        rollback = candidate.rollback
+        if candidate.kind == ReleaseKind.release and rollback is not None and rollback.verify and rollback.verify.ok:
+            return ROLLBACK, rollback.target_sha
+        return None
+
+    def _free_stage(self, keep: str | None) -> None:
+        with self.store.db.connection() as conn:
+            rows = conn.fetchall(
+                f"SELECT id, {STAGE_COLUMNS} FROM release_candidates WHERE stage_state IN (:requesting, :waiting, :held) "
+                "ORDER BY created_at, id",
+                {"requesting": REQUESTING, "waiting": WAITING, "held": HELD},
+            )
+            active = self.store.queue_state(conn)["active_release_id"]
+        if not rows:
+            return
+        busy = {operation.release_id for operation in self.ops.open_kinds(QUEUE_OPS)}
+        for row in rows:
+            if row["id"] in (keep, active) or row["id"] in busy:
+                continue
+            candidate = self.store.get_candidate(row["id"])
+            result = self._stage_result(candidate) if row["stage_state"] == HELD else None
+            step = "регистрация версии" if result else "освобождение доступа"
+            try:
+                registry = self._registry()
+                number = row["stage_request"]
+                if row["stage_state"] == REQUESTING:
+                    number = self._requested(registry, candidate, row["stage_initiator"])
+                if result is not None:
+                    registry.register_stage(self.settings.service_url.rstrip("/"), result[1], result[0], candidate.id)
+                if number is not None:
+                    registry.release_stage(number)
+            except StageRefused as error:
+                self._set_stage(
+                    candidate.id, stage_wait=f"Реестр сред отклонил шаг «{step}»: {error.message}. Доступ к stage удерживается."
+                )
+                continue
+            except FactoryError:
+                self._set_stage(
+                    candidate.id, stage_wait=f"Реестр сред недоступен, шаг «{step}» не выполнен: доступ к stage удерживается."
+                )
+                return
+            self._set_stage(candidate.id, stage_state=FREED, stage_wait=None)
+
+    def _requested(self, registry: Any, candidate: ReleaseCandidate, initiator: str) -> int | None:
+        try:
+            number = registry.request_stage(self._stage_kind(candidate), candidate.id, initiator)
+        except StageRefused as error:
+            if error.sqlstate == "55006":
+                return None
+            raise
+        self._set_stage(candidate.id, stage_request=number)
+        return number
 
     def _rebase(self, candidate: ReleaseCandidate, base: str) -> bool:
         reason = (
