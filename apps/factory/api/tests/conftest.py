@@ -868,6 +868,7 @@ class FakeGitHub:
         self.lose_merge = False
         self.hang_merge = False
         self.garble_merge = False
+        self.strict = False
         self.status: dict[tuple[str, str], int] = {}
         self.jwts: list[str] = []
         self.lock = threading.Lock()
@@ -987,6 +988,8 @@ class FakeGitHub:
                 return httpx.Response(405, json={"message": "Pull Request is not mergeable"})
             if pr["head"]["sha"] != body["sha"]:
                 return httpx.Response(409, json={"message": "Head branch was modified"})
+            if self.strict and self.compare(self.ref("main"), body["sha"])["behind_by"]:
+                return httpx.Response(405, json={"message": "Head branch is out of date"})
             pr["merge_title"] = body["commit_title"]
             pr["merge_method"] = body["merge_method"]
             if self.hang_merge:

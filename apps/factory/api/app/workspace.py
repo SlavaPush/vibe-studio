@@ -68,6 +68,12 @@ class SparseUnsafe(WorkspaceError):
     pass
 
 
+class MergeConflict(WorkspaceError):
+    def __init__(self, paths: list[str]) -> None:
+        super().__init__(f"конфликт в файлах: {', '.join(paths) or 'нет данных'}")
+        self.paths = paths
+
+
 class ReworkBlocked(WorkspaceError):
     pass
 
@@ -601,6 +607,72 @@ class Workspace:
                     cwd=path, env=COMMIT_ENV,
                 )
             return base, self.git("rev-parse", "HEAD", cwd=path)
+
+    def _fetch_main(self) -> None:
+        self._ensure_clone()
+        self.git("fetch", "--quiet", "origin", "main", timeout=NETWORK_TIMEOUT)
+
+    def update_branch(self, tree: str, start: str, main: str) -> str:
+        with self.lock:
+            path = self.task_worktree(tree)
+            self._fetch_main()
+            self.git("reset", "--quiet", "--hard", start, cwd=path)
+            if self.is_ancestor(main, start):
+                return start
+            try:
+                self.git(
+                    "merge", "--no-ff", "--no-edit", "--no-verify", "--no-gpg-sign", "-m",
+                    f"Обновление ветки до main {main[:7]}", main, cwd=path, env=COMMIT_ENV,
+                )
+            except WorkspaceError as error:
+                paths = self.git("diff", "--name-only", "--diff-filter=U", cwd=path).splitlines()
+                with suppress(WorkspaceError):
+                    self.git("merge", "--abort", cwd=path, env=COMMIT_ENV)
+                self.git("reset", "--quiet", "--hard", start, cwd=path)
+                if not paths:
+                    raise
+                raise MergeConflict(paths) from error
+            return self.git("rev-parse", "HEAD", cwd=path)
+
+    def conflicts(self, start: str, main: str) -> list[str]:
+        with self.lock:
+            self._fetch_main()
+            if self.is_ancestor(main, start):
+                return []
+            try:
+                proc = subprocess.run(
+                    ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", start, main],
+                    cwd=self.clone, env=git_env(None), stdin=subprocess.DEVNULL, capture_output=True,
+                    timeout=GIT_TIMEOUT,
+                )
+            except (subprocess.TimeoutExpired, OSError) as error:
+                raise WorkspaceError("git merge-tree не выполнен.") from error
+        if proc.returncode not in (0, 1):
+            raise WorkspaceError(f"git merge-tree завершился с кодом {proc.returncode}.")
+        return proc.stdout.decode("utf-8", "replace").splitlines()[1:] if proc.returncode else []
+
+    def squash_source(self, tree: str, base: str, head: str) -> str:
+        with self.lock:
+            sha = self.git(
+                "commit-tree", f"{head}^{{tree}}", "-p", base, "-m", f"Изменения {tree}: {base[:7]}..{head[:7]}",
+                env=COMMIT_ENV,
+            )
+            self.git("update-ref", f"refs/factory/source/{tree}", sha)
+        return sha
+
+    def same_change(self, first: tuple[str, str], second: tuple[str, str]) -> bool:
+        def patch_id(base: str, head: str) -> str:
+            diff = run_git("diff", "--no-color", "--no-ext-diff", "--no-textconv", base, head, cwd=self.clone)
+            proc = subprocess.run(
+                ["git", "patch-id", "--stable"], input=diff, cwd=self.clone, env=git_env(None),
+                capture_output=True, timeout=GIT_TIMEOUT,
+            )
+            if proc.returncode != 0:
+                raise WorkspaceError("git patch-id не выполнен.")
+            return proc.stdout.decode().split(" ", 1)[0]
+
+        with self.lock:
+            return patch_id(*first) == patch_id(*second)
 
     def changed_names(self, tree: str, base: str, head: str) -> list[str]:
         output = run_git("diff", "--name-only", "-z", "--no-renames", base, head, cwd=self.task_worktree(tree))

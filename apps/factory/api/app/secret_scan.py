@@ -52,12 +52,17 @@ def find_secret(text: str, known: Iterable[str] = ()) -> str | None:
 
 def scan_range(repo: Path, base: str, head: str, known: Iterable[str] = ()) -> Leak | None:
     known = list(known)
-    for sha in run_git("rev-list", "--reverse", f"{base}..{head}", cwd=repo).decode().split():
+    for line in run_git("rev-list", "--reverse", "--parents", f"{base}..{head}", cwd=repo).decode().splitlines():
+        sha, *parents = line.split()
         if rule := find_secret(run_git("cat-file", "commit", sha, cwd=repo).decode("utf-8", "replace"), known):
             return Leak(rule, f"сообщении commit {sha[:7]}")
-        raw = run_git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", f"{sha}^", sha, cwd=repo)
-        for change in parse_raw(raw):
-            if change.new_mode == DELETED_MODE:
+        diffs = [
+            parse_raw(run_git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", parent, sha, cwd=repo))
+            for parent in parents or [f"{sha}^"]
+        ]
+        shared = set.intersection(*({change.path for change in changes} for changes in diffs))
+        for change in diffs[0]:
+            if change.path not in shared or change.new_mode == DELETED_MODE:
                 continue
             if rule := find_secret(change.path, known):
                 return Leak(rule, f"имени файла в commit {sha[:7]}")
