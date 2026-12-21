@@ -5,12 +5,9 @@ import random
 from dataclasses import replace
 from types import SimpleNamespace
 
-import anthropic
-import httpx
-import openai
 import pytest
 import yaml
-from conftest import FakeAnthropic, FakeOpenAI
+from conftest import FakeAnthropic, FakeOpenAI, refused
 
 from app.models_gateway import (
     InvalidModelResponse,
@@ -85,7 +82,7 @@ def raw_cost(store, task_id):
 
 
 def broken_claude(claude):
-    claude.error = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+    claude.error = refused("anthropic")
 
 
 def model_events(store, task_id):
@@ -159,7 +156,7 @@ def test_every_role_routes_to_table_and_fallback(setup, role):
         [openai_call] = gpt.calls
         anthropic_model, openai_model = primary.split("/")[1], fallback.split("/")[1]
     else:
-        gpt.error = openai.APIConnectionError(request=httpx.Request("POST", "https://api.openai.com"))
+        gpt.error = refused("openai")
         claude.answer = json.dumps(TURN)
         gateway.structured(store, task_id, role, "step", "S", "U", Turn)
         [openai_call] = gpt.calls
@@ -259,7 +256,7 @@ def test_qa_prompt_requires_mock_module_and_exact_locators():
 def test_both_providers_failing_is_provider_error(setup):
     store, task_id, claude, gpt, make = setup
     broken_claude(claude)
-    gpt.error = openai.APIConnectionError(request=httpx.Request("POST", "https://api.openai.com"))
+    gpt.error = refused("openai")
     with pytest.raises(ProviderError):
         make().structured(store, task_id, AgentRole.qa, "qa", "S", "U", Turn)
     assert store.get_task(task_id).usage.model_calls == 2

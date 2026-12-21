@@ -162,7 +162,7 @@ def test_research_sources_reach_spec(factory, origin, tmp_path):
         "resolver": Resolver({"docs.example": [PUBLIC], "internal.example": ["10.0.0.7"]}),
         "connector": Connector({PUBLIC: http()}),
     }
-    task_id = app.state.store.create_task(me["id"], UI_TASK, IntakeOutcome(True, None)).id
+    task_id = app.state.store.create_task(me["id"], UI_TASK, IntakeOutcome(True, None), suspension_seq=0).id
     app.state.store.promote_queue()
     wait_for(lambda: app.state.store.get_task(task_id).spec, 30, "spec")
     spec = app.state.store.get_task(task_id).spec

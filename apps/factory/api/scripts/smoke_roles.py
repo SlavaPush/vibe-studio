@@ -12,7 +12,7 @@ import time
 from pydantic import ValidationError
 
 from app.config import Settings
-from app.models_gateway import ModelCall, ModelsGateway, ProviderError
+from app.models_gateway import ModelCall, ModelsGateway, OutcomeUnknown, ProviderError
 from app.roles import QA, QaTurn, Entry, assemble, provider_schema
 from app.schemas import AgentRole
 
@@ -53,7 +53,7 @@ def main() -> int:
         result = {"model": target.name, "effort": target.effort}
         try:
             reply = gateway.call_provider(call)
-        except ProviderError as error:
+        except (ProviderError, OutcomeUnknown) as error:
             result |= {"ok": False, "error": str(error)}
             ok = False
             print(json.dumps(result, ensure_ascii=False))

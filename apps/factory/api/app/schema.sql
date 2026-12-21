@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     owner_review TEXT,
     cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
     halt_reason TEXT,
-    suspension_seq INTEGER
+    suspension_seq INTEGER,
+    rework_wait TEXT
 );
 
 CREATE INDEX IF NOT EXISTS tasks_status_created ON tasks (status, created_at);
@@ -177,6 +178,20 @@ CREATE TABLE IF NOT EXISTS operations (
 );
 
 CREATE INDEX IF NOT EXISTS operations_task ON operations (task_id);
+
+CREATE TABLE IF NOT EXISTS model_calls (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks (id),
+    attempt INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    step TEXT NOT NULL,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS model_calls_task ON model_calls (task_id, attempt, status);
 
 CREATE TABLE IF NOT EXISTS intake_reservations (
     id TEXT PRIMARY KEY,

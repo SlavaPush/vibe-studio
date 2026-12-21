@@ -15,7 +15,7 @@ from psycopg_pool import ConnectionPool
 
 from app.config import Settings
 from app.graph import GRAPH_STATUSES, Stopped, TaskGraph
-from app.models_gateway import InvalidModelResponse, ModelsGateway, ProviderError, TruncatedModelResponse
+from app.models_gateway import InvalidModelResponse, ModelsGateway, OutcomeUnknown, ProviderError, TruncatedModelResponse
 from app.rework import ReworkMaterials
 from app.roles import ContextTooLarge
 from app.sandbox import Sandbox
@@ -28,12 +28,18 @@ from app.tasks import (
     BudgetExceeded,
     TaskStore,
 )
+from app.work_access import AccessLost, AccessWatch, PaidStopped, Verdict
 from app.workspace import Workspace
 
 logger = logging.getLogger("factory.runner")
 
 STOP_TIMEOUT = 120.0
 SHUTDOWN_TIMEOUT = 30.0
+PAID_HALT = "Новые платные операции остановлены владельцем: обращение к модели не выполнено и в предел не засчитано."
+UNKNOWN_HALT = (
+    "Исход обращения к модели не установлен: ответ не получен. "
+    "Обращение учтено как израсходованное, повторного обращения и резервной модели не было."
+)
 
 
 def checkpoint_path(database_url: str) -> Path:
@@ -74,6 +80,10 @@ class Run:
 
 
 def failure_reason(error: Exception) -> tuple[TaskStatus, str]:
+    if isinstance(error, PaidStopped):
+        return TaskStatus.needs_attention, PAID_HALT
+    if isinstance(error, OutcomeUnknown):
+        return TaskStatus.needs_attention, UNKNOWN_HALT
     if isinstance(error, BudgetExceeded):
         return TaskStatus.needs_attention, "Исчерпан предел обращений к моделям для задачи."
     if isinstance(error, TruncatedModelResponse):
@@ -109,6 +119,7 @@ class Runner:
         self.runs: dict[str, Run] = {}
         self.stopping = False
         self.executor = ThreadPoolExecutor(max_workers=SLOTS_TOTAL, thread_name_prefix="graph")
+        self.watch = AccessWatch(settings, store)
         store.signal_handlers.append(self.on_signal)
         workspace.wait_stopped = self.wait_stopped
 
@@ -162,8 +173,10 @@ class Runner:
         for task in tasks:
             if task.status in GRAPH_STATUSES:
                 self.launch(task.id)
+        self.watch.start()
 
     def shutdown(self, timeout: float = SHUTDOWN_TIMEOUT) -> None:
+        self.watch.shutdown()
         with self.lock:
             self.stopping = True
             for run in self.runs.values():
@@ -198,6 +211,13 @@ class Runner:
             if task.status not in GRAPH_STATUSES:
                 return
             attempt = self.store.attempt(task_id)
+            if self.store.halt_unknown_calls(task_id, attempt):
+                return
+            access = self.store.access.admit(task_id, run.cancel)
+            if access.verdict == Verdict.lost:
+                self.store.cancel_lost(task_id, access.reason)
+            if access.verdict != Verdict.allowed:
+                return
             graph = TaskGraph(self, task_id, attempt, run.cancel).compile(self.checkpoints.saver)
             config = {"configurable": {"thread_id": f"{task_id}:{attempt}"}}
             snapshot = graph.get_state(config)
@@ -216,6 +236,9 @@ class Runner:
             try:
                 graph.invoke(command, config, durability="sync")
             except Stopped:
+                return
+            except AccessLost as error:
+                self.store.cancel_lost(task_id, error.reason)
                 return
             except Exception as error:
                 if run.cancel.is_set():

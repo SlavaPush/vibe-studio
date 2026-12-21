@@ -27,6 +27,7 @@ class ErrorCode(StrEnum):
     validation_error = "validation_error"
     rate_limited = "rate_limited"
     access_unavailable = "access_unavailable"
+    paid_operations_stopped = "paid_operations_stopped"
     internal_error = "internal_error"
 
 
@@ -72,6 +73,10 @@ def error_response(
 
 def not_found(message: str = "Объект не найден.") -> FactoryError:
     return FactoryError(404, ErrorCode.not_found, message)
+
+
+def paid_operations_stopped() -> FactoryError:
+    return FactoryError(503, ErrorCode.paid_operations_stopped, "Новые платные операции остановлены владельцем.")
 
 
 def rate_limited(message: str, retry_after: int) -> FactoryError:

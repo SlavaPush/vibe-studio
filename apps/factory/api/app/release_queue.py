@@ -625,7 +625,8 @@ class ReleaseQueue:
                     "source": target.source, "release_id": target.release_id, "owner_id": owner.id, "merge_sha": sha,
                     "comment": release.reason if release else None, "materials": None,
                 }
-                self.store.start_rework_in(conn, task_id, owner.id, context)
+                access = self.store.access.check(task_id, conn=conn)
+                self.store.rework_in(conn, task_id, owner.id, context, access)
         self.store._promote(conn)
 
     def _rolled_back_manually(self, conn: Connection, candidate: ReleaseCandidate) -> None:

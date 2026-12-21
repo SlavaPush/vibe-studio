@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -15,12 +16,12 @@ from app.artifacts import artifact_response
 from app.config import Settings
 from app.db import Database
 from app.decisions import decide_release, decide_task
-from app.errors import ErrorCode, error_response, install_error_handlers, not_found
+from app.errors import ErrorCode, FactoryError, error_response, install_error_handlers, not_found, paid_operations_stopped
 from app.events import EventNotifier, EventStream, parse_last_event_id, stream_events
 from app.github import github_client
 from app.intake import UNAVAILABLE, IntakeFilter
 from app.models_gateway import ModelsGateway
-from app.registry import Registry
+from app.registry import Registry, access_unavailable
 from app.release import ReleaseWorker
 from app.release_config import ReleaseConfigError, prepare_release
 from app.runner import Checkpoints, Runner
@@ -39,8 +40,9 @@ from app.schemas import (
     TaskCreate,
     TaskDecisionRequest,
 )
-from app.sessions import Session, SessionStore, client_address
+from app.sessions import Session, SessionStore, client_address, unauthorized
 from app.tasks import IntakeOutcome, TaskStore
+from app.work_access import Verdict, WorkAccess
 from app.workspace import Workspace
 
 logger = logging.getLogger("factory")
@@ -78,6 +80,16 @@ class AssetFiles(StaticFiles):
         return response
 
 
+def intake_permit(access: WorkAccess, session: Session) -> None:
+    found = access.account(session.account_id, session.suspension_seq, paid=True)
+    if found.verdict == Verdict.lost:
+        raise unauthorized()
+    if found.verdict == Verdict.paid_stopped:
+        raise paid_operations_stopped()
+    if found.verdict != Verdict.allowed:
+        raise access_unavailable()
+
+
 def install_web(app: FastAPI, dist: Path) -> None:
     index = (dist / "index.html").read_text(encoding="utf-8")
     root_files = {path.name for path in dist.iterdir() if path.is_file() and not path.is_symlink()} - {"index.html"}
@@ -108,8 +120,10 @@ def create_app(
     db = Database(settings.database_url)
     db.init_schema()
     notifier = EventNotifier()
-    store = TaskStore(db, notifier.notify, settings.pr_review_calls, settings.rework_limit)
-    sessions = SessionStore(db, settings, registry if registry is not None else Registry(settings.registry_url))
+    registry = registry if registry is not None else Registry(settings.registry_url)
+    access = WorkAccess(db, registry, settings.access_check_seconds)
+    store = TaskStore(db, notifier.notify, settings.pr_review_calls, settings.rework_limit, access)
+    sessions = SessionStore(db, settings, registry)
     models = gateway or ModelsGateway(settings)
     intake = IntakeFilter(models, settings)
     store.clear_reservations()
@@ -233,10 +247,14 @@ def create_app(
     @app.post("/api/tasks", status_code=201)
     def create_task(body: TaskCreate, session: CurrentSession, background: BackgroundTasks) -> Task:
         participant = session.participant
+        permit = partial(intake_permit, store.access, session)
+        permit()
         reservation = store.reserve_intake(participant.id, settings.tasks_per_hour)
         try:
             try:
-                outcome = intake.run(body.text)
+                outcome = intake.run(body.text, permit)
+            except FactoryError:
+                raise
             except Exception:
                 logger.exception("intake filter crashed")
                 outcome = IntakeOutcome(accepted=False, reason=UNAVAILABLE)

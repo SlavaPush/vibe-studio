@@ -357,7 +357,7 @@ def rework_task(factory, origin, tmp_path):
     app = factory.workspace_app(origin, tmp_path)
     _, me = factory.login(app=app)
     store = app.state.store
-    task_id = store.create_task(me["id"], UI_TASK, IntakeOutcome(True, None)).id
+    task_id = store.create_task(me["id"], UI_TASK, IntakeOutcome(True, None), suspension_seq=0).id
     factory.set_task(task_id, status="developing")
     app.state.workspace.ensure_worktree(task_id)
     first = app.state.workspace.worktree_path(task_id)

@@ -16,6 +16,7 @@ P51_SCHEMA = Path(__file__).with_name("data") / "schema_36bda3f.sql"
 P52_SCHEMA = Path(__file__).with_name("data") / "schema_8dc33dd.sql"
 P53_SCHEMA = Path(__file__).with_name("data") / "schema_3f92be1.sql"
 CODES_SCHEMA = Path(__file__).with_name("data") / "schema_c944fae.sql"
+ACCOUNTS_SCHEMA = Path(__file__).with_name("data") / "schema_bfe5d87.sql"
 NOW = "2026-10-23T09:00:00.000000Z"
 TABLES = (
     "scheduler", "participants", "sessions", "tasks", "task_events", "decisions", "release_candidates",
@@ -374,6 +375,41 @@ def test_code_database_keeps_history_and_gets_account_columns(database_url):
         with pytest.raises((sqlite3.IntegrityError, psycopg.errors.UniqueViolation)):
             with db.transaction() as conn:
                 conn.execute(profile, {"id": "prt_second", "now": NOW})
+        first = dump(db)
+        db.init_schema()
+        assert dump(db) == first
+    finally:
+        db.close()
+
+
+def test_account_database_gets_model_calls_and_rework_wait(database_url):
+    db = Database(database_url)
+    try:
+        with db.transaction() as conn:
+            for statement in ACCOUNTS_SCHEMA.read_text(encoding="utf-8").split(";"):
+                if statement.strip():
+                    conn.execute(statement.strip())
+            conn.execute(
+                "INSERT INTO participants (id, display_name, role, created_at, account_id) "
+                "VALUES ('prt_acc', 'Мария', 'admin', :now, 'account-1')",
+                {"now": NOW},
+            )
+            conn.execute(
+                "INSERT INTO tasks (id, owner_id, title, text, status, profile, version, created_at, updated_at, "
+                "changed_files, fix_cycles, model_calls, model_calls_limit, input_tokens, output_tokens, event_seq, "
+                "suspension_seq) VALUES ('tsk_acc', 'prt_acc', 'Задача', 'Текст задачи', 'failed', 'cloud', 3, :now, "
+                ":now, '[]', 0, 1, 30, 10, 5, 0, 2)",
+                {"now": NOW},
+            )
+        db.init_schema()
+        store = TaskStore(db)
+        assert store.get_task("tsk_acc").status == TaskStatus.failed
+        assert store.deferred_reworks() == []
+        with db.connection() as conn:
+            assert conn.fetchone("SELECT suspension_seq, rework_wait FROM tasks WHERE id = 'tsk_acc'") == {
+                "suspension_seq": 2, "rework_wait": None,
+            }
+            assert conn.fetchall("SELECT * FROM model_calls") == []
         first = dump(db)
         db.init_schema()
         assert dump(db) == first

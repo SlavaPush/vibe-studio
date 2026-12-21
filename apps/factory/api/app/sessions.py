@@ -146,6 +146,7 @@ class LoginLimiter:
 class Session:
     participant: Participant
     suspension_seq: int
+    account_id: str
 
 
 class StreamGuard:
@@ -311,7 +312,7 @@ class SessionStore:
         participant = Participant(
             id=row["id"], display_name=row["display_name"], role=row["role"], expires_at=from_text(row["expires_at"])
         )
-        return Session(participant, seq)
+        return Session(participant, seq, account_id)
 
     def guard(self, token: str | None) -> StreamGuard:
         return StreamGuard(self, token)

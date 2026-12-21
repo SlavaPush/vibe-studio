@@ -56,6 +56,9 @@ class Settings:
     sse_ping_seconds: float = 15.0
     sse_poll_seconds: float = 1.0
     sse_check_seconds: float = 5.0
+    access_check_seconds: float = 5.0
+    slot_check_seconds: float = 60.0
+    spec_wait_minutes: float = 30.0
     target_repo_url: str = ""
     workspace_dir: Path = Path("../workspace")
     paths_policy: Path = POLICIES_DIR / "paths.yaml"

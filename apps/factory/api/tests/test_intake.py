@@ -8,7 +8,7 @@ import pytest
 
 from app.intake import CLASS_REASONS, REASON_FORBIDDEN, REASON_MODERATION, REASON_NO_LETTERS, UNAVAILABLE
 from app.tasks import TITLE_LIMIT, task_title
-from conftest import MODEL_TITLE, UI_TASK, classification, wait_for
+from conftest import MODEL_TITLE, UI_TASK, classification, refused, wait_for
 
 pytestmark = pytest.mark.pg
 
@@ -16,7 +16,7 @@ REQUEST = httpx.Request("POST", "https://api.example/v1")
 
 
 def anthropic_down():
-    return anthropic.APIConnectionError(request=REQUEST)
+    return refused("anthropic")
 
 
 HAIKU_COST = (120 * 0.10 + 30 * 0.50) / 1_000_000
