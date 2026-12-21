@@ -28,7 +28,7 @@ def crash(app):
 
 def create(app, owner_id, **fields):
     store = app.state.store
-    task_id = store.create_task(owner_id, UI_TASK, IntakeOutcome(True, None)).id
+    task_id = store.create_task(owner_id, UI_TASK, IntakeOutcome(True, None), suspension_seq=0).id
     if fields:
         assignments = ", ".join(f"{name} = :{name}" for name in fields)
         with store.db.transaction() as conn:
@@ -221,8 +221,8 @@ def test_recorded_decision_without_resume_continues_on_start(factory, origin, tm
 
 
 @pytest.mark.pg
-def test_restart_during_develop_continues_from_checkpoint(factory, origin, tmp_path, graph):
-    app, client, me = graph
+def test_restart_during_developer_call_needs_attention_without_second_call(factory, origin, tmp_path, graph):
+    app, first_client, me = graph
     gateway = app.state.gateway
     entered = threading.Event()
     release = threading.Event()
@@ -234,20 +234,31 @@ def test_restart_during_develop_continues_from_checkpoint(factory, origin, tmp_p
 
     gateway.handlers["developer"] = blocked
     task_id = create(app, me["id"])
-    approve(client, app, task_id)
+    approve(first_client, app, task_id)
     assert entered.wait(30)
     factory.stop_app(app, timeout=0.5)
 
     second = factory.graph_app(origin, tmp_path)
-    wait_status(second, task_id, TaskStatus.awaiting_integration)
+    wait_status(second, task_id, TaskStatus.needs_attention)
+    task = second.state.store.get_task(task_id)
+    assert "Исход обращения роли developer к модели не установлен" in task.halt_reason
+    assert second.state.gateway.role_calls("developer") == []
     release.set()
     wait_for(lambda: not app.state.runner.active(task_id), 10, "old run stopped")
     root = worktree(second, task_id)
     assert "stale" not in (root / "apps/chat/web/src/App.tsx").read_text()
+    assert factory_commits(second, task_id, "developer") == []
+    assert second.state.store.get_task(task_id).usage.model_calls == 2
+    client = factory.client(second)
+    client.cookies.update(first_client.cookies)
+    decide(client, second, task_id, "retry")
+    approve(client, second, task_id, count=2)
+    wait_status(second, task_id, TaskStatus.awaiting_integration)
+    assert len(second.state.gateway.role_calls("developer")) == 1
+    assert second.state.gateway.role_calls("supervisor") == []
     assert len(factory_commits(second, task_id, "developer")) == 1
     writes = [event for event in events(second, task_id, "tool_called") if event.tool == "write_file" and event.role == "developer"]
     assert len(writes) == 1
-    assert second.state.store.get_task(task_id).usage.model_calls == 5
 
 
 @pytest.mark.pg
@@ -363,11 +374,11 @@ def test_crash_around_qa_commit_keeps_qa_findings(factory, origin, tmp_path, gra
 
 
 @pytest.mark.pg
-def test_crash_during_qa_call_repeats_same_attempt(factory, origin, tmp_path, graph):
-    app, client, me = graph
+def test_crash_during_qa_call_is_not_repeated_after_restart(factory, origin, tmp_path, graph):
+    app, first_client, me = graph
     app.state.gateway.handlers["qa"] = lambda call: crash(app)
     task_id = create(app, me["id"])
-    approve(client, app, task_id)
+    approve(first_client, app, task_id)
     wait_for(lambda: app.state.gateway.role_calls("qa", task_id), 30, "qa call")
     wait_for(lambda: not app.state.runner.active(task_id), 30, "crashed run")
     factory.stop_app(app)
@@ -377,11 +388,20 @@ def test_crash_during_qa_call_repeats_same_attempt(factory, origin, tmp_path, gr
     fresh = ScriptedGateway(app.state.settings)
     second = factory.graph_app(origin, tmp_path, gateway=fresh)
     wait_status(second, task_id, TaskStatus.awaiting_integration, TaskStatus.failed, TaskStatus.needs_attention)
+    assert status(second, task_id) == TaskStatus.needs_attention
+    assert "работа прервалась до ответа" in second.state.store.get_task(task_id).halt_reason
+    assert fresh.role_calls("qa") == []
+    assert factory_commits(second, task_id, "qa") == []
+    client = factory.client(second)
+    client.cookies.update(first_client.cookies)
+    decide(client, second, task_id, "retry")
+    approve(client, second, task_id, count=2)
+    wait_status(second, task_id, TaskStatus.awaiting_integration, TaskStatus.failed, TaskStatus.needs_attention)
     assert status(second, task_id) == TaskStatus.awaiting_integration
     [qa_call] = fresh.role_calls("qa")
     assert "Результат прошлой попытки" not in qa_call.user
     [qa_sha] = factory_commits(second, task_id, "qa")
-    assert git(worktree(second, task_id), "log", "-1", "--format=%(trailers:key=Factory-Round,valueonly)", qa_sha) == "0-1-1"
+    assert git(worktree(second, task_id), "log", "-1", "--format=%(trailers:key=Factory-Round,valueonly)", qa_sha) == "1-1-1"
 
 
 @pytest.mark.pg

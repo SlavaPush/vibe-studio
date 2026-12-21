@@ -31,6 +31,7 @@ ADDED_COLUMNS = (
     ("tasks", "cost_usd", "DOUBLE PRECISION NOT NULL DEFAULT 0"),
     ("tasks", "halt_reason", "TEXT"),
     ("tasks", "suspension_seq", "INTEGER"),
+    ("tasks", "rework_wait", "TEXT"),
     ("pr_reviews", "owner_summary", "TEXT"),
     ("release_candidates", "pr_review_id", "TEXT"),
     ("release_candidates", "e2e", "TEXT"),

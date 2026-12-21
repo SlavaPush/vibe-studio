@@ -2,6 +2,7 @@ import logging
 import re
 import secrets
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import replace
@@ -94,7 +95,7 @@ class IntakeFilter:
         }[provider]
         return call(model, self._effort(provider_model, effort), SYSTEM_PROMPT, user, timeout, meter)
 
-    def run(self, text: str) -> IntakeOutcome:
+    def run(self, text: str, permit: Callable[[], None]) -> IntakeOutcome:
         if not LETTERS.search(text):
             return IntakeOutcome(accepted=False, reason=REASON_NO_LETTERS)
         if any(pattern.search(text) for pattern in self.patterns):
@@ -103,7 +104,7 @@ class IntakeFilter:
         deadline = time.monotonic() + self.timeout
         calls = [0]
         meter = UsageMeter()
-        future = self._executor.submit(self._check_models, text, deadline, calls, meter)
+        future = self._executor.submit(self._check_models, text, deadline, calls, meter, permit)
         try:
             outcome = future.result(timeout=max(0.0, deadline - time.monotonic()))
         except FutureTimeout:
@@ -125,7 +126,9 @@ class IntakeFilter:
             partial(store.record_usage, task_id), (outcome.input_tokens, outcome.output_tokens, outcome.cost_usd)
         )
 
-    def _check_models(self, text: str, deadline: float, calls: list[int], meter: UsageMeter) -> IntakeOutcome:
+    def _check_models(
+        self, text: str, deadline: float, calls: list[int], meter: UsageMeter, permit: Callable[[], None]
+    ) -> IntakeOutcome:
         def remaining() -> float:
             left = deadline - time.monotonic()
             if left <= 0:
@@ -135,6 +138,7 @@ class IntakeFilter:
         def unavailable() -> IntakeOutcome:
             return IntakeOutcome(accepted=False, reason=UNAVAILABLE, model_calls=calls[0])
 
+        permit()
         try:
             calls[0] += 1
             flagged = self.gateway.moderate(text, remaining())
@@ -149,6 +153,7 @@ class IntakeFilter:
         user = classifier_input(text)
         model = primary
         reply: ClassifierReply | None = None
+        permit()
         try:
             calls[0] += 1
             reply = self._classify(primary, route["effort"], user, remaining(), meter)
@@ -157,6 +162,7 @@ class IntakeFilter:
             fallback = route.get("fallback")
             if fallback:
                 model = fallback
+                permit()
                 try:
                     calls[0] += 1
                     reply = self._classify(fallback, route["effort"], user, remaining(), meter)

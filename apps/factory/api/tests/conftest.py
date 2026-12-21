@@ -11,7 +11,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import anthropic
 import httpx
+import openai
 import psycopg
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -169,6 +171,21 @@ def classification(
         {"related_to_vibe_chat": related, "change_class": change_class, "reason": reason, "title": title},
         ensure_ascii=False,
     )
+
+
+def refused(provider: str, status: int | None = None, kind: str = "overloaded_error") -> Exception:
+    status = status or (529 if provider == "anthropic" else 429)
+    request = httpx.Request("POST", f"https://api.{provider}.com/v1")
+    body = {"type": "error", "error": {"type": kind, "message": "Refused"}}
+    response = httpx.Response(status, request=request, json=body)
+    module = anthropic if provider == "anthropic" else openai
+    return module.APIStatusError("Refused", response=response, body=body)
+
+
+def lost(provider: str, timeout: bool = False) -> Exception:
+    request = httpx.Request("POST", f"https://api.{provider}.com/v1")
+    module = anthropic if provider == "anthropic" else openai
+    return module.APITimeoutError(request=request) if timeout else module.APIConnectionError(request=request)
 
 
 class FakeAnthropic:
@@ -467,6 +484,7 @@ class FakeRegistry:
         self.lock = threading.Lock()
         self.down = False
         self.closed = False
+        self.paid = True
         self.before_finish: Callable[[], None] | None = None
 
     def _enter(self, name: str) -> None:
@@ -579,6 +597,34 @@ class FakeRegistry:
             if self._visible(account_id) is not None:
                 self._event("logout", account_id)
 
+    def set_paid(self, allowed: bool) -> bool:
+        with self.lock:
+            changed = self.paid != allowed
+            self.paid = allowed
+        return changed
+
+    def paid_allowed(self) -> bool:
+        self._enter("paid_allowed")
+        return self.paid
+
+    def work_status(self, account_id: str) -> tuple[bool, dict[str, Any] | None]:
+        self._enter("work_status")
+        with self.lock:
+            account = self._visible(account_id)
+            return self.paid, None if account is None else self._status(account)
+
+    def statuses(self, account_ids: list[str]) -> dict[str, dict[str, Any] | None]:
+        self._enter("statuses")
+        with self.lock:
+            return {
+                account_id: None if (account := self._visible(account_id)) is None else self._status(account)
+                for account_id in account_ids
+            }
+
+    def seq(self, account_id: str) -> int | None:
+        account = self.accounts.get(account_id)
+        return None if account is None else account["suspension_seq"]
+
     def close(self) -> None:
         self.closed = True
 
@@ -648,8 +694,18 @@ class Factory:
     def post_task(self, client: TestClient, text: str = UI_TASK) -> Any:
         return client.post("/api/tasks", json={"text": text})
 
+    def seq_of(self, owner_id: str) -> int | None:
+        with self.store.db.connection() as conn:
+            row = conn.fetchone("SELECT account_id FROM participants WHERE id = :id", {"id": owner_id})
+        if row is None or row["account_id"] is None:
+            return None
+        if isinstance(self.registry, FakeRegistry):
+            return self.registry.seq(row["account_id"])
+        status = self.registry.status(row["account_id"])
+        return None if status is None else status["suspension_seq"]
+
     def queued_task(self, owner_id: str, text: str = UI_TASK) -> str:
-        task = self.store.create_task(owner_id, text, IntakeOutcome(True, None))
+        task = self.store.create_task(owner_id, text, IntakeOutcome(True, None), suspension_seq=self.seq_of(owner_id))
         return task.id
 
     def add_candidate(self, task_id: str, **overrides: Any) -> ReleaseCandidate:
@@ -706,8 +762,9 @@ class Factory:
 
     def start_tasks(self, app: FastAPI, owner_id: str, count: int = 1) -> list[str]:
         store: TaskStore = app.state.store
+        seq = self.seq_of(owner_id)
         ids = [
-            store.create_task(owner_id, UI_TASK, IntakeOutcome(True, None, title=MODEL_TITLE)).id
+            store.create_task(owner_id, UI_TASK, IntakeOutcome(True, None, title=MODEL_TITLE), suspension_seq=seq).id
             for _ in range(count)
         ]
         store.promote_queue()
@@ -1149,6 +1206,9 @@ class PgAdmin:
 
     def set_state(self, login: str, action: str) -> str:
         return self.stand.run("registry_admin", "SELECT access.admin_set_state(%s, %s)", (login, action))[0][0]
+
+    def set_paid(self, allowed: bool) -> bool:
+        return self.stand.run("registry_admin", "SELECT access.admin_set_paid(%s)", (allowed,))[0][0]
 
     def reset(self, login: str, password_hash: str) -> str:
         return self.stand.run("registry_admin", "SELECT access.admin_reset(%s, %s)", (login, password_hash))[0][0]

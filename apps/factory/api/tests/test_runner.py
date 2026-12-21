@@ -110,7 +110,7 @@ def test_worktree_removal_waits_for_stopped_run(factory, origin, tmp_path):
     client, me = factory.login(app=app)
     store = app.state.store
     app.state.workspace.wait_stopped = lambda task_id: False
-    task_id = store.create_task(me["id"], UI_TASK, IntakeOutcome(True, None)).id
+    task_id = store.create_task(me["id"], UI_TASK, IntakeOutcome(True, None), suspension_seq=0).id
     store.promote_queue()
     wait_for(lambda: store.get_task(task_id).spec, 30, "spec")
     path = app.state.workspace.worktree_path(task_id)

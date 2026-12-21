@@ -35,6 +35,7 @@ from app.schemas import (
     TaskEventType,
     TaskStatus,
 )
+from app.work_access import Access, Verdict, WorkAccess
 
 if TYPE_CHECKING:
     from app.models_gateway import Target
@@ -99,7 +100,40 @@ REWORK_RESET = (
     "contour = NULL, owner_review = NULL, halt_reason = NULL"
 )
 HALT_REASON_LIMIT = 1000
-HALT_STATUSES = frozenset({TaskStatus.needs_attention, TaskStatus.failed})
+HALT_STATUSES = frozenset({TaskStatus.needs_attention, TaskStatus.failed, TaskStatus.cancelled})
+CANCEL_STATUSES = frozenset(
+    {
+        TaskStatus.queued,
+        TaskStatus.awaiting_spec_approval,
+        TaskStatus.developing,
+        TaskStatus.reviewing,
+        TaskStatus.awaiting_integration,
+        TaskStatus.needs_attention,
+    }
+)
+MERGE_PENDING = (
+    "EXISTS (SELECT 1 FROM operations o WHERE o.task_id = t.id AND o.kind = 'merge_pr' AND o.release_id IS NULL "
+    "AND o.status IN ('started', 'unknown'))"
+)
+CANCELLABLE_SELECT = (
+    "SELECT t.id, t.status, t.merge_sha, t.rework_priority, t.suspension_seq, p.account_id, "
+    f"{MERGE_PENDING} AS merge_pending FROM tasks t JOIN participants p ON p.id = t.owner_id"
+)
+CALL_STARTED = "started"
+CALL_SUCCEEDED = "succeeded"
+CALL_REFUSED = "refused"
+CALL_UNKNOWN = "unknown"
+ACCESS_CANCEL = "Задача отменена до начала слияния: {}."
+REWORK_SKIPPED = "Доработка не начата: {}."
+REWORK_DEFERRED = "Доработка отложена: реестр доступа не ответил, доступ автора задачи не подтверждён."
+UNKNOWN_CALL = (
+    "Исход обращения роли {} к модели не установлен: работа прервалась до ответа. "
+    "Обращение учтено как израсходованное, повторного обращения не было."
+)
+SPEC_TIMEOUT = (
+    "Задача отменена: требования ждали подтверждения автора больше {:g} минут, все слоты были заняты, "
+    "а в очереди ждали задачи. Слот передан следующей задаче."
+)
 
 SignalHandler = Callable[[str, str], None]
 
@@ -134,6 +168,14 @@ def new_id(prefix: str) -> str:
 
 def rework_tree(task_id: str, count: int) -> str:
     return f"{task_id}-r{count}" if count else task_id
+
+
+def cancellable(row: dict[str, Any]) -> bool:
+    if row["status"] not in CANCEL_STATUSES:
+        return False
+    if row["status"] == TaskStatus.queued and row["rework_priority"]:
+        return True
+    return not row["merge_sha"] and not row["merge_pending"]
 
 
 def _one_line(value: str) -> str:
@@ -285,12 +327,13 @@ def candidate_from_row(row: dict[str, Any], decisions: list[DecisionRecord] | No
 class TaskStore:
     def __init__(
         self, db: Database, notify: Callable[[], None] = lambda: None, pr_review_calls: int = PR_REVIEW_CALLS_LIMIT,
-        rework_limit: int = REWORK_LIMIT,
+        rework_limit: int = REWORK_LIMIT, access: WorkAccess | None = None,
     ) -> None:
         self.db = db
         self.notify = notify
         self.pr_review_calls = pr_review_calls
         self.rework_limit = rework_limit
+        self.access = access or WorkAccess(db, None)
         self.signal_handlers: list[SignalHandler] = []
 
     def signal(self, conn: Connection, name: str, task_id: str) -> None:
@@ -490,7 +533,8 @@ class TaskStore:
             )
             return self.load_task(conn, task_id)
 
-    def reserve_model_call(self, task_id: str, role: AgentRole, step: str, target: "Target") -> None:
+    def reserve_model_call(self, task_id: str, role: AgentRole, step: str, target: "Target") -> str:
+        call_id = new_id("mdl")
         with self.db.locked_transaction() as conn:
             task = self.load_task(conn, task_id)
             if task is None:
@@ -517,6 +561,46 @@ class TaskStore:
                 role=role,
                 tool="model",
             )
+            conn.execute(
+                "INSERT INTO model_calls (id, task_id, attempt, role, step, model, status, started_at) "
+                "VALUES (:id, :task_id, :attempt, :role, :step, :model, :status, :now)",
+                {
+                    "id": call_id, "task_id": task_id, "attempt": self._attempt_in(conn, task_id), "role": role.value,
+                    "step": step, "model": target.name, "status": CALL_STARTED, "now": to_text(utcnow()),
+                },
+            )
+        return call_id
+
+    def finish_model_call(self, call_id: str, status: str, usage: tuple[int, int, float] | None = None) -> None:
+        with self.db.locked_transaction() as conn:
+            row = conn.fetchone("SELECT task_id FROM model_calls WHERE id = :id", {"id": call_id})
+            conn.execute(
+                "UPDATE model_calls SET status = :status, finished_at = :now WHERE id = :id AND status = :started",
+                {"status": status, "now": to_text(utcnow()), "id": call_id, "started": CALL_STARTED},
+            )
+            if row is not None and usage is not None:
+                self._add_usage(conn, row["task_id"], *usage)
+
+    def halt_unknown_calls(self, task_id: str, attempt: int) -> bool:
+        with self.db.locked_transaction() as conn:
+            calls = conn.fetchall(
+                "SELECT id, role, step FROM model_calls WHERE task_id = :id AND attempt = :attempt AND status = :started "
+                "AND role <> :reviewer ORDER BY started_at, id",
+                {"id": task_id, "attempt": attempt, "started": CALL_STARTED, "reviewer": AgentRole.pr_reviewer.value},
+            )
+            if not calls:
+                return False
+            for call in calls:
+                conn.execute(
+                    "UPDATE model_calls SET status = :status, finished_at = :now WHERE id = :id",
+                    {"status": CALL_UNKNOWN, "now": to_text(utcnow()), "id": call["id"]},
+                )
+            first = calls[0]
+            self.halt_in(
+                conn, task_id, TaskStatus.needs_attention, statuses=SLOT_STATUSES, role=AgentRole(first["role"]),
+                step=first["step"], reason=UNKNOWN_CALL.format(first["role"]),
+            )
+            return True
 
     def reserve_pr_review(self, task_id: str, limit: int) -> None:
         with self.db.locked_transaction() as conn:
@@ -546,26 +630,32 @@ class TaskStore:
 
     def record_usage(self, task_id: str, input_tokens: int, output_tokens: int, cost_usd: float) -> None:
         with self.db.locked_transaction() as conn:
-            conn.execute(
-                "UPDATE tasks SET input_tokens = input_tokens + :input, output_tokens = output_tokens + :output, "
-                "cost_usd = cost_usd + :cost, version = version + 1, updated_at = :now WHERE id = :id",
-                {
-                    "input": max(0, int(input_tokens)),
-                    "output": max(0, int(output_tokens)),
-                    "cost": max(0.0, float(cost_usd)),
-                    "now": to_text(utcnow()),
-                    "id": task_id,
-                },
-            )
+            self._add_usage(conn, task_id, input_tokens, output_tokens, cost_usd)
+
+    def _add_usage(self, conn: Connection, task_id: str, input_tokens: int, output_tokens: int, cost_usd: float) -> None:
+        conn.execute(
+            "UPDATE tasks SET input_tokens = input_tokens + :input, output_tokens = output_tokens + :output, "
+            "cost_usd = cost_usd + :cost, version = version + 1, updated_at = :now WHERE id = :id",
+            {
+                "input": max(0, int(input_tokens)),
+                "output": max(0, int(output_tokens)),
+                "cost": max(0.0, float(cost_usd)),
+                "now": to_text(utcnow()),
+                "id": task_id,
+            },
+        )
 
     def attempt(self, task_id: str) -> int:
         with self.db.connection() as conn:
-            row = conn.fetchone(
-                "SELECT COUNT(*) AS retries FROM decisions WHERE operation = 'task_decision' "
-                "AND object_id = :id AND decision = 'retry'",
-                {"id": task_id},
-            )
-            task = conn.fetchone("SELECT rework_count FROM tasks WHERE id = :id", {"id": task_id})
+            return self._attempt_in(conn, task_id)
+
+    def _attempt_in(self, conn: Connection, task_id: str) -> int:
+        row = conn.fetchone(
+            "SELECT COUNT(*) AS retries FROM decisions WHERE operation = 'task_decision' "
+            "AND object_id = :id AND decision = 'retry'",
+            {"id": task_id},
+        )
+        task = conn.fetchone("SELECT rework_count FROM tasks WHERE id = :id", {"id": task_id})
         return row["retries"] + (task["rework_count"] if task else 0)
 
     def _attempt_events(self, conn: Connection, task_id: str, rework: bool = False) -> list[dict[str, Any]]:
@@ -727,6 +817,60 @@ class TaskStore:
         self.transition(conn, task_id, target, expected_from=task.status, reason=reason)
         return True
 
+    def cancellable_work(self) -> list[dict[str, Any]]:
+        statuses = {f"s{index}": status.value for index, status in enumerate(sorted(CANCEL_STATUSES))}
+        sql = (
+            f"{CANCELLABLE_SELECT} WHERE t.status IN ({', '.join(':' + key for key in statuses)}) "
+            "ORDER BY t.created_at, t.id"
+        )
+        with self.db.connection() as conn:
+            rows = conn.fetchall(sql, statuses)
+        return [row for row in rows if cancellable(row)]
+
+    def cancel_lost(self, task_id: str, reason: str) -> bool:
+        with self.db.locked_transaction() as conn:
+            return self.cancel_in(conn, task_id, ACCESS_CANCEL.format(reason), step="access")
+
+    def cancel_in(
+        self, conn: Connection, task_id: str, text: str, *, step: str, expected: TaskStatus | None = None
+    ) -> bool:
+        row = conn.fetchone(f"{CANCELLABLE_SELECT} WHERE t.id = :id", {"id": task_id})
+        if row is None or not cancellable(row) or (expected is not None and row["status"] != expected):
+            return False
+        self.record_event(conn, task_id, TaskEventType.role_finished, {"step": step, "outcome": "error", "summary": text[:300]})
+        self.transition(conn, task_id, TaskStatus.cancelled, expected_from=TaskStatus(row["status"]), reason=text)
+        return True
+
+    def spec_required_at(self, conn: Connection, task_id: str) -> datetime | None:
+        found = [
+            row for row in self._attempt_events(conn, task_id)
+            if row["type"] == TaskEventType.decision_required and row["payload"].get("decision") == "approve_spec"
+        ]
+        return from_text(found[-1]["occurred_at"]) if found else None
+
+    def release_stale_slot(self, now: datetime, wait: timedelta) -> str | None:
+        with self.db.locked_transaction() as conn:
+            if self.slots_used(conn) < SLOTS_TOTAL:
+                return None
+            queued = conn.fetchone("SELECT COUNT(*) AS n FROM tasks WHERE status = :status", {"status": TaskStatus.queued.value})
+            if not queued["n"]:
+                return None
+            oldest: tuple[datetime, str] | None = None
+            rows = conn.fetchall(
+                "SELECT id FROM tasks WHERE status = :status AND spec IS NOT NULL",
+                {"status": TaskStatus.awaiting_spec_approval.value},
+            )
+            for row in rows:
+                required = self.spec_required_at(conn, row["id"])
+                if required is not None and now - required > wait and (oldest is None or (required, row["id"]) < oldest):
+                    oldest = (required, row["id"])
+            if oldest is None:
+                return None
+            text = SPEC_TIMEOUT.format(wait.total_seconds() / 60)
+            if not self.cancel_in(conn, oldest[1], text, step="spec_wait", expected=TaskStatus.awaiting_spec_approval):
+                return None
+            return oldest[1]
+
     def set_rework_reason(self, conn: Connection, task: Task, reason: str) -> None:
         text = reason if task.rework_count < self.rework_limit else f"{reason} {LIMIT_REACHED}"
         conn.execute("UPDATE tasks SET rework_reason = :reason WHERE id = :id", {"reason": text, "id": task.id})
@@ -768,7 +912,9 @@ class TaskStore:
             return False
         reason = task.rework_reason or "нет данных"
         if task.rework_count >= self.rework_limit:
-            conn.execute("UPDATE tasks SET rework_of = :owner WHERE id = :id", {"owner": owner_id, "id": task_id})
+            conn.execute(
+                "UPDATE tasks SET rework_of = :owner, rework_wait = NULL WHERE id = :id", {"owner": owner_id, "id": task_id}
+            )
             self.record_event(
                 conn, task_id, TaskEventType.role_finished,
                 {"step": "rework", "outcome": "error", "summary": f"{LIMIT_REACHED} {reason}"[:300]},
@@ -777,7 +923,7 @@ class TaskStore:
         attempt = task.rework_count + 1
         conn.execute(
             "UPDATE tasks SET rework_of = :owner, rework_count = :count, rework_priority = :yes, rework_context = :context, "
-            "model_calls_limit = model_calls_limit + :calls WHERE id = :id",
+            "rework_wait = NULL, model_calls_limit = model_calls_limit + :calls WHERE id = :id",
             {
                 "owner": owner_id, "count": attempt, "yes": True, "context": _json(context),
                 "calls": MODEL_CALLS_LIMITS[task.change_class], "id": task_id,
@@ -792,6 +938,51 @@ class TaskStore:
         )
         self.transition(conn, task_id, TaskStatus.queued, expected_from=TaskStatus.failed)
         return True
+
+    def rework_in(
+        self, conn: Connection, task_id: str, owner_id: str, context: dict[str, Any], access: Access
+    ) -> bool:
+        if access.verdict == Verdict.allowed:
+            return self.start_rework_in(conn, task_id, owner_id, context)
+        task = self.load_task(conn, task_id)
+        row = conn.fetchone("SELECT rework_of, rework_wait FROM tasks WHERE id = :id", {"id": task_id})
+        if task is None or task.status != TaskStatus.failed or task.failure_kind not in REWORK_SOURCES:
+            return False
+        if row["rework_of"] == owner_id:
+            return False
+        if access.verdict == Verdict.unknown:
+            if row["rework_wait"] is None:
+                wait = _json({"owner_id": owner_id, "context": context})
+                conn.execute("UPDATE tasks SET rework_wait = :wait WHERE id = :id", {"wait": wait, "id": task_id})
+                self.record_event(
+                    conn, task_id, TaskEventType.role_finished,
+                    {"step": "rework", "outcome": "blocked", "summary": REWORK_DEFERRED},
+                )
+            return False
+        conn.execute(
+            "UPDATE tasks SET rework_of = :owner, rework_wait = NULL WHERE id = :id", {"owner": owner_id, "id": task_id}
+        )
+        self.record_event(
+            conn, task_id, TaskEventType.role_finished,
+            {"step": "rework", "outcome": "error", "summary": REWORK_SKIPPED.format(access.reason)[:300]},
+        )
+        return False
+
+    def deferred_reworks(self) -> list[tuple[str, str]]:
+        with self.db.connection() as conn:
+            rows = conn.fetchall("SELECT id, rework_wait FROM tasks WHERE rework_wait IS NOT NULL ORDER BY updated_at, id")
+        return [(row["id"], row["rework_wait"]) for row in rows]
+
+    def settle_rework(self, task_id: str, wait: str, access: Access) -> bool:
+        data = json.loads(wait)
+        with self.db.locked_transaction() as conn:
+            row = conn.fetchone("SELECT rework_wait FROM tasks WHERE id = :id", {"id": task_id})
+            if row is None or row["rework_wait"] != wait:
+                return False
+            conn.execute("UPDATE tasks SET rework_wait = NULL WHERE id = :id", {"id": task_id})
+            started = self.rework_in(conn, task_id, data["owner_id"], data["context"], access)
+            self._promote(conn)
+            return started
 
     def rework_context(self, task_id: str) -> dict[str, Any] | None:
         with self.db.connection() as conn:

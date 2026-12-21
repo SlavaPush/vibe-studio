@@ -95,7 +95,7 @@ def test_graph_with_real_sandbox_produces_qa_evidence(real):
     gateway.handlers["developer"] = developer
     gateway.handlers["qa"] = qa
     client, me = factory.login(app=app)
-    task_id = store.create_task(me["id"], UI_TASK, IntakeOutcome(True, None)).id
+    task_id = store.create_task(me["id"], UI_TASK, IntakeOutcome(True, None), suspension_seq=0).id
     store.promote_queue()
     expected = wait_for(
         lambda: [event for event in store.events_after(task_id, 0, 1000) if event.type == "decision_required"], 120, "spec"

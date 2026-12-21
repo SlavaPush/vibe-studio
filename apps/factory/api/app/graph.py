@@ -233,7 +233,7 @@ class TaskGraph:
     ) -> Any:
         self.guard(status)
         user = assemble(system, fixed, turns, self.gateway.input_budget(role))
-        reply = self.gateway.structured(self.store, self.task_id, role, step, system, user, reply_type)
+        reply = self.gateway.structured(self.store, self.task_id, role, step, system, user, reply_type, wait=self.cancel)
         self.guard(status)
         return reply
 

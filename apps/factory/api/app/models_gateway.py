@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.config import Settings
 from app.roles import input_budget, provider_schema
 from app.schemas import AgentRole
+from app.tasks import CALL_REFUSED, CALL_SUCCEEDED, CALL_UNKNOWN
 
 if TYPE_CHECKING:
     from app.tasks import TaskStore
@@ -54,8 +55,35 @@ class Classification(BaseModel):
     title: str
 
 
+REFUSED_STATUSES = frozenset({400, 401, 402, 403, 404, 413, 422, 429})
+
+
 class ProviderError(Exception):
     pass
+
+
+class OutcomeUnknown(Exception):
+    pass
+
+
+def overloaded(error: Exception) -> bool:
+    if isinstance(error, anthropic.APIStatusError):
+        detail = error.body.get("error") if isinstance(error.body, dict) else None
+        return error.status_code == 529 and isinstance(detail, dict) and detail.get("type") == "overloaded_error"
+    return isinstance(error, openai.APIStatusError) and error.status_code == 503 and error.code == "server_is_overloaded"
+
+
+def provider_failure(provider: str, error: Exception) -> Exception:
+    if isinstance(error, (anthropic.APIStatusError, openai.APIStatusError)) and (
+        error.status_code in REFUSED_STATUSES or overloaded(error)
+    ):
+        return ProviderError(f"{provider} failed: {type(error).__name__}")
+    return OutcomeUnknown(f"{provider} outcome unknown: {type(error).__name__}")
+
+
+def expect(kind: type, *values: Any) -> None:
+    if not all(type(value) is kind for value in values):
+        raise TypeError(f"provider response has unexpected {kind.__name__} fields")
 
 
 class InvalidModelResponse(Exception):
@@ -113,6 +141,35 @@ class ProviderReply:
     output_tokens: int
     complete: bool
     truncated: bool = False
+
+
+def anthropic_reply(response: Any) -> ProviderReply:
+    text = "".join(block.text for block in response.content if block.type == "text")
+    usage = response.usage
+    expect(str, text, response.stop_reason)
+    expect(int, usage.input_tokens, usage.output_tokens)
+    return ProviderReply(
+        text=text,
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        complete=response.stop_reason == "end_turn",
+        truncated=response.stop_reason == "max_tokens",
+    )
+
+
+def openai_reply(response: Any) -> ProviderReply:
+    text = response.output_text
+    usage = response.usage
+    input_tokens, output_tokens = (usage.input_tokens, usage.output_tokens) if usage else (0, 0)
+    expect(str, text, response.status)
+    expect(int, input_tokens, output_tokens)
+    return ProviderReply(
+        text=text,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        complete=response.status == "completed",
+        truncated=getattr(response.incomplete_details, "reason", None) == "max_output_tokens",
+    )
 
 
 def parse_reply(target: Target, reply: ProviderReply, reply_type: type[ReplyT]) -> ReplyT:
@@ -244,6 +301,9 @@ class ModelsGateway:
         system: str,
         user: str,
         reply_type: type[ReplyT],
+        *,
+        author: bool = True,
+        wait: threading.Event | None = None,
     ) -> ReplyT:
         schema = provider_schema(reply_type)
         targets = self.targets(role)
@@ -251,21 +311,22 @@ class ModelsGateway:
         index = 0
         while index < len(targets):
             target = targets[index]
-            store.reserve_model_call(task_id, role, step, target)
+            store.access.permit(task_id, author=author, wait=wait)
+            call_id = store.reserve_model_call(task_id, role, step, target)
             call = ModelCall(task_id, role, step, target, system, user + note, schema, self.timeout(target.provider))
             try:
                 reply = self.call_provider(call)
             except ProviderError:
+                store.finish_model_call(call_id, CALL_REFUSED)
                 if index == len(targets) - 1:
                     raise
                 index += 1
                 continue
-            store.record_usage(
-                task_id,
-                reply.input_tokens,
-                reply.output_tokens,
-                self.cost(target.name, reply.input_tokens, reply.output_tokens),
-            )
+            except OutcomeUnknown:
+                store.finish_model_call(call_id, CALL_UNKNOWN)
+                raise
+            cost = self.cost(target.name, reply.input_tokens, reply.output_tokens)
+            store.finish_model_call(call_id, CALL_SUCCEEDED, (reply.input_tokens, reply.output_tokens, cost))
             try:
                 return parse_reply(target, reply, reply_type)
             except InvalidModelResponse as error:
@@ -297,16 +358,9 @@ class ModelsGateway:
                 },
                 timeout=call.timeout,
             )
-        except anthropic.APIError as error:
-            raise ProviderError(f"anthropic failed: {type(error).__name__}") from error
-        text = "".join(block.text for block in response.content if block.type == "text")
-        return ProviderReply(
-            text=text,
-            input_tokens=response.usage.input_tokens,
-            output_tokens=response.usage.output_tokens,
-            complete=response.stop_reason == "end_turn",
-            truncated=response.stop_reason == "max_tokens",
-        )
+            return anthropic_reply(response)
+        except Exception as error:
+            raise provider_failure("anthropic", error) from error
 
     def call_openai(self, call: ModelCall) -> ProviderReply:
         client = self.openai_client()
@@ -327,16 +381,9 @@ class ModelsGateway:
                 },
                 timeout=call.timeout,
             )
-        except openai.APIError as error:
-            raise ProviderError(f"openai failed: {type(error).__name__}") from error
-        usage = response.usage
-        return ProviderReply(
-            text=response.output_text,
-            input_tokens=usage.input_tokens if usage else 0,
-            output_tokens=usage.output_tokens if usage else 0,
-            complete=response.status == "completed",
-            truncated=getattr(response.incomplete_details, "reason", None) == "max_output_tokens",
-        )
+            return openai_reply(response)
+        except Exception as error:
+            raise provider_failure("openai", error) from error
 
     def anthropic_client(self) -> Any:
         if self._anthropic is None:
@@ -365,9 +412,11 @@ class ModelsGateway:
         client = self.openai_client()
         try:
             response = client.moderations.create(model=MODERATION_MODEL, input=text, timeout=timeout)
-        except openai.APIError as error:
-            raise ProviderError(f"moderation failed: {type(error).__name__}") from error
-        return bool(response.results[0].flagged)
+            flagged = response.results[0].flagged
+            expect(bool, flagged)
+        except Exception as error:
+            raise provider_failure("moderation", error) from error
+        return flagged
 
     def _meter(self, meter: UsageMeter | None, name: str, input_tokens: int, output_tokens: int) -> None:
         if meter is not None:
@@ -389,16 +438,16 @@ class ModelsGateway:
                 },
                 timeout=timeout,
             )
-        except anthropic.APIError as error:
-            raise ProviderError(f"anthropic failed: {type(error).__name__}") from error
-        self._meter(meter, f"anthropic/{model}", response.usage.input_tokens, response.usage.output_tokens)
-        if response.stop_reason != "end_turn":
+            reply = anthropic_reply(response)
+        except Exception as error:
+            raise provider_failure("anthropic", error) from error
+        self._meter(meter, f"anthropic/{model}", reply.input_tokens, reply.output_tokens)
+        if not reply.complete:
             raise InvalidModelResponse(f"anthropic stop_reason {response.stop_reason}")
-        text = "".join(block.text for block in response.content if block.type == "text")
         return ClassifierReply(
-            classification=parse_classification(text),
-            input_tokens=response.usage.input_tokens,
-            output_tokens=response.usage.output_tokens,
+            classification=parse_classification(reply.text),
+            input_tokens=reply.input_tokens,
+            output_tokens=reply.output_tokens,
         )
 
     def classify_openai(
@@ -422,14 +471,14 @@ class ModelsGateway:
                 },
                 timeout=timeout,
             )
-        except openai.APIError as error:
-            raise ProviderError(f"openai failed: {type(error).__name__}") from error
-        usage = response.usage
-        self._meter(meter, f"openai/{model}", usage.input_tokens if usage else 0, usage.output_tokens if usage else 0)
-        if response.status != "completed":
+            reply = openai_reply(response)
+        except Exception as error:
+            raise provider_failure("openai", error) from error
+        self._meter(meter, f"openai/{model}", reply.input_tokens, reply.output_tokens)
+        if not reply.complete:
             raise InvalidModelResponse(f"openai status {response.status}")
         return ClassifierReply(
-            classification=parse_classification(response.output_text),
-            input_tokens=usage.input_tokens if usage else 0,
-            output_tokens=usage.output_tokens if usage else 0,
+            classification=parse_classification(reply.text),
+            input_tokens=reply.input_tokens,
+            output_tokens=reply.output_tokens,
         )

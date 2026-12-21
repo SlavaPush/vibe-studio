@@ -12,6 +12,15 @@ from app.errors import ErrorCode, FactoryError
 ACCESS_TIMEOUT = 2.0
 POOL_SIZE = 4
 STATUS_COLUMNS = "account_id::text AS account_id, state, access_version, suspension_seq, is_test"
+WORK_COLUMNS = "s.account_id::text AS account_id, s.state, s.access_version, s.suspension_seq, s.is_test"
+WORK_SQL = (
+    f"SELECT p.allowed AS paid_allowed, {WORK_COLUMNS} FROM access.paid_operations_allowed() AS p(allowed) "
+    "LEFT JOIN access.account_status(%s::uuid) AS s ON true"
+)
+STATUSES_SQL = (
+    f"SELECT a.id::text AS requested, {WORK_COLUMNS} FROM unnest(%s::uuid[]) AS a(id) "
+    "LEFT JOIN LATERAL access.account_status(a.id) AS s ON true"
+)
 
 logger = logging.getLogger("factory.registry")
 
@@ -93,6 +102,21 @@ class Registry:
 
     def record_logout(self, account_id: str) -> None:
         self._call("SELECT access.record_logout(%s::uuid)", (account_id,))
+
+    def paid_allowed(self) -> bool:
+        return self._one("SELECT access.paid_operations_allowed() AS allowed", ())["allowed"] is True
+
+    def work_status(self, account_id: str) -> tuple[bool, dict[str, Any] | None]:
+        row = self._one(WORK_SQL, (account_id,))
+        status = None if row["state"] is None else {key: row[key] for key in row if key != "paid_allowed"}
+        return row["paid_allowed"] is True, status
+
+    def statuses(self, account_ids: list[str]) -> dict[str, dict[str, Any] | None]:
+        rows = self._call(STATUSES_SQL, (account_ids,))
+        return {
+            row["requested"]: None if row["state"] is None else {key: row[key] for key in row if key != "requested"}
+            for row in rows
+        }
 
     def close(self) -> None:
         if self._executor is not None:

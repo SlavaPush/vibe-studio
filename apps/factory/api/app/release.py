@@ -15,7 +15,7 @@ from app.branch_check import PACKAGE_JSON, PYPROJECT, SCHEMA_SQL, NPM_SECTIONS, 
 from app.config import APP_DIR, Settings
 from app.db import Connection, from_text, to_text, utcnow
 from app.github import ACTIONS_APP_ID, GitHubClient, GitHubError, GitHubUnavailable
-from app.models_gateway import InvalidModelResponse, ModelsGateway, ProviderError
+from app.models_gateway import InvalidModelResponse, ModelsGateway, OutcomeUnknown, ProviderError
 from app.operations import Operation, OperationLog, OpStatus
 from app.release_queue import QueueBusy, ReleaseQueue, fixed_targets, targets_of
 from app.render import RenderClient, RenderError, RenderUnavailable
@@ -57,6 +57,7 @@ from app.tasks import (
     new_id,
     rework_tree,
 )
+from app.work_access import AccessLost, AccessUnknown, PaidStopped, Verdict
 from app.workspace import PushResult, Workspace, branch_name
 
 logger = logging.getLogger("factory.release")
@@ -75,6 +76,11 @@ SCHEMA_ONLY = (
     "resume_releases с fix_sha"
 )
 INTEGRATION_OPS = frozenset({PUSH, CREATE_PR, CLOSE_PR, PR_REVIEW, MERGE_PR})
+REVIEW_PAID = "Новые платные операции остановлены владельцем: агент ревью PR не вызывался; PR открыт."
+REVIEW_UNKNOWN = (
+    "Исход обращения к агенту ревью PR не установлен: ответ не получен. Обращение учтено как израсходованное, "
+    "повторное обращение — только после решения «Повторить»."
+)
 MAX_ATTEMPTS = 3
 STEPS_PER_PASS = 8
 SHUTDOWN_TIMEOUT = 30.0
@@ -561,9 +567,20 @@ class ReleaseWorker:
             self._halt_in(conn, c, reason, step=step, role=role, failure_kind=failure_kind)
         return False
 
+    def _author_blocked(self, c: Carrier) -> bool | None:
+        if c.release_id is not None:
+            return None
+        access = self.store.access.check(c.task_id)
+        if access.verdict == Verdict.allowed:
+            return None
+        return access.verdict == Verdict.lost and self.store.cancel_lost(c.task_id, access.reason)
+
     def _integrate(self, c: Carrier) -> bool:
         if c.merge_sha:
             return self._finish(c)
+        blocked = self._author_blocked(c)
+        if blocked is not None:
+            return blocked
         try:
             head = self.workspace.head(c.tree)
         except WorkspaceError as error:
@@ -871,6 +888,14 @@ class ReleaseWorker:
     def _ask_reviewer(self, c: Carrier, contour: Contour = Contour.ui) -> bool:
         if not self._active(c):
             return False
+        author = c.release_id is None
+        access = self.store.access.check(c.task_id, author=author, paid=True)
+        if access.verdict == Verdict.lost:
+            return self.store.cancel_lost(c.task_id, access.reason)
+        if access.verdict == Verdict.paid_stopped:
+            return self._halt(c, REVIEW_PAID, step=PR_REVIEW, role=AgentRole.pr_reviewer)
+        if access.verdict != Verdict.allowed:
+            return False
         operation, allowed = self.ops.begin(PR_REVIEW, f"{PR_REVIEW}:{c.id}:{c.head_sha}", c.task_id, c.release_id)
         if not allowed:
             return False
@@ -885,11 +910,22 @@ class ReleaseWorker:
         try:
             user = self._review_input(c, contour)
             reply = self.gateway.structured(
-                self.store, c.task_id, AgentRole.pr_reviewer, PR_REVIEW, PR_REVIEWER, user, PrReview
+                self.store, c.task_id, AgentRole.pr_reviewer, PR_REVIEW, PR_REVIEWER, user, PrReview, author=author
             )
             if contour == Contour.server and reply.verdict == "approve" and not reply.owner_summary.strip():
                 reason = "Агент ревью PR не подготовил сводку для владельца по PR серверного контура; решение не принято, PR открыт."
             facts = self._owner_facts(c) if contour == Contour.server else ""
+        except OutcomeUnknown:
+            self._unknown(c, operation, REVIEW_UNKNOWN)
+            return False
+        except AccessLost as error:
+            self.ops.mark(operation, OpStatus.failed, detail="access lost")
+            return self.store.cancel_lost(c.task_id, error.reason)
+        except AccessUnknown:
+            self.ops.mark(operation, OpStatus.failed, detail="access unknown")
+            return False
+        except PaidStopped:
+            reason = REVIEW_PAID
         except InvalidModelResponse:
             reason = "Ответ агента ревью PR не соответствует схеме или неполон; решение не принято, PR открыт."
         except ProviderError:
@@ -1034,6 +1070,9 @@ class ReleaseWorker:
             return self._halt(c, f"PR #{number} закрыт вне фабрики до слияния.")
         if head != review.head_sha:
             return self._halt(c, self._stale_review(number, head, review.head_sha))
+        blocked = self._author_blocked(c)
+        if blocked is not None:
+            return blocked
         with self.store.db.locked_transaction() as conn:
             if not self._active_in(conn, c):
                 return False
