@@ -422,6 +422,19 @@ class Env(AdminCase):
         self.assertEqual(rows[0], ("demo-a", self.url, sha, base, "register", "admin"))
         self.assertEqual(rows[1][:3], ("stage", self.url, sha))
 
+    def test_factory_waits_for_stage(self):
+        sha = registry.sha()
+        self.reply(sha)
+        request = registry.request_release("rel_busy")
+        try:
+            done = self.env("stage", self.url, sha, code=4)
+            self.assertIn("Фабрика", done.stderr)
+            self.assertIn("stage", done.stderr)
+            self.assertNotIn(sha, self.admin("env").stdout)
+        finally:
+            registry.finish_release(request)
+        self.env("stage", self.url, sha)
+
     def test_refusals(self):
         sha = registry.sha()
         before = versions_count()
