@@ -22,7 +22,16 @@ STATUSES_SQL = (
     "LEFT JOIN LATERAL access.account_status(a.id) AS s ON true"
 )
 
+STAGE_REFUSALS = frozenset({"22023", "55006", "25000"})
+
 logger = logging.getLogger("factory.registry")
+
+
+class StageRefused(Exception):
+    def __init__(self, sqlstate: str, message: str) -> None:
+        super().__init__(f"{sqlstate}: {message}")
+        self.sqlstate = sqlstate
+        self.message = message
 
 
 def access_unavailable() -> FactoryError:
@@ -36,6 +45,7 @@ def access_unavailable() -> FactoryError:
 
 def limit_statements(conn: psycopg.Connection) -> None:
     conn.execute(f"SET statement_timeout = {int(ACCESS_TIMEOUT * 1000)}")
+    conn.execute("SET default_transaction_isolation = 'read committed'")
 
 
 class Registry:
@@ -64,7 +74,9 @@ class Registry:
         with self._pool.connection(timeout=self.timeout) as conn:
             return conn.execute(sql, params).fetchall()
 
-    def _call(self, sql: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+    def _call(
+        self, sql: str, params: tuple[Any, ...], refusals: frozenset[str] = frozenset()
+    ) -> list[dict[str, Any]]:
         if self._pool is None or self._executor is None:
             raise access_unavailable()
         try:
@@ -77,12 +89,42 @@ class Registry:
             future.cancel()
             logger.warning("Реестр доступа не ответил за %s с", self.timeout)
         except (psycopg.Error, OSError) as error:
+            sqlstate = getattr(error, "sqlstate", None)
+            if sqlstate in refusals:
+                raise StageRefused(sqlstate, str(getattr(error.diag, "message_primary", None) or sqlstate)) from None
             logger.warning("Обращение к реестру доступа не выполнено: %s", type(error).__name__)
         raise access_unavailable()
 
-    def _one(self, sql: str, params: tuple[Any, ...]) -> dict[str, Any] | None:
-        rows = self._call(sql, params)
+    def _one(
+        self, sql: str, params: tuple[Any, ...], refusals: frozenset[str] = frozenset()
+    ) -> dict[str, Any] | None:
+        rows = self._call(sql, params, refusals)
         return rows[0] if rows else None
+
+    def request_stage(self, kind: str, release_id: str, initiator: str) -> int:
+        return self._one(
+            "SELECT environments.request_factory_stage(%s, %s, %s) AS request_no", (kind, release_id, initiator),
+            STAGE_REFUSALS,
+        )["request_no"]
+
+    def take_stage(self, request_no: int) -> bool:
+        return self._one(
+            "SELECT environments.take_factory_stage(%s) AS held", (request_no,), STAGE_REFUSALS
+        )["held"] is True
+
+    def release_stage(self, request_no: int) -> bool:
+        return self._one(
+            "SELECT environments.release_factory_stage(%s) AS released", (request_no,), STAGE_REFUSALS
+        )["released"] is True
+
+    def stage_queue(self) -> list[dict[str, Any]]:
+        return self._call("SELECT request_no, kind, object_id, initiator, state FROM environments.stage_queue()", ())
+
+    def register_stage(self, url: str, commit_sha: str, change: str, release_id: str) -> int:
+        return self._one(
+            "SELECT environments.register('stage', %s, %s, NULL, %s, %s) AS version_no",
+            (url, commit_sha, change, release_id), STAGE_REFUSALS,
+        )["version_no"]
 
     def lookup(self, login: str) -> dict[str, Any] | None:
         return self._one(

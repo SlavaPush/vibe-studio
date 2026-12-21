@@ -123,7 +123,11 @@ CREATE TABLE IF NOT EXISTS release_candidates (
     verify TEXT,
     rollback TEXT,
     revert TEXT,
-    reason TEXT
+    reason TEXT,
+    stage_request BIGINT,
+    stage_initiator TEXT,
+    stage_state TEXT,
+    stage_wait TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS release_candidates_live_commit ON release_candidates (task_id, commit_sha)
