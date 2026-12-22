@@ -1,14 +1,14 @@
 from datetime import timedelta
 
 import pytest
-from conftest import git, pr_review_answer
+from conftest import CI_JOBS, git, pr_review_answer
 from test_merge_queue import (  # noqa: F401
     SUMMARY, add_task, events, green, main_line, merge_title, owner_push, pr_of, queue, run, task,
 )
 from test_release_worker import Crash, setup  # noqa: F401
 from test_suspension_release import login_of
 
-from app.release import ReleaseWorker
+from app.release import PR_REVIEW, ReleaseWorker
 from app.sandbox import suite_steps
 from app.schemas import MergeQueueState, TaskEventType, TaskStatus
 from app.secret_scan import scan_range
@@ -276,20 +276,170 @@ def test_transient_update_error_does_not_take_rework(queue, monkeypatch):
     assert len(puts(queue, 2)) == 1
 
 
-@pytest.mark.parametrize("conclusion", ["failure", "cancelled"])
-def test_failed_checks_of_updated_branch_return_task(queue, conclusion):
-    second, second_head = add_task(queue, {COPY: "export const copy = true\n"})
-
+def checks_of_updated(setup, second, second_head, **conclusions):
     def checks():
-        head = queue.fake.ref(f"factory/{second}")
-        if head and len(queue.fake.prs) >= 2 and not [item for item in queue.fake.runs if item["head_sha"] == head]:
-            queue.fake.add_pr_runs(head, 2, **({} if head == second_head else {"chat_web": conclusion}))
+        head = setup.fake.ref(f"factory/{second}")
+        if head and len(setup.fake.prs) >= 2 and not [item for item in setup.fake.runs if item["head_sha"] == head]:
+            setup.fake.add_pr_runs(head, 2, **({} if head == second_head else conclusions))
 
-    run(queue, 16, skip=(2,), hooks=[checks])
+    return checks
+
+
+@pytest.mark.parametrize(
+    "conclusions", [{"chat_web": "failure"}, {"chat_web": "cancelled", "chat_api": "failure"}], ids=["failure", "mixed"]
+)
+def test_failed_checks_of_updated_branch_return_task(queue, conclusions):
+    second, second_head = add_task(queue, {COPY: "export const copy = true\n"})
+    run(queue, 16, skip=(2,), hooks=[checks_of_updated(queue, second, second_head, **conclusions)])
     other = task(queue, second)
     assert puts(queue, 2) == []
     assert (other.status, other.rework_count) == (S.developing, 1)
-    assert f"chat-web ({conclusion})" in other.rework_reason
+    assert "(failure)" in other.rework_reason
+    assert queue.fake.prs[2]["state"] == "closed"
+
+
+@pytest.mark.parametrize("conclusion", ["cancelled", "timed_out", "skipped"])
+def test_cancelled_checks_of_updated_branch_need_retry_without_rework(queue, conclusion):
+    second, second_head = add_task(queue, {COPY: "export const copy = true\n"})
+    run(queue, 16, skip=(2,), hooks=[checks_of_updated(queue, second, second_head, chat_web=conclusion)])
+    other = task(queue, second)
+    assert (other.status, other.rework_count, other.failure_kind) == (S.needs_attention, 0, None)
+    assert f"chat-web ({conclusion})" in other.halt_reason and "«Повторить»" in other.halt_reason
+    assert queue.fake.prs[2]["state"] == "open" and puts(queue, 2) == []
+    assert not events(queue, second, TaskEventType.rework_started)
+    assert queue_state(queue)["slot_task_id"] is None
+    third, _ = add_task(queue, {"apps/chat/web/src/Third.tsx": "export const third = true\n"})
+    run(queue, 10)
+    assert task(queue, third).status == S.awaiting_release and task(queue, second).status == S.needs_attention
+    queue.fake.add_run(
+        "ci.yml", "pull_request", other.head_sha, [2], {name: "success" for name in CI_JOBS}, run_attempt=2
+    )
+    answer = retry(queue, second, f"retry-{conclusion}")
+    assert answer.status_code == 200, answer.text
+    run(queue, 16)
+    other = task(queue, second)
+    assert (other.status, other.rework_count) == (S.awaiting_release, 0)
+    assert other.base_sha == task(queue, third).merge_sha
+    assert queue.fake.prs[2]["merged"] is True and len(puts(queue, 2)) == 1
+    assert main_line(queue)[:2] == [merge_title(queue, second, 2), merge_title(queue, third, 3)]
+
+
+def decide(setup, task_id, decision, key):
+    current = task(setup, task_id)
+    return setup.client.post(
+        f"/api/tasks/{task_id}/decisions",
+        json={"decision": decision, "expected_version": current.version, "idempotency_key": key},
+    )
+
+
+def before_merge(setup, monkeypatch, number, action, times=1):
+    real_merge = setup.github.merge_pr
+    done = []
+
+    def merge(pr_number, *args):
+        if pr_number == number and len(done) < times:
+            done.append(action(len(done)))
+            try:
+                return real_merge(pr_number, *args)
+            finally:
+                setup.fake.status.pop(("PUT", f"/repos/SlavaPush/vibe-chat-app/pulls/{number}/merge"), None)
+        return real_merge(pr_number, *args)
+
+    monkeypatch.setattr(setup.github, "merge_pr", merge)
+    return done
+
+
+def refuse_once(setup, number, status):
+    setup.fake.status[("PUT", f"/repos/SlavaPush/vibe-chat-app/pulls/{number}/merge")] = status
+
+
+LONG = "apps/chat/web/src/Long.tsx"
+LONG_LINES = [f"export const line{number} = {number}" for number in range(1, 15)]
+
+
+def edited(**lines):
+    result = list(LONG_LINES)
+    for name, value in lines.items():
+        result[int(name[4:]) - 1] = f"export const {name} = {value!r}"
+    return "\n".join(result) + "\n"
+
+
+def cancelled_after_review_limit(setup, monkeypatch, race):
+    answer = decide(setup, setup.task_id, "cancel", "cancel-first")
+    assert answer.status_code == 200, answer.text
+    owner_push(setup, LONG, edited())
+    second, _ = add_task(setup, {LONG: edited(line3="task")})
+    pushed = []
+
+    def review(call):
+        if not pushed:
+            pushed.append(owner_push(setup, LONG, edited(line5="owner")))
+        return pr_review_answer()
+
+    setup.gateway.handlers["pr_reviewer"] = review
+    before_merge(setup, monkeypatch, 1, lambda _: race())
+    heads = []
+
+    def checks():
+        head = setup.fake.ref(f"factory/{second}")
+        if head and setup.fake.prs and not [item for item in setup.fake.runs if item["head_sha"] == head]:
+            heads.append(head)
+            setup.fake.add_pr_runs(head, 1, **({"chat_web": "cancelled"} if len(heads) == 3 else {}))
+
+    run(setup, 24, skip=(1,), hooks=[checks])
+    other = task(setup, second)
+    assert len(heads) == 3 and len(setup.gateway.role_calls("pr_reviewer", second)) == 2
+    assert (other.status, other.rework_count, other.head_sha) == (S.needs_attention, 0, heads[-1])
+    assert "«Повторить»" in other.halt_reason
+    setup.fake.add_run("ci.yml", "pull_request", other.head_sha, [1], {n: "success" for n in CI_JOBS}, run_attempt=2)
+    answer = retry(setup, second, "retry-review-limit")
+    assert answer.status_code == 200, answer.text
+    return second
+
+
+def test_retry_after_cancelled_checks_is_allowed_when_review_limit_is_used_up(queue, monkeypatch):
+    second = cancelled_after_review_limit(queue, monkeypatch, lambda: owner_push(queue, "README.md", "# race\n"))
+    run(queue, 16)
+    other = task(queue, second)
+    assert (other.status, other.rework_count) == (S.awaiting_release, 0)
+    assert len(queue.gateway.role_calls("pr_reviewer", second)) == 2
+    assert queue.fake.prs[1]["merged"] is True and len(puts(queue, 1)) == 2
+
+
+def test_retry_after_cancelled_checks_never_calls_reviewer_past_limit(queue, monkeypatch):
+    second = cancelled_after_review_limit(
+        queue, monkeypatch, lambda: owner_push(queue, LONG, edited(line1="race", line5="owner"))
+    )
+    run(queue, 16)
+    other = task(queue, second)
+    limit = queue.store.pr_review_calls
+    assert len(queue.gateway.role_calls("pr_reviewer", second)) == limit == 2
+    assert (other.status, other.rework_count) == (S.needs_attention, 0)
+    assert f"Исчерпан предел обращений агента ревью PR: {limit}." in other.halt_reason
+    assert queue.fake.prs[1]["merged"] is False and len(puts(queue, 1)) == 1
+    answer = retry(queue, second, "retry-past-limit")
+    assert answer.status_code == 409 and answer.json()["code"] == "decision_not_allowed"
+    assert "Предел обращений агента ревью PR исчерпан" in answer.text
+    run(queue, 8)
+    assert len(queue.gateway.role_calls("pr_reviewer", second)) == limit
+
+
+def test_review_started_marker_matches_only_this_task_and_head(queue):
+    worker = queue.worker()
+    other, _ = add_task(queue, {"apps/chat/web/src/Other.tsx": "export const other = true\n"})
+    head = "a" * 40
+    worker.ops.begin(PR_REVIEW, f"{PR_REVIEW}:{other}:{head}", other, None)
+    worker.ops.begin(PR_REVIEW, f"{PR_REVIEW}:{queue.task_id}:{'b' * 40}", queue.task_id, None)
+    worker.ops.begin(PR_REVIEW, f"{PR_REVIEW}:rel-1:{'c' * 40}", queue.task_id, "rel-1")
+    worker.ops.begin("merge_pr", f"merge_pr:{queue.task_id}:{'d' * 40}", queue.task_id, None)
+    with queue.store.db.connection() as conn:
+        def started(task_id, sha):
+            return queue.store.pr_review_started(conn, task_id, sha)
+
+        assert started(other, head) and not started(queue.task_id, head)
+        assert started(queue.task_id, "b" * 40) and not started(queue.task_id, "b" * 39)
+        assert not started(queue.task_id, "c" * 40) and not started(queue.task_id, "d" * 40)
+        assert not started(queue.task_id, None)
 
 
 def test_owner_wait_frees_slot_and_keeps_ready_order(queue):
@@ -548,28 +698,245 @@ def test_owner_change_of_main_after_update_updates_branch_again(queue, monkeypat
     assert log[index][3] == owner[0]
 
 
-def test_owner_change_of_main_between_read_and_merge_request_needs_retry(queue, monkeypatch):
+def race_main(setup, monkeypatch, times=1):
+    real_merge = setup.github.merge_pr
+    raced = []
+
+    def merge(number, *args):
+        if number == 2 and len(raced) < times:
+            raced.append(owner_push(setup, "README.md", f"# race {len(raced)}\n"))
+        return real_merge(number, *args)
+
+    monkeypatch.setattr(setup.github, "merge_pr", merge)
+    return raced
+
+
+def statuses(setup, task_id):
+    return [event.payload["to"] for event in events(setup, task_id, TaskEventType.status_changed)]
+
+
+@pytest.mark.parametrize("race", ["once", "twice", "during_update"])
+def test_owner_change_of_main_between_read_and_merge_request_updates_branch_again(queue, monkeypatch, race):
+    log = trace(queue, monkeypatch)
     second, _ = add_task(queue, {COPY: "export const copy = true\n"})
+    raced = race_main(queue, monkeypatch, 2 if race == "twice" else 1)
+
+    def on_suite(task_id, app, qa, e2e):
+        if race == "during_update" and task_id == second and len(updates(log, second)) == 2 and len(raced) == 1:
+            raced.append(owner_push(queue, "README.md", "# owner\n"))
+
+    queue.suite.on_suite = on_suite
+    run(queue, 28)
+    other = task(queue, second)
+    refused = 1 if race == "during_update" else len(raced)
+    assert len(raced) == 2 or race == "once"
+    assert (other.status, other.rework_count) == (S.awaiting_release, 0)
+    assert S.needs_attention not in statuses(queue, second)
+    assert len(puts(queue, 2)) == refused + 1 and queue.fake.prs[2]["merged"] is True
+    assert merge_ops(queue, second) == ["failed"] * refused + ["succeeded"]
+    assert len(updates(log, second)) == len(raced) + 1 and updates(log, second)[-1][3] == raced[-1]
+    assert other.base_sha == raced[-1]
+    [index] = where(log, "suite", second, other.head_sha)
+    assert log[index][3] == raced[-1]
+    assert main_line(queue).count(merge_title(queue, second, 2)) == 1
+
+
+@pytest.mark.parametrize("status,changed", [(405, False), (409, True), (422, True)])
+def test_refused_merge_needs_retry_unless_main_changed(queue, monkeypatch, status, changed):
+    log = trace(queue, monkeypatch)
+    second, _ = add_task(queue, {COPY: "export const copy = true\n"})
+    raced = race_main(queue, monkeypatch, 1 if changed else 0)
+    merge = ("PUT", "/repos/SlavaPush/vibe-chat-app/pulls/2/merge")
+    queue.fake.status[merge] = status
+    run(queue, 16)
+    other = task(queue, second)
+    assert other.status == S.needs_attention and f"HTTP {status}" in other.halt_reason
+    assert len(puts(queue, 2)) == 1 and merge_ops(queue, second) == ["failed"]
+    assert len(updates(log, second)) == 1 and queue.fake.prs[2]["merged"] is False
+    assert queue_state(queue)["slot_task_id"] is None
+    del queue.fake.status[merge]
+    answer = retry(queue, second, f"retry-{status}")
+    assert answer.status_code == 200, answer.text
+    run(queue, 16)
+    other = task(queue, second)
+    assert (other.status, other.rework_count) == (S.awaiting_release, 0)
+    assert len(updates(log, second)) == (2 if changed else 1)
+    assert other.base_sha == (raced[0] if changed else task(queue, queue.task_id).merge_sha)
+    assert len(puts(queue, 2)) == 2 and queue.fake.prs[2]["merged"] is True
+
+
+def test_refused_merge_after_head_changed_outside_factory_does_not_update(queue, monkeypatch):
+    log = trace(queue, monkeypatch)
+    second, _ = add_task(queue, {COPY: "export const copy = true\n"})
+    foreign = []
+
+    def push_branch(_):
+        owner_push(queue, "README.md", "# race\n")
+        branch = f"refs/heads/factory/{second}"
+        head = git(queue.origin.bare, "rev-parse", branch)
+        tree = git(queue.origin.bare, "rev-parse", f"{head}^{{tree}}")
+        sha = git(queue.origin.bare, "commit-tree", tree, "-p", head, "-m", "outside")
+        git(queue.origin.bare, "update-ref", branch, sha)
+        foreign.append(sha)
+        refuse_once(queue, 2, 405)
+
+    before_merge(queue, monkeypatch, 2, push_branch)
+    run(queue, 16)
+    other = task(queue, second)
+    assert other.status == S.needs_attention and "изменился после решения агента ревью" in other.halt_reason
+    assert len(updates(log, second)) == 1 and len(puts(queue, 2)) == 1
+    assert merge_ops(queue, second) == ["failed"]
+    assert queue.fake.ref(f"factory/{second}") == foreign[0]
+
+
+def test_refused_merge_of_pr_closed_by_owner_does_not_update(queue, monkeypatch):
+    log = trace(queue, monkeypatch)
+    second, _ = add_task(queue, {COPY: "export const copy = true\n"})
+
+    def close(_):
+        owner_push(queue, "README.md", "# race\n")
+        queue.fake.prs[2]["state"] = "closed"
+
+    before_merge(queue, monkeypatch, 2, close)
+    run(queue, 16)
+    other = task(queue, second)
+    assert other.status == S.needs_attention and "HTTP 405" in other.halt_reason
+    assert len(updates(log, second)) == 1 and len(puts(queue, 2)) == 1
+    assert merge_ops(queue, second) == ["failed"] and other.rework_count == 0
+    assert queue_state(queue)["slot_task_id"] is None
+
+
+def test_crash_inside_refusal_transaction_keeps_both_records_unchanged(queue, monkeypatch):
+    second, _ = add_task(queue, {COPY: "export const copy = true\n"})
+    seen = []
+    real_in = ReleaseWorker._request_update_in
+
+    def request_in(self, conn, c, main, summary):
+        result = real_in(self, conn, c, main, summary)
+        if "ещё раз" in summary and not seen:
+            seen.append(main)
+            raise Crash()
+        return result
+
+    monkeypatch.setattr(ReleaseWorker, "_request_update_in", request_in)
+    before_merge(queue, monkeypatch, 2, lambda _: owner_push(queue, "README.md", "# race\n"))
+    settle(queue, 16)
+    assert seen
+    with queue.store.db.connection() as conn:
+        row = conn.fetchone("SELECT merge_check FROM tasks WHERE id = :id", {"id": second})
+    assert merge_ops(queue, second)[0] == "started"
+    assert '"head_sha": null' not in row["merge_check"]
+    assert len(puts(queue, 2)) == 1 and queue.fake.prs[2]["merged"] is False
+
+
+def test_refused_revert_pr_on_changed_main_is_not_updated(queue, monkeypatch):
+    log = trace(queue, monkeypatch)
+    second, _ = add_task(queue, {COPY: "export const copy = true\n"})
+    run(queue, 4, push=False)
+    first = task(queue, queue.task_id)
+    assert first.merge_sha is not None
+    queue.fake.add_push_runs(first.merge_sha, chat_web="failure")
+    numbers = []
+    real_merge = queue.github.merge_pr
+
+    def merge(number, *args):
+        if number not in (1, 2) and not numbers:
+            numbers.append(number)
+            owner_push(queue, "README.md", "# race\n")
+        return real_merge(number, *args)
+
+    monkeypatch.setattr(queue.github, "merge_pr", merge)
+    run(queue, 14)
+    assert numbers
+    assert len(puts(queue, numbers[0])) == 1
+    assert {item[1] for item in log if item[0] == "update"} <= {second}
+    assert task(queue, second).merge_sha is None
+    assert queue_state(queue)["release_blocked_by"] is not None
+
+
+RACE_POINTS = [
+    "before_refusal_record", "after_refusal_record", "before_second_update", "after_second_update", "after_second_merge",
+    "lose_second", "garble_second",
+]
+
+
+@pytest.mark.parametrize("point", RACE_POINTS)
+def test_interrupt_on_repeated_update_sends_one_successful_merge_request(queue, monkeypatch, point):
+    second, _ = add_task(queue, {COPY: "export const copy = true\n"})
+    done = []
+
+    def once(name):
+        if name == point and name not in done:
+            done.append(name)
+            return True
+        return False
+
+    real_refused = ReleaseWorker._merge_refused
+
+    def refused(self, c, *args):
+        if c.task_id == second and point == "before_refusal_record" and once(point):
+            raise Crash()
+        result = real_refused(self, c, *args)
+        if c.task_id == second and point == "after_refusal_record" and once(point):
+            raise Crash()
+        return result
+
+    monkeypatch.setattr(ReleaseWorker, "_merge_refused", refused)
+    real_update = queue.workspace.update_branch
+    calls = []
+
+    def update(tree, start, main):
+        second_call = tree == second and len(calls) == 1
+        if second_call and point == "before_second_update" and once(point):
+            raise Crash()
+        head = real_update(tree, start, main)
+        if second_call and point == "after_second_update" and once(point):
+            raise Crash()
+        if tree == second:
+            calls.append(head)
+        return head
+
+    monkeypatch.setattr(queue.workspace, "update_branch", update)
     real_merge = queue.github.merge_pr
     raced = []
 
     def merge(number, *args):
-        if number == 2 and not raced:
+        if number != 2:
+            return real_merge(number, *args)
+        if not raced:
             raced.append(owner_push(queue, "README.md", "# race\n"))
-        return real_merge(number, *args)
+            return real_merge(number, *args)
+        if point in ("lose_second", "garble_second") and once(point):
+            setattr(queue.fake, f"{point.split('_')[0]}_merge", True)
+            try:
+                return real_merge(number, *args)
+            finally:
+                queue.fake.lose_merge = queue.fake.garble_merge = False
+                if point == "garble_second":
+                    queue.fake.squash(queue.fake.prs[number], args[0])
+        result = real_merge(number, *args)
+        if point == "after_second_merge" and once(point):
+            raise Crash()
+        return result
 
     monkeypatch.setattr(queue.github, "merge_pr", merge)
-    run(queue, 16)
-    other = task(queue, second)
-    assert raced and len(puts(queue, 2)) >= 1
-    assert queue.fake.prs[2]["merged"] is False
-    assert other.status == S.needs_attention and "HTTP 405" in other.halt_reason
-    answer = retry(queue, second, "retry-race")
-    assert answer.status_code == 200, answer.text
-    run(queue, 12)
+    settle(queue, 24)
+    assert point in done
+    if point == "before_refusal_record":
+        assert merge_ops(queue, second) == ["started"] and len(puts(queue, 2)) == 1
+        queue.clock.offset = timedelta(minutes=31)
+        settle(queue, 3)
+        held = task(queue, second)
+        assert held.status == S.needs_attention and held.merge_pending
+        assert queue_state(queue)["slot_task_id"] == second
+        queue.clock.offset = timedelta()
+        settle(queue, 4)
+        assert len(puts(queue, 2)) == 1 and queue.fake.prs[2]["merged"] is False
+        return
     other = task(queue, second)
     assert other.status == S.awaiting_release and other.base_sha == raced[0]
-    assert len(puts(queue, 2)) == 2
+    assert len(puts(queue, 2)) == 2 and merge_ops(queue, second) == ["failed", "succeeded"]
+    assert main_line(queue).count(merge_title(queue, second, 2)) == 1
 
 
 @pytest.mark.parametrize("moment", ["_request_update", "_apply_update"])

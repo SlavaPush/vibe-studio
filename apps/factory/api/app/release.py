@@ -712,9 +712,10 @@ class ReleaseWorker:
         failed = [check for check in summary.checks if check.status == "completed" and check.conclusion != "success"]
         if failed and self._updated(c):
             names = ", ".join(f"{check.name} ({check.conclusion})" for check in failed)
-            return self._return(
-                self._reload(c), f"Обязательные проверки PR обновлённой ветки {c.head_sha[:7]} не пройдены: {names}."
-            )
+            reason = f"Обязательные проверки PR обновлённой ветки {c.head_sha[:7]} не пройдены: {names}."
+            if any(check.conclusion == "failure" for check in failed):
+                return self._return(self._reload(c), reason)
+            return self._halt(c, f"{reason} «Повторить» проверит этот commit ещё раз.", step="pr_checks")
         if failed:
             return self._close(self._reload(c))
         waiting = [check.name for check in summary.checks if check.status != "completed"]
@@ -1156,19 +1157,18 @@ class ReleaseWorker:
         return self._merge(c, review)
 
     def _request_update(self, c: Carrier, main: str) -> bool:
+        with self.store.db.locked_transaction() as conn:
+            return self._request_update_in(
+                conn, c, main, f"Задача заняла место слияния: ветка {c.branch} обновляется до main {main[:7]}."
+            )
+
+    def _request_update_in(self, conn: Connection, c: Carrier, main: str, summary: str) -> bool:
         previous = (c.merge_check or {}).get("previous") or [c.base_sha, c.head_sha]
         check = {"base_sha": main, "head_sha": None, "from_base": c.base_sha, "from_sha": c.head_sha, "previous": previous}
-        with self.store.db.locked_transaction() as conn:
-            if not self._active_in(conn, c) or self._carrier_in(conn, c).head_sha != c.head_sha:
-                return False
-            self._save_in(conn, c, merge_check=_json(check))
-            self._event(
-                conn, c, TaskEventType.role_finished,
-                {
-                    "step": MERGE_QUEUE, "outcome": "ok",
-                    "summary": f"Задача заняла место слияния: ветка {c.branch} обновляется до main {main[:7]}.",
-                },
-            )
+        if not self._active_in(conn, c) or self._carrier_in(conn, c).head_sha != c.head_sha:
+            return False
+        self._save_in(conn, c, merge_check=_json(check))
+        self._event(conn, c, TaskEventType.role_finished, {"step": MERGE_QUEUE, "outcome": "ok", "summary": summary})
         return True
 
     def _apply_update(self, c: Carrier) -> bool:
@@ -1401,6 +1401,16 @@ class ReleaseWorker:
             reason = self._stale_review(c.pr_number, head, reviewed)
         else:
             reason = f"GitHub отклонил слияние PR #{c.pr_number}: HTTP {status}."
+        main = None
+        if status == 405 and c.release_id is None and pr is not None and pr.get("state") == "open" and head == reviewed:
+            main = self._main()
+        if main is not None and main != c.base_sha:
+            with self.store.db.locked_transaction() as conn:
+                self.ops.finish(conn, operation, OpStatus.failed, detail=f"HTTP {status}")
+                return self._request_update_in(
+                    conn, c, main,
+                    f"{reason} main изменился до {main[:7]}: ветка {c.branch} обновляется ещё раз.",
+                )
         with self.store.db.locked_transaction() as conn:
             self.ops.finish(conn, operation, OpStatus.failed, detail=f"HTTP {status}")
             self._halt_in(conn, c, reason, step=MERGE_PR)
