@@ -75,6 +75,7 @@ def test_changed_or_removed_lines_are_rejected():
     assert schema_violation(None, BASE) is False
 
 
+@pytest.mark.pg
 def test_rolled_back_version_keeps_data_of_additive_schema():
     if not PG_URL:
         pytest.skip("FACTORY_TEST_POSTGRES_URL не задан")
