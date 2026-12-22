@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
-import type { PullRequestCheck, TaskEvent } from '@/api/types'
+import type { DecisionRecord, PullRequestCheck, TaskEvent } from '@/api/types'
+import { RecordedDecision } from '@/components/factory/DecisionHistory'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { AGENT_ROLE_LABELS, CHECK_STATUS_LABELS, eventTypeLabel, formatDateTime } from '@/lib/labels'
@@ -281,7 +282,12 @@ function reducedMotion(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-export function EventFeed({ events }: { events: readonly TaskEvent[] }) {
+interface EventFeedProps {
+  events: readonly TaskEvent[]
+  decisions: DecisionRecord[]
+}
+
+export function EventFeed({ events, decisions }: EventFeedProps) {
   const scroller = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLOListElement>(null)
   const ordered = useMemo(() => [...events].reverse(), [events])
@@ -335,7 +341,7 @@ export function EventFeed({ events }: { events: readonly TaskEvent[] }) {
           }}
           className="relative max-h-[60vh] overflow-y-auto overscroll-contain rounded-md [overflow-anchor:none] desk:max-h-96"
         >
-          <EventList ref={list} events={ordered} />
+          <EventList ref={list} events={ordered} decisions={decisions} />
         </div>
       </div>
     </div>
@@ -365,12 +371,14 @@ function EventDetails({ event }: { event: TaskEvent }) {
   )
 }
 
-function EventList({ events, ref }: { events: readonly TaskEvent[]; ref: Ref<HTMLOListElement> }) {
+function EventList({ events, decisions, ref }: EventFeedProps & { ref: Ref<HTMLOListElement> }) {
   return (
     <ol ref={ref} className="grid gap-2" aria-label="События задачи">
       {events.map((event) => (
         <li key={event.event_id} data-seq={event.seq} className="grid gap-1 rounded-md border p-3 text-sm">
-          <span className="flex flex-wrap gap-x-3 gap-y-1">
+          {event.type === 'decision_recorded' ? (
+            <DecisionEvent event={event} decisions={decisions} />
+          ) : <span className="flex flex-wrap gap-x-3 gap-y-1">
             <span className="text-muted-foreground">
               <time dateTime={event.timestamp}>{formatDateTime(event.timestamp)}</time>
             </span>
@@ -382,7 +390,7 @@ function EventList({ events, ref }: { events: readonly TaskEvent[]; ref: Ref<HTM
             <span>
               <PhraseView phrase={describeEvent(event)} />
             </span>
-          </span>
+          </span>}
           <details className="text-xs">
             <summary className="min-h-11 w-fit cursor-pointer content-center text-muted-foreground desk:min-h-0">
               Подробности
@@ -404,4 +412,11 @@ function EventList({ events, ref }: { events: readonly TaskEvent[]; ref: Ref<HTM
       ))}
     </ol>
   )
+}
+
+function DecisionEvent({ event, decisions }: { event: TaskEvent; decisions: DecisionRecord[] }) {
+  const record = decisions.find((item) => item.decision_id === event.payload.decision_id)
+  return record
+    ? <RecordedDecision record={record} />
+    : <span>{describeEvent(event).text}. Нет данных об участнике и времени решения.</span>
 }

@@ -187,6 +187,8 @@ describe('openTaskEvents', () => {
     expect(onEvent).toHaveBeenCalledWith(event)
     stop()
     expect(source.closed).toBe(true)
+    source.emit(taskEvent('tsk_101', 'decision_recorded'))
+    expect(onEvent).toHaveBeenCalledTimes(1)
   })
 
   it('переподключение браузером не создаёт новый поток', async () => {
