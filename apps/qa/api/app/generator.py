@@ -76,9 +76,10 @@ OPERATIONS = tuple(
     "Операция с ролью target вне её списка отклоняется: выбранный пункт combobox проверяет text, а не value.",
     "Элемент задаётся role и точным name. Если name повторяется, scope перечисляет родительские области.",
     "Отправка сообщения запрещена.",
-    "Сохранение состояния проверяется так: проверить исходное значение до изменения, изменить его на другое значение, "
-    "проверить значение до reload, reload, проверить установленное значение после reload. Проверка до reload и проверка "
-    "после reload совпадают: это одна и та же операция утверждения. После reload значение не устанавливается заново.",
+    "Сохранение состояния проверяется так: если исходное значение есть в data, проверить исходное значение до "
+    "изменения, иначе не добавлять эту проверку; изменить значение на другое значение, проверить значение до reload, "
+    "reload, проверить установленное значение после reload. Проверка до reload и проверка после reload совпадают: это "
+    "одна и та же операция утверждения. После reload значение не устанавливается заново.",
 )
 RESEARCH_PROMPT = """Ты предлагаешь последовательность операций для исследования интерфейса чата vibe-chat в QA Studio.
 Верни один объект по схеме. operations содержит от 1 до 20 операций из списка operations, первая операция open.
@@ -414,11 +415,17 @@ async def verify(conn, context, task_id, lease_no):
     return True
 
 
-def operation_error(op, reason):
+def operation_error(op, reason, data):
     roles = protocol.ACTIONS[op["action"]][1]
     target = op.get("target")
     if reason == "invalid_role" and isinstance(target, dict) and target.get("role") not in roles:
         return f"{reason}: {op['action']} допускает роль target {', '.join(roles)}, получена {target.get('role')}"
+    if reason == "not_in_plan":
+        names = [name for name in ("value", "option") if name in op]
+        names += ["expected"] if op["action"] in ("text", "value") else []
+        missing = [name for name in names if op[name] not in data]
+        if missing:
+            return f"{reason}: {missing[0]} «{op[missing[0]]}» нет в data плана"
     return reason
 
 
@@ -462,7 +469,7 @@ def operations_check(plan, task_id, prefix=()):
         rejected = {}
         for index, op in enumerate(result, 1):
             if reason := plan_error(op, known):
-                rejected.setdefault(operation_error(op, reason), []).append(str(index))
+                rejected.setdefault(operation_error(op, reason, known.data), []).append(str(index))
         for reason, indexes in rejected.items():
             numbers = ", ".join(indexes)
             errors.append(f"операция {numbers} отклонена: {reason}" if len(indexes) == 1

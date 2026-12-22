@@ -74,8 +74,26 @@ CRITERIA = {
                  "Выбрать в списке «Модель» текстовую модель с подписью model_label и перезагрузить ту же вкладку.",
                  "После восстановления сеанса и загрузки каталога в списке «Модель» выбрана модель с подписью "
                  "model_label.", "Список «Модель», та же вкладка"),
+    8: criterion("model-reload-haiku", "answer", "Выбранная модель сохраняется после обновления вкладки",
+                 "Тестовый пользователь вошёл в чат",
+                 "В списке «Модель» выбрать «Claude Haiku 5.5» и обновить ту же вкладку",
+                 "После восстановления сеанса и загрузки каталога в списке «Модель» выбрана «Claude Haiku 5.5»",
+                 "Список «Модель», та же вкладка"),
 }
-TEXTS[7] = GENERAL
+TEXTS[7] = TEXTS[8] = GENERAL
+LIVE_DATA = {"model_label": HAIKU}
+LIVE_ANSWER = json.loads(
+    '{"operations": [{"action": "open", "target": null, "value": null, "option": null, "key": null, "expected": null, '
+    '"criterion": null}, {"action": "text", "target": {"role": "combobox", "name": "Модель", "scope": []}, "value": '
+    'null, "option": null, "key": null, "expected": "Авто", "criterion": "model-reload-haiku"}, {"action": "select", '
+    '"target": {"role": "combobox", "name": "Модель", "scope": []}, "value": null, "option": "Claude Haiku 5.5", "key": '
+    'null, "expected": null, "criterion": null}, {"action": "text", "target": {"role": "combobox", "name": "Модель", '
+    '"scope": []}, "value": null, "option": null, "key": null, "expected": "Claude Haiku 5.5", "criterion": '
+    '"model-reload-haiku"}, {"action": "reload", "target": null, "value": null, "option": null, "key": null, '
+    '"expected": null, "criterion": null}, {"action": "text", "target": {"role": "combobox", "name": "Модель", "scope": '
+    '[]}, "value": null, "option": null, "key": null, "expected": "Claude Haiku 5.5", "criterion": '
+    '"model-reload-haiku"}]}')
+NOT_IN_PLAN = "операция 2 отклонена: not_in_plan: expected «Авто» нет в data плана"
 DATA = {"model_label": HAIKU, "initial_model_label": "Авто"}
 CID = "model-reload-haiku"
 
@@ -427,8 +445,16 @@ def test_persist_rule_uses_validator_words():
     assert order == sorted(order)
 
 
-def check_of(number):
-    plan = {"criteria": [CRITERIA[number]], "data": DATA, "checks": [
+def test_initial_check_rule_does_not_contradict_data_rule():
+    rule, = [item for item in generator.OPERATIONS if item.startswith("Сохранение состояния")]
+    assert "если исходное значение есть в data, проверить исходное значение до изменения, иначе не добавлять эту " \
+           "проверку" in rule
+    assert "проверить исходное значение до изменения, изменить" not in rule
+    assert "expected для text и value бери только из data" in generator.RESEARCH_PROMPT
+
+
+def check_of(number, data=DATA):
+    plan = {"criteria": [CRITERIA[number]], "data": data, "checks": [
         {"scenario_id": "model-reload", "selection": "required", "reason": "Сценарий задачи.", "has_test": False}]}
     return generator.operations_check(plan, "tsk_" + "0" * 32)[1]
 
@@ -451,6 +477,48 @@ def test_several_violations_keep_detail_limit():
     assert str(error.value).count("лишнее поле") == 10
     text = model_calls.rejection("invalid_response", str(error.value))
     assert len(text) == model_calls.DETAIL_LIMIT and text.endswith("…")
+
+
+@pytest.mark.parametrize("index,item,reason", [
+    (3, op("select", MODEL, option="Claude Sonnet 5.5"), "option «Claude Sonnet 5.5» нет в data плана"),
+    (4, checked("text", "Claude Sonnet 5.5"), "expected «Claude Sonnet 5.5» нет в data плана"),
+])
+def test_value_outside_plan_is_still_rejected_with_field(index, item, reason):
+    steps = [*STEPS]
+    steps[index - 1] = item
+    with pytest.raises(ChangesError) as error:
+        check_of(3)(answer(steps))
+    assert str(error.value) == f"операция {index} отклонена: not_in_plan: {reason}"
+
+
+def test_unsafe_value_outside_plan_is_masked():
+    steps = [*STEPS]
+    steps[1] = checked("text", "owner@example.com")
+    with pytest.raises(ChangesError) as error:
+        check_of(3)(answer(steps))
+    assert str(error.value) == queries.REDACTED
+
+
+def test_live_answer_without_initial_value_names_field_in_retry(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 8, LIVE_DATA)
+    model = Model(LIVE_ANSWER, LIVE_ANSWER)
+    assert advance(flow_repos, task_id, model)[:3] == ("failed", "research", "invalid_response")
+    assert details(db, task_id) == [("research", "failed", "invalid_response", "invalid_response: " + NOT_IN_PLAN)] * 2
+    assert f"Предыдущий ответ отклонён (invalid_response: {NOT_IN_PLAN})" in model.requests[1]["instructions"]
+
+
+def test_answer_without_initial_check_gives_test(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 8, LIVE_DATA)
+    steps = [STEPS[0], *STEPS[2:]]
+    assert advance(flow_repos, task_id, Model(answer(steps)))[:2] == ("generating", "research")
+    assert db.execute("SELECT operations FROM qa.proposals WHERE task_id = %s", (task_id,)).fetchone() == (steps,)
+    add_research(db, task_id, steps, {})
+    assert advance(flow_repos, task_id, Model(ACCEPT))[:2] == ("ready", None)
+    task = user.request("GET", f"/api/tasks/{task_id}")
+    assert db.execute("SELECT status FROM qa.tests WHERE id = %s", (task["test_id"],)).fetchone() == ("verified",)
+    run = user.request("GET", f"/api/runs/{task['first_run_id']}")
+    user.request("POST", f"/api/runs/{run['id']}/cancel", {
+        "expected_version": run["version"], "idempotency_key": secrets.token_hex(8)})
 
 
 @pytest.mark.parametrize("message", [
