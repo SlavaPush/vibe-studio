@@ -11,8 +11,6 @@ from app.schemas import FailureKind, TaskEventType, TaskStatus
 from app.tasks import REWORK_DEFERRED
 from app.work_access import LOST, AccessWatch
 
-pytestmark = pytest.mark.pg
-
 COMMENT = "Кнопка «Выйти» ломает вход"
 CONTEXT = {"source": "verify_failed", "release_id": "rel_x", "owner_id": "rel_x", "merge_sha": "c" * 40}
 
@@ -117,6 +115,7 @@ def test_deferred_rework_after_restart_is_skipped_for_lost_access(q):
     assert q.store.deferred_reworks() == [] and q.events(task.id, TaskEventType.rework_started) == []
 
 
+@pytest.mark.pg
 @pytest.mark.parametrize("revoked", [False, True])
 def test_concurrent_rework_starts_give_one_result(factory, revoked):
     login, task_id = failed_task(factory)

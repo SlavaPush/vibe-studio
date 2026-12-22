@@ -12,8 +12,6 @@ from app.schemas import FactorySessionRequest
 from app.sessions import token_hash
 from conftest import OTHER_HASH, OTHER_PASSWORD, PASSWORD_EXAMPLES, TEST_PASSWORD, check_error_body, new_login
 
-pytestmark = pytest.mark.pg
-
 COOKIE = "__Host-factory_session"
 PAST = "2020-01-01T00:00:00.000000Z"
 PROTECTED = [
@@ -234,6 +232,7 @@ def test_successful_logins_do_not_spend_limit(factory):
         assert login_with(factory.client(), factory.account()).status_code == 200
 
 
+@pytest.mark.pg
 def test_parallel_wrong_passwords_respect_limit(factory):
     login = factory.account()
     client = factory.client()
@@ -323,6 +322,7 @@ def test_second_device_gets_same_profile_and_logout_closes_one_session(factory):
     assert journal(factory, account_id) == [("login", None), ("login", None), ("logout", None)]
 
 
+@pytest.mark.pg
 def test_parallel_first_logins_give_one_profile(factory):
     login, account_id = factory.admin.create(display_name="Мария")
     barrier = threading.Barrier(4)

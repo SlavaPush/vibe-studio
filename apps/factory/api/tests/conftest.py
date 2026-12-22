@@ -1232,8 +1232,13 @@ def app_key(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     return SimpleNamespace(path=path, public=key.public_key())
 
 
+def split_full(values: list[Any], *fast: Any) -> list[Any]:
+    return [value if value in fast else pytest.param(value, marks=pytest.mark.full) for value in values]
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "pg: тест прогоняется и на PostgreSQL")
+    config.addinivalue_line("markers", "full: вариант входит только в полный набор")
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:

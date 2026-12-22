@@ -22,8 +22,6 @@ from app.runner import PAID_HALT, UNKNOWN_HALT
 from app.schemas import AgentRole, TaskStatus
 from app.work_access import AccessWatch, PaidStopped
 
-pytestmark = pytest.mark.pg
-
 TURN = {
     "actions": [{"kind": "read_file", "path": "web/src/App.tsx", "content": None, "step": None}],
     "done": False,

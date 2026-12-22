@@ -7,6 +7,51 @@ permissions:
   contents: read
 
 jobs:
+  factory-api-full:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vibe-studio/apps/factory/api
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: factory
+          POSTGRES_PASSWORD: factory
+          POSTGRES_DB: factory
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U factory"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      VIBE_CHAT_APP_DIR: ${{ github.workspace }}/vibe-chat-app
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: vibe-studio
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: SlavaPush/vibe-chat-app
+          ref: main
+          path: vibe-chat-app
+          fetch-depth: 0
+          persist-credentials: false
+      - run: test "$(git -C "$VIBE_CHAT_APP_DIR" rev-parse refs/heads/main)" = "$(git -C "$VIBE_CHAT_APP_DIR" rev-parse refs/remotes/origin/main)"
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          enable-cache: true
+          working-directory: vibe-studio/apps/factory/api
+      - run: docker pull postgres:17-alpine
+      - run: uv sync --locked
+      - run: uv run pytest -n auto -m "not docker"
+      - run: uv run pytest -m pg
+        env:
+          FACTORY_TEST_POSTGRES_URL: postgresql://factory:factory@127.0.0.1:5432/factory
+
   factory-sandbox:
     runs-on: ubuntu-latest
     env:

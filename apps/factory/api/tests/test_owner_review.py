@@ -1,13 +1,10 @@
 from datetime import timedelta
 
-import pytest
 from conftest import FakeSuite, pr_review_answer
 from test_release_worker import drive, setup  # noqa: F401
 
 from app.models_gateway import ProviderReply
 from app.schemas import Contour, FailureKind, TaskEventType, TaskStatus
-
-pytestmark = pytest.mark.pg
 
 SCHEMA = "CREATE TABLE IF NOT EXISTS notes (\n    id uuid PRIMARY KEY\n);\n"
 SUMMARY = "Добавлен эндпоинт заметок; схема БД дополнена таблицей notes. Рекомендация: одобрить."

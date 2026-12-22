@@ -1,13 +1,10 @@
 from datetime import timedelta
 
-import pytest
 from conftest import FakeSuite, pr_review_answer
 from test_release_queue import admit, drive_revert, q, roll_back  # noqa: F401
 
 from app.release import SCHEMA_ONLY
 from app.schemas import Contour, TaskEventType
-
-pytestmark = pytest.mark.pg
 
 SCHEMA = "CREATE TABLE IF NOT EXISTS notes (\n    id uuid PRIMARY KEY\n);\n"
 

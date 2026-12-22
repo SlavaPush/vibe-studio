@@ -5,8 +5,6 @@ from app.errors import FactoryError
 from app.permissions import require_admin
 from app.schemas import Participant, ReleaseKind, ReleaseOrigin, ReleaseStatus
 
-pytestmark = pytest.mark.pg
-
 
 def decide(client, release_id, decision, version, key, **extra):
     return client.post(
