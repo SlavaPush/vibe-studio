@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { Attempt, Participant, Report, Run, TestRecord } from '@/api/types'
 import { Proofs } from '@/components/Evidence'
 import { Icon } from '@/components/Icon'
@@ -10,7 +11,6 @@ import type { CardData } from '@/components/TaskCard'
 import { TestPublication } from '@/components/TestPublication'
 import { CopyLine, Dialog, PageTitle } from '@/components/Workspace'
 import { attemptFailure, reasonText, waitingReason } from '@/lib/describe'
-import { showAfter } from '@/lib/focus'
 import { runPath, taskPath, taskTitle, utcTime } from '@/lib/history'
 import {
   ATTEMPT_CATEGORY, ATTEMPT_RESULT, ATTEMPT_STATUS, CONCLUSION, OBSERVATION_PHASE, RUN_STATUS, SCENARIO_RESULT,
@@ -290,7 +290,11 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
           )}
           {writable && (
             <RunCancel run={run} me={me} compact onRefresh={() => onChanged('')}
-              onDone={() => showAfter(() => document.querySelector('h1'), () => onChanged('Отмена запуска принята.'))} />
+              onDone={() => {
+                flushSync(() => onChanged('Отмена запуска принята.'))
+                document.documentElement.scrollTop = 0
+                document.querySelector('h1')?.focus({ preventScroll: true })
+              }} />
           )}
         </aside>
       </div>
