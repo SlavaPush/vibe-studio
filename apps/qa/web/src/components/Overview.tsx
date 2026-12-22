@@ -3,7 +3,7 @@ import { ENVIRONMENTS, type EnvironmentName, type EnvironmentState, type Overvie
 import { Icon, type IconName } from '@/components/Icon'
 import { BuildLink, type HistoryData } from '@/components/RunHistory'
 import { CopyLine, Dialog } from '@/components/Workspace'
-import { describeRequest, reasonText } from '@/lib/describe'
+import { describeRequest, reasonText, stageBusy } from '@/lib/describe'
 import { runPath, taskPath, taskTitle, utcTime } from '@/lib/history'
 import { CONCLUSION, ENVIRONMENT_STATUS, QUEUE_KIND, RUNNER, RUN_STATUS, TASK_STATUS, formatTime, shortSha } from '@/lib/labels'
 
@@ -81,17 +81,13 @@ export function Attention({ data, name }: OverviewProps) {
 }
 
 function availability(item: EnvironmentState, overview: Overview, outdated: boolean): { kind: string; icon: IconName; label: string; reason?: string } {
-  const { runner, stage_holder, queue } = overview
-  if (outdated || runner === 'offline') return {
+  const busy = stageBusy(overview)
+  if (outdated || overview.runner === 'offline') return {
     kind: 'neutral', icon: 'inbox', label: 'Данные устарели',
     reason: outdated ? 'Нет связи с сервером. Дождитесь восстановления.' : 'Исполнитель не подключён, замеры среды не обновляются.',
   }
   if (item.status !== 'ready') return { kind: 'warn', icon: 'alert', label: ENVIRONMENT_STATUS[item.status] }
-  if (item.environment === 'stage' && stage_holder) return {
-    kind: 'warn', icon: 'pending', label: 'Занят',
-    reason: `Занимает: ${describeRequest(stage_holder)}. Новая проверка встанет в очередь`
-      + (queue.length ? `, перед ней ${queue.length}.` : '.'),
-  }
+  if (item.environment === 'stage' && busy) return { kind: 'warn', icon: 'pending', label: 'Занят', reason: `Занимает: ${busy}` }
   return { kind: 'good', icon: 'good', label: ENVIRONMENT_STATUS.ready }
 }
 

@@ -18,6 +18,15 @@ export function describeRequest(request: StageRequest): string {
   return `${QUEUE_KIND[request.kind]} ${request.object_id}, ${request.initiator}${waiting}`
 }
 
+const REQUESTS: Record<string, string> = { one: 'обращение', few: 'обращения', many: 'обращений', other: 'обращения' }
+const rules = new Intl.PluralRules('ru-RU')
+
+export function stageBusy(overview: Pick<Overview, 'stage_holder' | 'queue'>): string | null {
+  const { stage_holder, queue } = overview
+  if (!stage_holder) return null
+  return `${describeRequest(stage_holder)}. В очереди ${queue.length} ${REQUESTS[rules.select(queue.length)]}. Новая проверка встанет в очередь.`
+}
+
 function stageWait(overview: Overview | null, kind: QueueKind, id: string, stage: boolean, subject: string): string {
   const index = overview?.queue.findIndex((item) => item.kind === kind && item.object_id === id) ?? -1
   const position = index >= 0 ? ` Место в очереди: ${index + 1}.` : ''

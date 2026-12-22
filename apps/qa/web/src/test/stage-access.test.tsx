@@ -159,14 +159,20 @@ describe('причина ожидания', () => {
 describe('доступность среды', () => {
   const tile = (name: string) => within(screen.getByRole('region', { name: 'Среды' })).getByRole('button', { name: new RegExp('^' + name) })
 
-  it('при занятом stage показывает держателя и место новой проверки, demo-a остаётся доступной', async () => {
+  it.each([
+    [0, '0 обращений'], [1, '1 обращение'], [2, '2 обращения'], [5, '5 обращений'],
+    [11, '11 обращений'], [21, '21 обращение'], [22, '22 обращения'],
+  ])('при занятом stage и %i ожидающих называет держателя и размер очереди, demo-a остаётся доступной', async (count, size) => {
     dashboard(overviewWith((overview) => {
       overview.stage_holder = request('release', 'rel_83', 'Участник 3')
-      overview.queue = [request('run', 'run_9', 'Участник 2', 'stage'), request('rollback', 'rel_85', 'Участник 1', 'stage')]
+      overview.queue = Array.from({ length: count }, (_, index) => request('rollback', `rel_${100 + index}`, 'Участник 1', 'stage'))
     }))
     render(<App />)
     await screen.findByRole('region', { name: 'Среды' })
-    expect(tile('stage')).toHaveTextContent('Занимает: Выпуск Factory rel_83, Участник 3. Новая проверка встанет в очередь, перед ней 2.')
+    expect(tile('stage')).toHaveTextContent(
+      `Занимает: Выпуск Factory rel_83, Участник 3. В очереди ${size}. Новая проверка встанет в очередь.`,
+    )
+    expect(tile('stage')).not.toHaveTextContent('перед ней')
     expect(tile('stage')).toHaveTextContent('Занят')
     expect(tile('stage')).not.toHaveTextContent('Можно запускать')
     expect(tile('stage').querySelector('.signal')).toHaveClass('warn')
@@ -212,9 +218,26 @@ describe('доступность среды', () => {
     await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
     const select = screen.getByLabelText('Среда задачи')
     await user.selectOptions(select, 'stage')
-    expect(select).toHaveAccessibleDescription('stage занят: Выпуск Factory rel_83, Участник 3. Проверка встанет в очередь.')
+    expect(select).toHaveAccessibleDescription(
+      'stage занят: Выпуск Factory rel_83, Участник 3. В очереди 1 обращение. Новая проверка встанет в очередь.',
+    )
     await user.selectOptions(select, 'demo-a')
     expect(select).toHaveAccessibleDescription('Можно запускать')
+  })
+
+  it('в форме повтора называет держателя и размер очереди на занятом stage', async () => {
+    const user = userEvent.setup()
+    const overview = overviewWith((value) => {
+      value.stage_holder = request('release', 'rel_83', 'Участник 3')
+      value.queue = [request('run', 'run_9', 'Участник 2', 'stage'), request('rollback', 'rel_85', 'Участник 1', 'stage')]
+    })
+    taskCard(overview, task, [example<Run>('Run', 1)])
+    render(<App />)
+    const select = await screen.findByLabelText('Среда для повтора run_1')
+    await user.selectOptions(select, 'stage')
+    expect(select).toHaveAccessibleDescription(
+      'stage занят: Выпуск Factory rel_83, Участник 3. В очереди 2 обращения. Новая проверка встанет в очередь.',
+    )
   })
 })
 

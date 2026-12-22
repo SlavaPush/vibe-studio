@@ -289,7 +289,7 @@ describe('готовность сборки', () => {
     await user.click(envs.getByRole('button', { name: /stage/ }))
     const dialog = within(screen.getByRole('dialog', { name: 'Среда stage' }))
     expect(dialog.getByText(/^Занят ·/)).toBeVisible()
-    expect(dialog.getByText('Занимает: Откат Factory rel_83, Участник 1. Новая проверка встанет в очередь, перед ней 1.')).toBeVisible()
+    expect(dialog.getByText('Занимает: Откат Factory rel_83, Участник 1. В очереди 1 обращение. Новая проверка встанет в очередь.')).toBeVisible()
     dialog.getByRole('link', { name: /Все запуски сборки/ }).focus()
     await user.keyboard('{Enter}')
     await waitFor(() => expect(history().getByRole('heading')).toHaveFocus())

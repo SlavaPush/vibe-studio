@@ -10,6 +10,7 @@ import { ChoosePair, RunComparison, Sample, type ComparisonNavigation } from '@/
 import { OverviewFilters, RunHistory, TaskHistory, type FilterProps, type HistoryData } from '@/components/RunHistory'
 import { BackLink, Dialog, PageTitle } from '@/components/Workspace'
 import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui'
+import { stageBusy } from '@/lib/describe'
 import { comparisonPath, defaultFilters, runSelection, taskTitle, updatedAt } from '@/lib/history'
 import { formatTime, shortSha } from '@/lib/labels'
 import type { StreamSession, StreamState } from '@/lib/stream'
@@ -126,7 +127,7 @@ function TextForm({ overview, onCreated, onRefresh, writable }: FormProps) {
         )}
         <EnvironmentSelect
           environments={overview.environments}
-          holder={overview.stage_holder}
+          busy={stageBusy(overview)}
           value={choice.environment}
           onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
           label="Среда задачи"
@@ -200,7 +201,7 @@ function SavedForm({ overview, onCreated, onRefresh, writable }: FormProps) {
         <form className="grid gap-3" onSubmit={submit} aria-busy={action.sending} noValidate>
           <EnvironmentSelect
             environments={overview.environments}
-            holder={overview.stage_holder}
+            busy={stageBusy(overview)}
             value={choice.environment}
             onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
             label="Среда сценария"
