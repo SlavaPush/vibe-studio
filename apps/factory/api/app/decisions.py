@@ -141,6 +141,7 @@ def decide_task(
             and integration
             and not task.merge_sha
             and not store.has_review(conn, task_id, task.head_sha)
+            and store.pr_review_started(conn, task_id, task.head_sha)
             and store.pr_review_calls_used(conn, task_id) >= store.pr_review_calls
         ):
             raise not_allowed("Предел обращений агента ревью PR исчерпан. Повтор недоступен.")

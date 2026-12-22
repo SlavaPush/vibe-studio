@@ -615,6 +615,14 @@ class TaskStore:
     def pr_review_calls_used(self, conn: Connection, task_id: str) -> int:
         return conn.fetchone("SELECT pr_review_calls FROM tasks WHERE id = :id", {"id": task_id})["pr_review_calls"]
 
+    def pr_review_started(self, conn: Connection, task_id: str, head_sha: str | None) -> bool:
+        row = conn.fetchone(
+            "SELECT 1 AS found FROM operations WHERE task_id = :id AND release_id IS NULL AND kind = 'pr_review' "
+            "AND key LIKE :key",
+            {"id": task_id, "key": f"pr_review:%:{head_sha}"},
+        )
+        return row is not None
+
     def load_review(self, conn: Connection, task_id: str, head_sha: str | None) -> PullRequestReview | None:
         row = conn.fetchone(
             "SELECT id AS review_id, head_sha AS review_head_sha, verdict AS review_verdict, "
