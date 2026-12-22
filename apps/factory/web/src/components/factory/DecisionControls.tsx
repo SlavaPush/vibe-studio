@@ -61,7 +61,8 @@ export function useConfirmation(available: boolean, reason: string, focusId: str
     setOpen(value)
     if (value) setStale(null)
   }
-  return { open, onOpenChange, stale }
+  const dismiss = () => setStale(null)
+  return { open, onOpenChange, stale, dismiss }
 }
 
 export function StaleConfirmation({ text }: { text: string | null }) {

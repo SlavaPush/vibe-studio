@@ -5,6 +5,7 @@ import type {
   MergeQueueEntry,
   MergeQueueEntryState,
   ProdRelease,
+  ProdReleaseState,
   ReleaseDecision,
   ReleaseOrigin,
   ReleaseStatus,
@@ -83,6 +84,18 @@ export function prodReleaseView(release: ProdRelease) {
         text: 'Factory не смогла установить, какая версия работает на prod. Проверьте prod вручную.',
       } as const
   }
+}
+
+const PROD_NOT_CHECKED = 'Render недоступен: состояние prod не проверено.'
+const PROD_IS_STAGE = 'Версия stage уже работает на prod.'
+
+export function unverifiedProd(state: ProdReleaseState, error: string | null) {
+  const reason = state.unavailable_reason
+  if (error || reason === PROD_NOT_CHECKED) return 'Рабочая версия не проверена'
+  const changed = state.releases.find((release) => release.status !== 'failed' || release.rollback)
+  const confirmed = changed?.status === 'deploying' || reason === PROD_IS_STAGE
+    || (state.can_release && changed?.status !== 'stopped')
+  return confirmed ? null : 'Рабочая версия не подтверждена'
 }
 
 export const MERGE_STATE_LABELS:Record<MergeQueueEntryState, string> = {

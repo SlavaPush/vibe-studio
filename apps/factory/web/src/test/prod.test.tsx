@@ -52,6 +52,18 @@ describe('состояние prod', () => {
     expect(block()).toHaveTextContent(`выпуск подтвердил участник ${release.participant_name}`)
   })
 
+  it.each([
+    ['расхождение', { can_release: false, unavailable_reason: 'На prod работает версия fffffff, а в реестре сред записана 5e0c1a7.' }, 'Рабочая версия не подтверждена'],
+    ['Render недоступен', { can_release: false, unavailable_reason: 'Render недоступен: состояние prod не проверено.' }, 'Рабочая версия не проверена'],
+    ['после остановки', { releases: [{ ...rolledBack, status: 'stopped' as const }] }, 'Рабочая версия не подтверждена'],
+    ['версия проверена', {}, null],
+  ])('карточка prod: %s', (_, changes, mark) => {
+    renderState({ ...prodState, ...changes })
+    const card = within(block()).getByText('prod', { selector: 'dt' }).parentElement as HTMLElement
+    expect(card).toHaveTextContent(mark ? `${mark}Последняя зарегистрированная версия: 5e0c1a7` : '5e0c1a7Последняя зарегистрированная версия')
+    expect(card).not.toHaveTextContent('fffffff')
+  })
+
   it('при недоступном выпуске видна причина, действие отключено', () => {
     renderState(prodNotConfigured)
     expect(releaseButton()).toBeDisabled()
@@ -124,6 +136,11 @@ describe('выпуск на prod в панели', () => {
     expect(await within(block()).findByRole('alert')).toHaveTextContent(message)
     expect(await within(block()).findByRole('link', { name: /b2c3d4e/ })).toBeInTheDocument()
     expect(releaseButton()).toBeEnabled()
+    const reason = 'Выпуск или откат stage ещё не завершён.'
+    api.on(GET, { ...prodState, stage_sha: NEXT_SHA, can_release: false, unavailable_reason: reason })
+    fireEvent.click(within(block()).getByRole('button', { name: 'Обновить' }))
+    await waitFor(() => expect(within(block()).queryByRole('alert')).not.toBeInTheDocument())
+    expect(block()).toHaveTextContent(reason)
   })
 
   it('смена версии stage закрывает открытое подтверждение без отправки', async () => {

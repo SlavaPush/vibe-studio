@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from 'react'
 import { createProdRelease, type Run } from '@/api/client'
-import type { ProdRelease, ReleaseCandidate, Task } from '@/api/types'
+import type { ProdRelease, ProdReleaseState, ReleaseCandidate, Task } from '@/api/types'
 import { ConfirmButton, DecisionMessage, StaleConfirmation, useConfirmation } from '@/components/factory/DecisionControls'
 import { AuthorTime } from '@/components/factory/DecisionHistory'
 import { Icon } from '@/components/factory/Icon'
 import { QaBuildLink } from '@/components/factory/ReleaseQueue'
 import { taskUrl } from '@/lib/factory-state'
-import { formatDateTime, prodReleaseView } from '@/lib/labels'
+import { formatDateTime, prodReleaseView, unverifiedProd } from '@/lib/labels'
 import { newDecision, useDecision } from '@/lib/use-decision'
 import type { ProdReading } from '@/lib/use-prod-releases'
 
@@ -26,12 +26,21 @@ function TaskLink({ task }: { task: Task | undefined }) {
   return task && <a className="tap-target underline" href={taskUrl(task.id)}>{task.title}</a>
 }
 
-function Version({ name, sha, children }: { name: string; sha: string | null; children?: ReactNode }) {
+interface VersionProps {
+  name: string
+  sha: string | null
+  unverified?: string | null
+  children?: ReactNode
+}
+
+function Version({ name, sha, unverified, children }: VersionProps) {
   return (
     <div>
       <dt>{name}</dt>
       <dd>
-        {sha ? <code title={sha}>{sha.slice(0, 7)}</code> : <span className="muted">Нет данных</span>}
+        {!sha ? <span className="muted">Нет данных</span>
+          : unverified ? <span className="signal warn mt-1">{unverified}</span>
+          : <code title={sha}>{sha.slice(0, 7)}</code>}
         {sha && <span className="summary">{children}<QaBuildLink sha={sha} label="Проверки в QA Studio" /></span>}
       </dd>
     </div>
@@ -85,7 +94,18 @@ export function ProdReleases({ reading, releases, tasks, run, onRefresh, readOnl
     },
   )
   const [latest, ...previous] = state?.releases ?? []
-  const uncertain = !!latest && ['verifying', 'rolling_back', 'stopped'].includes(latest.status)
+  const stopped = latest?.status === 'stopped'
+  const unverified = state && unverifiedProd(state, error)
+  const [refreshedFrom, setRefreshedFrom] = useState<ProdReleaseState | null>(null)
+  if (refreshedFrom && state !== refreshedFrom) {
+    setRefreshedFrom(null)
+    decision.dismiss()
+    confirmation.dismiss()
+  }
+  const refresh = () => {
+    if (!decision.pending) setRefreshedFrom(state)
+    onRefresh()
+  }
   const taskOf = (sha: string | null) => {
     const release = releases.find((item) => item.kind === 'release' && item.commit_sha === sha)
     return tasks.find((task) => task.id === release?.task_id)
@@ -97,7 +117,7 @@ export function ProdReleases({ reading, releases, tasks, run, onRefresh, readOnl
         <h2 id={HEADING} tabIndex={-1}>Выпуск на prod</h2>
         <div className="flex items-center gap-3">
           <span role="status" className="summary">{loading && state && 'Обновляем…'}</span>
-          <button type="button" className="textlink" onClick={onRefresh}>Обновить</button>
+          <button type="button" className="textlink" onClick={refresh}>Обновить</button>
         </div>
       </div>
       {error && (
@@ -113,8 +133,11 @@ export function ProdReleases({ reading, releases, tasks, run, onRefresh, readOnl
           <dl className="versions">
             <Version name="stage" sha={stageSha}><TaskLink task={taskOf(stageSha)} /></Version>
             <Icon name="arrow" />
-            <Version name="prod" sha={prodSha}>
-              {uncertain ? <span>Последняя версия в реестре сред</span> : <TaskLink task={taskOf(prodSha)} />}
+            <Version name="prod" sha={prodSha} unverified={unverified}>
+              <span>
+                Последняя зарегистрированная версия{unverified && <>: <code title={prodSha ?? undefined}>{prodSha?.slice(0, 7)}</code></>}
+              </span>
+              <TaskLink task={taskOf(prodSha)} />
             </Version>
           </dl>
           <div className="release-action">
@@ -130,7 +153,7 @@ export function ProdReleases({ reading, releases, tasks, run, onRefresh, readOnl
                 <>
                   <span className="block">Новая версия: <code>{offered}</code></span>
                   <span className="mt-2 block">
-                    {uncertain ? 'Последняя версия prod в реестре сред: ' : 'Сейчас на prod: '}<code>{prodSha}</code>
+                    {unverified ? `${unverified}. Последняя зарегистрированная версия: ` : 'Сейчас на prod: '}<code>{prodSha}</code>
                   </span>
                   <span className="mt-2 block">
                     После деплоя Factory проверит новую версию. Если проверка не пройдёт, Factory автоматически вернёт prod к прежней версии.
@@ -138,12 +161,21 @@ export function ProdReleases({ reading, releases, tasks, run, onRefresh, readOnl
                 </>
               }
               disabled={readOnly || !state.can_release || decision.pending}
-              describedBy={state.unavailable_reason ? 'prod-unavailable' : undefined}
+              describedBy={state.unavailable_reason ? 'prod-unavailable' : stopped ? 'prod-stopped' : undefined}
               focusOnConfirm={HEADING}
-              onConfirm={() => void decision.submit({ ...newDecision('release_prod', 0), commit_sha: offered ?? '' })}
+              onConfirm={() => {
+                setRefreshedFrom(null)
+                void decision.submit({ ...newDecision('release_prod', 0), commit_sha: offered ?? '' })
+              }}
             />
             {state.unavailable_reason && <p id="prod-unavailable">{state.unavailable_reason}</p>}
           </div>
+          {stopped && (
+            <p id="prod-stopped" className="summary">
+              Предыдущий выпуск остановлен. Сначала проверьте prod вручную. Повторный выпуск доступен, только когда в Render работает
+              версия из реестра сред или версия, которую опубликовала сама Factory.
+            </p>
+          )}
           <StaleConfirmation text={confirmation.stale} />
           <DecisionMessage
             notice={decision.pending || decision.notice?.tone === 'error' ? decision.notice : null}
