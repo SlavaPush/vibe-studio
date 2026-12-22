@@ -217,7 +217,8 @@ async def facts(conn, run_id):
         raise Error("not_found")
     attempts = await many(conn, """
         SELECT id, run_id, scenario_id, number, status, result, started_at, finished_at, duration_ms,
-               assertion_id, expected, actual, category, reasons, steps, omission
+               assertion_id, expected, actual, category, reasons, steps, omission,
+               chat_sent, chat_model, chat_response_ms
         FROM qa.attempts WHERE run_id = %s ORDER BY started_at, id
     """, (run_id,))
     results = verdict.results(
@@ -290,8 +291,13 @@ async def report(conn, run_id):
     state, reason = explanation_state(row, attempts)
     analysis = {"human_review": human_review(results), "failures": failures(row["checks"], attempts, results),
                 "explanation_state": state, "explanation_reason": reason}
+    chat = []
     for attempt in attempts:
         del attempt["omission"]
+        call = {"attempt_id": attempt["id"], "model": attempt.pop("chat_model"), "sent": attempt.pop("chat_sent"),
+                "response_ms": attempt.pop("chat_response_ms"), "cost_usd": None}
+        if attempt["scenario_id"] == "chat-reply" and attempt["status"] != "running":
+            chat.append(call)
     files = await many(conn, """
         SELECT id, run_id, attempt_id, kind, size_bytes, sha256, created_at, available_at, expires_at, status, reason,
                expires_at <= statement_timestamp() AS expired
@@ -312,7 +318,7 @@ async def report(conn, run_id):
         run_id=run_id, attempts=attempts, results=results, files=files,
         explanation=REDACTED if text and unsafe(text) else text, analysis=analysis,
         usage={"calls": calls, "cost_usd": None if None in costs else sum(costs),
-               "chat": [] if row["scenario_id"] == "chat-reply" else None},
+               "chat": chat if row["scenario_id"] == "chat-reply" else None},
         timing={"queue_ms": row["queue_ms"], "generation_ms": unmeasured, "execution_ms": row["execution_ms"],
                 "human_wait_ms": unmeasured},
     )

@@ -42,6 +42,7 @@ SUPPORTED = (
     "Новое название диалога сохраняется после переименования и обновления вкладки.",
     "Тёмная тема сохраняется после обновления вкладки.",
     "Список текстовых моделей совпадает с каталогом API.",
+    "Чат отвечает на одно сообщение, содержание ответа не оценивается.",
 )
 MODEL_CHOICES = {
     "model-reload": re.compile(r"\b(?:обнов|перезагру)|\bf5\b"),
@@ -115,8 +116,12 @@ author_data не включай. Если автор не назвал знач�
 состоят из строчных латинских букв, цифр и _. Логины и пароли в data не добавляй: тестовых пользователей выдаёт
 исполнитель. scenario_id равен идентификатору сценария каталога с trigger = task или rules, который проверяет задача,
 либо null для нового сценария.
+Сценарий с trigger = separate_task выбирай в scenario_id, только если автор просит проверить, что чат отвечает на
+сообщение. Тогда criteria содержит ровно один критерий: отправить одно сообщение и получить завершённый ответ на
+странице. data содержит текст сообщения, который назвал автор, а если автор его не назвал, подбери короткий
+синтетический текст. Требования к содержанию, правильности или качеству ответа дают kind = "unsupported".
 additions может содержать только сценарии из candidates с непустым обоснованием reason.
-Убрать обязательную проверку нельзя. Не добавляй сценарии с trigger = separate_task."""
+Убрать обязательную проверку нельзя. Не добавляй в additions сценарии с trigger = separate_task."""
 
 
 def plain(value, limit=TEXT_LIMIT):
@@ -176,14 +181,17 @@ def interpret(answer, changes, candidates, task):
     data = {item["name"]: plain(item["value"], VALUE_LIMIT) for item in answer["data"]}
     scenarios = {item["scenario_id"]: item for item in changes["catalog"]["scenarios"]}
     scenario = answer["scenario_id"]
-    if scenario is not None and scenarios.get(scenario, {}).get("trigger") not in ("task", "rules"):
+    if scenario is not None and scenario not in scenarios:
         raise ChangesError("invalid_response", "сценарий задачи не из каталога")
+    separate = scenario is not None and scenarios[scenario]["trigger"] == "separate_task"
+    if separate and len(criteria) != 1:
+        raise ChangesError("invalid_response", "для ответа чата нужен один критерий")
     additions = answer["additions"]
     added = [item["scenario_id"] for item in additions]
     if len(set(added)) != len(added) or not set(added) <= candidates - {scenario}:
         raise ChangesError("addition_rejected", "добавлять можно только ещё не обязательные сценарии")
     try:
-        selection = select_checks(changes, scenario, False, additions)
+        selection = select_checks(changes, scenario, separate, additions)
     except ChangesError as exc:
         if exc.code == "addition_rejected":
             raise

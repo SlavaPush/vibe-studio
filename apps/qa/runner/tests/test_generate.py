@@ -13,7 +13,6 @@ ROOT = Path(__file__).resolve().parents[4]
 E2E = Path(os.environ.get("VIBE_CHAT_E2E_DIR", ROOT.parent / "vibe-chat-e2e"))
 EXAMPLES = json.loads((E2E / "generated" / "examples.json").read_text())["valid"]
 MESSAGE = {"role": "textbox", "name": "Сообщение"}
-REPLY = {"role": "log", "name": "Ответ ассистента"}
 
 
 def plan_for(steps, criteria=None, **extra):
@@ -33,20 +32,20 @@ def reply(*steps):
 
 FILL = {"action": "fill", "target": MESSAGE, "value": "Привет"}
 VALUE = {"action": "value", "target": MESSAGE, "expected": "Привет", "criterion": "c1"}
-SEND = {"action": "send", "target": {"role": "button", "name": "Отправить"}}
-RECEIVED = {"action": "replyReceived", "target": REPLY, "criterion": "c1"}
+SEND = {"action": "send"}
+RECEIVED = {"action": "replyReceived", "criterion": "c1"}
 
 
 class Render(unittest.TestCase):
     def test_same_bytes_as_checker_examples(self):
-        self.assertEqual(len(EXAMPLES), 6)
+        self.assertEqual(len(EXAMPLES), 7)
         for example in EXAMPLES:
             with self.subTest(example["name"]):
                 self.assertEqual(generate.render(example["title"], example["steps"]), example["file"].encode())
 
     def test_render_rejects_what_protocol_rejects(self):
         cases = {
-            "send": [{"action": "open"}, {"action": "send"}],
+            "send": [{"action": "open"}, {"action": "send", "target": {"role": "button", "name": "Отправить"}}],
             "click send": [{"action": "open"}, {"action": "click", "target": {"role": "button", "name": "Отправить"}}],
             "no open": [{"action": "reload"}],
             "two opens": [{"action": "open"}, {"action": "open"}],
@@ -169,16 +168,21 @@ class Structure(unittest.TestCase):
 
     def test_reply_rules(self):
         plan = plan_for([FILL], criteria=["c1"], requirement="Чат отвечает на отправленное сообщение")
-        self.check(reply(FILL, VALUE, SEND, RECEIVED), plan)
+        other = dict(FILL, value="Пока")
+        self.check(reply(FILL, VALUE, SEND, RECEIVED), plan, "chat-reply")
+        self.rejected("reply_scenario", reply(FILL, VALUE, SEND, RECEIVED), plan)
         self.rejected("send_count", reply(FILL, VALUE), plan)
-        self.rejected("send_count", reply(FILL, SEND, FILL, SEND, RECEIVED), plan)
-        self.rejected("reply_count", reply(FILL, SEND, VALUE), plan)
-        self.rejected("reply_not_last", reply(FILL, SEND, RECEIVED, VALUE), plan)
-        self.rejected("send_without_fill", reply(SEND, RECEIVED), plan)
-        self.rejected("own_message_checked", reply(FILL, SEND, VALUE, RECEIVED), plan)
-        self.rejected("plain_send", reply(FILL, {"action": "press", "target": MESSAGE, "key": "Enter"}, SEND, RECEIVED), plan)
-        self.rejected("send_count", reply(FILL, VALUE), plan_for([FILL], criteria=["c1"], requirement="x"),
-                      scenario="chat-reply")
+        for code, steps in (
+            ("send_count", (FILL, VALUE)), ("send_count", (FILL, SEND, FILL, SEND, RECEIVED)),
+            ("reply_count", (FILL, SEND, VALUE)), ("reply_not_last", (FILL, SEND, RECEIVED, VALUE)),
+            ("send_without_fill", (SEND, RECEIVED)), ("send_without_fill", (FILL, SEND, RECEIVED)),
+            ("own_message_checked", (FILL, SEND, VALUE, RECEIVED)),
+            ("plain_send", (FILL, {"action": "press", "target": MESSAGE, "key": "Enter"}, SEND, RECEIVED)),
+        ):
+            with self.subTest(code, steps=steps):
+                self.rejected(code, reply(*steps), plan, "chat-reply")
+        self.rejected("send_without_fill", reply(other, VALUE, SEND, RECEIVED),
+                      plan_for([FILL, other], criteria=["c1"]), "chat-reply")
 
 
 class Checker(unittest.TestCase):

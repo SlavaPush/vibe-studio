@@ -324,6 +324,19 @@ def test_unsupported_revision_and_competing_decisions(user, clients, db, repos, 
     assert [item["status"] for item in user.request("GET", f"/api/tasks/{task['id']}/plans")] == ["superseded", "approved"]
 
 
+def test_chat_reply_plan(user, db, repos, stand):
+    docs = register(db, repos, "docs", "store")
+    criterion = CRITERION | {"source": "text", "requirement": "Чат отвечает на сообщение «Привет»."}
+    answer = plan(scenario_id="chat-reply", criteria=[criterion], data=[{"name": "message", "value": "Привет"}])
+    with planning(repos, [{"match": "Привет", "answers": [{"answer": answer}]}]):
+        task = create(user, "Проверь, что чат отвечает на сообщение «Привет»", docs)
+        assert wait_for(task_of(user, task["id"]), settled)["status"] == "awaiting_approval"
+    saved = user.request("GET", f"/api/tasks/{task['id']}/plans")[0]
+    checks = {item["scenario_id"]: item for item in saved["checks"]}
+    assert saved["data"] == {"message": "Привет"} and "chat-reply" in saved["blocks_if_missing"]
+    assert (checks["chat-reply"]["selection"], checks["chat-reply"]["reason"]) == ("required", "Сценарий задачи.")
+
+
 def test_additions_and_invalid_answers(user, db, repos, stand):
     docs = register(db, repos, "docs", "store")
     bad = {"scenario_id": "chat-reply", "reason": "Ответ тоже"}
@@ -331,7 +344,8 @@ def test_additions_and_invalid_answers(user, db, repos, stand):
         {"match": "добавь", "answers": [{"answer": plan(additions=[bad])},
                                         {"answer": plan(additions=[{"scenario_id": "auth-session", "reason": "Сеанс"}])}]},
         {"match": "обязательный", "answers": [{"answer": plan(additions=[{"scenario_id": "smoke", "reason": "x"}])}]},
-        {"match": "дважды", "answers": [{"answer": plan(scenario_id="chat-reply")}]},
+        {"match": "дважды", "answers": [{"answer": plan(scenario_id="chat-reply",
+                                                        criteria=[CRITERION, CRITERION | {"id": "c2"}])}]},
     ]
     with planning(repos, rules):
         accepted = create(user, "добавь сеанс после обновления вкладки", docs)
@@ -598,7 +612,7 @@ def test_migration_from_research_with_data(postgres):
                                       "SELECT count(*) FROM qa.explanations; "
                                       "SELECT count(*) FROM qa.previews; SELECT count(*) FROM qa.publications; "
                                       "SELECT count(*) FROM qa.publication_operations").split()
-        assert rows == ["{smoke,login}|t", "0012_rejection_detail", "1", "verified|[]|t|t", "0", "0", "0", "0",
+        assert rows == ["{smoke,login}|t", "0013_chat_reply", "1", "verified|[]|t|t", "0", "0", "0", "0",
                         "0", "0", "0"]
     finally:
         with registry.connect("postgres") as admin:

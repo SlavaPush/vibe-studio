@@ -5,7 +5,7 @@ from pathlib import Path
 
 from . import files, registry, results, sandbox
 from .catalog import GENERATED_FILES, SCENARIOS, SHA, Scenario
-from .generate import FILE_LIMIT, SUFFIX, digest
+from .generate import CHAT_REPLY, FILE_LIMIT, SUFFIX, digest
 from .checks import Blocked, HERE, ReportError, judge, make_opener, now, read_report, read_version, version_reasons
 
 ATTEMPTS = HERE / "attempts"
@@ -118,7 +118,8 @@ def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, 
         sandbox.check_stop()
         sandbox.docker(*sandbox.test_args(attempt_id, image_id, environment, scenario, mount))
         sandbox.check_stop()
-        users.extend(registry.create_users(conn, directory, attempt["environment"], attempt["user_count"], lease))
+        users.extend(registry.create_users(conn, directory, attempt["environment"], attempt["user_count"], lease,
+                                           messages=int(attempt["scenario_id"] == CHAT_REPLY)))
         if lease:
             lease.check(conn)
         sandbox.check_stop()
@@ -191,7 +192,7 @@ def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_cou
             attempt["report_error"] = error.reason
     if report:
         attempt |= {key: report[key] for key in (
-            "playwright", "chromium", "failures", "steps", "details", "skipped", "attachments",
+            "playwright", "chromium", "failures", "steps", "details", "skipped", "attachments", "chat",
         )}
         attempt["reported_versions"] = report["versions"]
         attempt["report_sha256"] = report["sha256"]

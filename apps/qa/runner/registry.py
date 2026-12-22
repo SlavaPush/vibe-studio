@@ -63,7 +63,8 @@ def save(path: Path, record: dict) -> None:
     temporary.replace(path)
 
 
-def create_users(conn, directory: Path, environment: str, count: int, lease: Lease | None = None) -> list[dict]:
+def create_users(conn, directory: Path, environment: str, count: int, lease: Lease | None = None,
+                 *, messages: int = 0) -> list[dict]:
     if not count:
         return []
     users, accounts = [], []
@@ -75,7 +76,7 @@ def create_users(conn, directory: Path, environment: str, count: int, lease: Lea
                 try:
                     with conn.transaction():
                         account, login, expires = conn.execute(
-                            "SELECT * FROM access.create_test_user(%s, 0, %s)", (environment, digest)
+                            "SELECT * FROM access.create_test_user(%s, %s, %s)", (environment, messages, digest)
                         ).fetchone()
                     break
                 except psycopg.errors.UniqueViolation:
