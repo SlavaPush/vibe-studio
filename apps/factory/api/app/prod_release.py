@@ -99,6 +99,13 @@ class ProdReleases:
             return None, "Адрес prod в реестре сред не совпадает с FACTORY_PROD_SERVICE_URL."
         return current["commit_sha"], None
 
+    def _registered(self) -> tuple[str | None, str | None]:
+        try:
+            stage, prod = (self._registry().current(name) for name in ("stage", PROD))
+        except FactoryError:
+            return None, None
+        return stage and stage["commit_sha"], prod and prod["commit_sha"]
+
     def _unavailable(self, conn: Connection, stage: ReleaseCandidate | None) -> str | None:
         if self._active(conn) is not None:
             return "Выпуск на prod уже выполняется."
@@ -126,6 +133,9 @@ class ProdReleases:
             reason = problem or self._unavailable(conn, stage)
             rows = conn.fetchall(f"{SELECT} ORDER BY r.created_at DESC, r.id DESC")
             published_sha = self.store.queue_state(conn)["published_sha"]
+        stage_sha = stage.commit_sha if stage else published_sha
+        if self.render is None:
+            stage_sha, prod_sha = self._registered()
         if reason is None:
             try:
                 self._target(stage.commit_sha, prod_sha)
@@ -134,8 +144,8 @@ class ProdReleases:
         return ProdReleaseState(
             configured=self.render is not None,
             configuration_error=self.error,
-            stage_sha=stage.commit_sha if stage else published_sha,
-            stage_release_id=stage.id if stage else None,
+            stage_sha=stage_sha,
+            stage_release_id=stage.id if stage and stage.commit_sha == stage_sha else None,
             prod_sha=prod_sha,
             can_release=reason is None,
             unavailable_reason=reason,

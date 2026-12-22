@@ -131,7 +131,10 @@ export function ProdReleases({ reading, releases, tasks, run, onRefresh, readOnl
       {state && (
         <>
           <dl className="versions">
-            <Version name="stage" sha={stageSha}><TaskLink task={taskOf(stageSha)} /></Version>
+            <Version name="stage" sha={stageSha}>
+              {!state.configured && <span>Последняя зарегистрированная версия</span>}
+              <TaskLink task={taskOf(stageSha)} />
+            </Version>
             <Icon name="arrow" />
             <Version name="prod" sha={prodSha} unverified={unverified}>
               <span>

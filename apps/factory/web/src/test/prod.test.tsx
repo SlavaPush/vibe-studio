@@ -64,8 +64,10 @@ describe('состояние prod', () => {
     expect(card).not.toHaveTextContent('fffffff')
   })
 
-  it('при недоступном выпуске видна причина, действие отключено', () => {
+  it('без настройки видны версии реестра и причина, действие отключено', () => {
     renderState(prodNotConfigured)
+    expect(block()).toHaveTextContent('stagea1b2c3dПоследняя зарегистрированная версия')
+    expect(block()).toHaveTextContent('prodРабочая версия не проверенаПоследняя зарегистрированная версия: 5e0c1a7')
     expect(releaseButton()).toBeDisabled()
     expect(releaseButton()).toHaveAccessibleDescription(prodNotConfigured.unavailable_reason as string)
   })

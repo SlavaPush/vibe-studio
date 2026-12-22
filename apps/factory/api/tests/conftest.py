@@ -566,7 +566,8 @@ class FakeRegistry:
 
     def current(self, environment: str) -> dict[str, Any] | None:
         self._stage_call()
-        return self.prod[-1] if environment == "prod" and self.prod else None
+        versions = {"stage": self.versions, "prod": self.prod}[environment]
+        return versions[-1] if versions else None
 
     def register_prod(self, url: str, commit_sha: str, change: str, release_id: str) -> int:
         self._stage_call()

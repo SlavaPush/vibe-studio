@@ -493,10 +493,12 @@ Revert изменения со схемой БД: после `git revert` фаб
 | `configuration_error` | string или `null` | Почему выпуск на `prod` не настроен; `null`, если `configured = true` |
 | `stage_sha` | string или `null` | Версия, которую фабрика считает опубликованной на `stage`; `null`, если фабрика её ещё не знает |
 | `stage_release_id` | string или `null` | Кандидат `ReleaseCandidate`, который опубликовал `stage_sha`; `null`, если версию опубликовали вне фабрики |
-| `prod_sha` | string или `null` | Текущая версия `prod` по реестру сред. `null`, если выпуск не настроен, версия не зарегистрирована, адрес в реестре другой или реестр недоступен |
+| `prod_sha` | string или `null` | Текущая версия `prod` по реестру сред. `null`, если версия не зарегистрирована, реестр недоступен или при `configured = true` адрес в реестре другой |
 | `can_release` | boolean | Можно выпустить `stage_sha` на `prod` сейчас |
 | `unavailable_reason` | string или `null` | Почему выпуск недоступен; `null`, если `can_release = true` |
 | `releases` | `ProdRelease[]` | История выпусков на `prod`, новые первыми |
+
+При `configured = false` фабрика берёт `stage_sha` и `prod_sha` из реестра сред и не обращается к Render и GitHub. Это последние зарегистрированные версии. Какая версия работает на `prod`, фабрика не проверяет.
 
 Причины `unavailable_reason` в порядке проверки, панель показывает первую найденную:
 
@@ -2117,7 +2119,7 @@ HTML-отчёт Playwright с этими заголовками не работ�
   "configuration_error": "Не заданы RENDER_PROD_SERVICE_ID и FACTORY_PROD_SERVICE_URL.",
   "stage_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
   "stage_release_id": "rel_8",
-  "prod_sha": null,
+  "prod_sha": "5e0c1a7b9d2f4e6a8c0b1d3f5a7c9e1b3d5f7a90",
   "can_release": false,
   "unavailable_reason": "Выпуск на prod не настроен. Не заданы RENDER_PROD_SERVICE_ID и FACTORY_PROD_SERVICE_URL.",
   "releases": []

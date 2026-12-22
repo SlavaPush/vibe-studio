@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -9,6 +10,7 @@ from test_release_queue import Crash, published, q  # noqa: F401
 
 from app.errors import FactoryError
 from app.prod_release import ProdReleases
+from app.registry import access_unavailable
 from app.release import ReleaseWorker
 from app.render import RenderClient, is_terminal
 from app.schemas import ProdReleaseRequest, TaskEventType
@@ -382,6 +384,27 @@ def test_stage_works_without_prod_settings(p):
     response = p.admin.post("/api/prod-releases", json=body)
     assert (response.status_code, response.json()["code"]) == (409, "decision_not_allowed")
     assert p.admin.get("/api/prod-releases").json()["releases"] == []
+
+
+@pytest.mark.parametrize("case", ["registered", "empty", "registry_down"])
+def test_registry_versions_are_shown_without_release_settings(factory, monkeypatch, case):
+    client, _ = factory.login()
+    stage_sha, prod_sha = "a" * 40, "b" * 40
+    if case != "empty":
+        factory.registry.versions.append({"url": "https://stage.example.org", "commit_sha": stage_sha})
+        factory.registry.prod.append({"url": URL, "commit_sha": prod_sha})
+    if case == "registry_down":
+        monkeypatch.setattr(factory.registry, "current", Mock(side_effect=access_unavailable()))
+    network = Mock(side_effect=AssertionError("внешний запрос"))
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", network)
+    state = client.get("/api/prod-releases").json()
+    expected = (stage_sha, prod_sha) if case == "registered" else (None, None)
+    assert (state["stage_sha"], state["prod_sha"]) == expected
+    assert (state["configured"], state["can_release"]) == (False, False)
+    assert state["unavailable_reason"] == f"Выпуск на prod не настроен. {state['configuration_error']}"
+    response = client.post("/api/prod-releases", json={"commit_sha": stage_sha, "idempotency_key": "release-prod-1"})
+    assert (response.status_code, response.json()["message"]) == (409, state["unavailable_reason"])
+    network.assert_not_called()
 
 
 @pytest.mark.parametrize(("changes", "error"), [

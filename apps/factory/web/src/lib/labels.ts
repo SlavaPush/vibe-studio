@@ -91,7 +91,7 @@ const PROD_IS_STAGE = 'Версия stage уже работает на prod.'
 
 export function unverifiedProd(state: ProdReleaseState, error: string | null) {
   const reason = state.unavailable_reason
-  if (error || reason === PROD_NOT_CHECKED) return 'Рабочая версия не проверена'
+  if (error || !state.configured || reason === PROD_NOT_CHECKED) return 'Рабочая версия не проверена'
   const changed = state.releases.find((release) => release.status !== 'failed' || release.rollback)
   const confirmed = changed?.status === 'deploying' || reason === PROD_IS_STAGE
     || (state.can_release && changed?.status !== 'stopped')
