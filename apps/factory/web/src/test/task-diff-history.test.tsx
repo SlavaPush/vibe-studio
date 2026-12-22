@@ -59,13 +59,23 @@ describe('Diff задачи', () => {
     expect(diffHeading()).toHaveFocus()
   })
 
-  it('«К сводке изменений» возвращает фокус на «Открыть diff»', async () => {
+  it('«К сводке изменений» прокручивает к заголовку сводки и ставит на него фокус', async () => {
     const api = fakeApi()
     api.on(`GET ${DIFF}`, () => new Response('diff --git a/x b/x\n'))
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
     renderCard()
     openDiff()
-    fireEvent.click(await screen.findByRole('button', { name: 'К сводке изменений' }))
-    expect(screen.getByRole('button', { name: 'Открыть diff' })).toHaveFocus()
+    const back = await screen.findByRole('button', { name: 'К сводке изменений' })
+    scroll.mockClear()
+    back.focus()
+    fireEvent.click(back)
+    const heading = screen.getByRole('heading', { name: 'Изменения', level: 2 })
+    expect(heading).toHaveFocus()
+    expect(scroll).toHaveBeenCalledOnce()
+    expect(scroll.mock.contexts[0]).toBe(heading)
+    expect(scroll).toHaveBeenCalledWith({ block: 'start' })
+    expect(screen.getByRole('tab', { name: 'Изменения' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('подписывает источник: рабочая копия относительно base_sha и PR на GitHub', async () => {

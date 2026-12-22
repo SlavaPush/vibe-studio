@@ -374,7 +374,7 @@ export function TaskCard({
                   </p>
                   <DiffView key={task.version} task={task} run={run} />
                   {changes && (
-                    <button type="button" className="textlink justify-self-start" onClick={() => document.getElementById('open-diff')?.focus()}>
+                    <button type="button" className="textlink justify-self-start" onClick={() => focusSection('task-changes-heading')}>
                       К сводке изменений<Icon name="next" />
                     </button>
                   )}
