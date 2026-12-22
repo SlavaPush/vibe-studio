@@ -3,6 +3,7 @@ import {
   ApiRequestError,
   STALE_MESSAGE,
   asApiError,
+  getMergeQueue,
   getSlots,
   getReleaseQueue,
   getTask,
@@ -51,7 +52,15 @@ import { Button } from '@/components/ui/button'
 import { AboutDialog } from '@/components/factory/AboutDialog'
 import { connectFactoryEvents, type FactoryEvents, type StreamState } from '@/lib/events'
 import { formatDateTime } from '@/lib/labels'
-import { initialFactoryState, factoryReducer, focusSection, qaUrl, taskUrl } from '@/lib/factory-state'
+import {
+  STAGE_POLL_MS,
+  initialFactoryState,
+  factoryReducer,
+  focusSection,
+  qaUrl,
+  stageOpen,
+  taskUrl,
+} from '@/lib/factory-state'
 import { nextPulse, type TaskPulse } from '@/lib/pipeline'
 import { clearAwaitedDecisions } from '@/lib/use-decision'
 
@@ -72,6 +81,18 @@ const RELEASE_EVENTS = new Set<TaskEvent['type']>([
   'release_unblocked',
   'external_publish',
 ])
+
+const MERGE_EVENTS = new Set<TaskEvent['type']>([
+  'pr_merged',
+  'checks_status',
+  'owner_review',
+  'release_blocked',
+  'release_unblocked',
+])
+
+function touchesMergeQueue(event: TaskEvent): boolean {
+  return MERGE_EVENTS.has(event.type) || (event.type === 'role_finished' && event.payload.step === 'merge_queue')
+}
 
 function touchesReleases(event: TaskEvent): boolean {
   if (RELEASE_EVENTS.has(event.type)) return true
@@ -103,6 +124,7 @@ function App() {
   const generation = useRef(0)
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const queueSeq = useRef(0)
+  const mergeSeq = useRef(0)
   const slotsSeq = useRef(0)
   const stream = useRef<FactoryEvents | null>(null)
 
@@ -192,6 +214,7 @@ function App() {
       setHash('#/')
     }
     setParticipant(null)
+    setSessionError(null)
     setGateNotice(notice)
     setLeaving(false)
     setLogoutError(null)
@@ -215,10 +238,19 @@ function App() {
     [expire],
   )
 
+  const read: Run = useCallback(async <T,>(operation: () => Promise<T>) => {
+    try {
+      return await run(operation)
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.code === 'access_unavailable') setSessionError(error.message)
+      throw error
+    }
+  }, [run])
+
   const verifySession = useCallback(() => {
     if (verification.current) return verification.current
     setVerifying(true)
-    const pending = run(me).then((current) => {
+    const pending = read(me).then((current) => {
       if (verification.current !== pending) return false
       if (
         current.id === participant?.id && current.role === participant.role &&
@@ -236,7 +268,7 @@ function App() {
     })
     verification.current = pending
     return pending
-  }, [endSession, participant, run])
+  }, [endSession, participant, read])
 
   const verifyJournal = useCallback(() => verifySession().catch((error: unknown) => {
     if (!isStale(error) && !isUnauthorized(error)) stream.current?.recover()
@@ -245,11 +277,11 @@ function App() {
   const load = useCallback(
     <T,>(operation: () => Promise<T>, apply: (value: T) => void): Promise<void> => {
       const started = generation.current
-      return run(operation).then((value) => {
+      return read(operation).then((value) => {
         if (started === generation.current) apply(value)
       })
     },
-    [run],
+    [read],
   )
 
   const refresh = useCallback((job: () => Promise<unknown>) => {
@@ -275,6 +307,12 @@ function App() {
     ])
   }, [load])
 
+  const loadMergeQueue = useCallback(() => {
+    mergeSeq.current += 1
+    const seq = mergeSeq.current
+    return load(getMergeQueue, (mergeQueue) => dispatch({ type: 'merge_queue', seq, mergeQueue }))
+  }, [load])
+
   const loadSlots = useCallback(() => {
     slotsSeq.current += 1
     const seq = slotsSeq.current
@@ -287,11 +325,12 @@ function App() {
       await Promise.all([
         load(listTasks, (tasks) => dispatch({ type: 'tasks', tasks })),
         loadReleases(),
+        loadMergeQueue(),
         loadSlots(),
       ])
       if (started === generation.current) dispatch({ type: 'updated', at: new Date().toISOString() })
     },
-    [load, loadReleases, loadSlots],
+    [load, loadReleases, loadMergeQueue, loadSlots],
   )
 
   const schedule = useCallback(
@@ -318,9 +357,17 @@ function App() {
       schedule(`task:${event.task_id}`, () => loadTask(event.task_id))
       if (event.type === 'status_changed') schedule('slots', loadSlots)
       if (touchesReleases(event)) schedule('releases', loadReleases)
+      if (touchesMergeQueue(event)) schedule('merge_queue', loadMergeQueue)
     },
-    [schedule, loadTask, loadSlots, loadReleases],
+    [schedule, loadTask, loadSlots, loadReleases, loadMergeQueue],
   )
+
+  const stageWatch = state.stream === 'open' && state.releases.some(stageOpen)
+  useEffect(() => {
+    if (!participant || !stageWatch) return
+    const timer = setInterval(() => refresh(loadReleases), STAGE_POLL_MS)
+    return () => clearInterval(timer)
+  }, [participant, stageWatch, refresh, loadReleases])
 
   useEffect(() => {
     if (!participant) return
@@ -333,6 +380,7 @@ function App() {
       },
       onEvent,
       onState: (state) => {
+        if (state === 'open') setSessionError(null)
         if (state === 'reconnecting') setPulses({})
         dispatch({ type: 'stream', stream: state })
       },
@@ -473,7 +521,7 @@ function App() {
       <main id="content" className="wrap" tabIndex={-1}>
         {!loaded && (
           reconnecting
-            ? <p className="panel empty" role="alert">Не удалось загрузить данные. Повторяем подключение…</p>
+            ? <p className="panel empty" role="alert">Не удалось загрузить данные. {sessionError} Повторяем подключение…</p>
             : <p className="panel empty" role="status">Загружаем задачи и выпуски…</p>
         )}
         {state.updatedAt && (
@@ -486,7 +534,7 @@ function App() {
             )}
             {reconnecting && (
               <p role="alert" className="note warn">
-                Данные могут устареть. Восстанавливаем соединение. Пока доступен только просмотр.
+                {sessionError} Данные могут устареть. Восстанавливаем соединение автоматически. Пока доступен только просмотр.
               </p>
             )}
             <div
@@ -515,6 +563,8 @@ function App() {
                 participant={participant}
                 releases={state.releases}
                 queue={state.queue}
+                mergeQueue={state.mergeQueue}
+                qa={qa}
                 updatedAt={state.updatedAt}
                 readOnly={readOnly}
               />
@@ -528,6 +578,7 @@ function App() {
                   onRefresh={releaseChanged}
                   onOpenTask={openTask}
                   readOnly={readOnly}
+                  qa={qa}
                 />
               </div>
             </div>
@@ -546,6 +597,7 @@ function App() {
                     releases={state.releases.filter((release) => release.task_id === task.id)}
                     readOnly={readOnly}
                     queue={state.queue}
+                    mergeQueue={state.mergeQueue}
                     onOpenQueue={() => { queueOrigin.current = hash }}
                   />
                 ) : (

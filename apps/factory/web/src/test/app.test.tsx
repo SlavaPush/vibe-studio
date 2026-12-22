@@ -31,6 +31,7 @@ function backend(participant: Participant | null = maria) {
   api.on('GET /api/tasks', tasks)
   api.on('GET /api/releases', releases)
   api.on('GET /api/release-queue', { ...releaseQueue, release_blocked_by: null, blocked_reason: null })
+  api.on('GET /api/merge-queue', { slot_task_id: null, release_blocked_by: null, entries: [] })
   api.on('GET /api/slots', { used: 2, total: 3 })
   for (const task of tasks) api.on(`GET /api/tasks/${task.id}`, task)
   return api
@@ -574,6 +575,8 @@ describe('проверка сеанса при восстановлении SSE'
     act(() => source.fail())
     await waitFor(() => expect(api.count('GET /api/me')).toBe(before + 1), SLOW)
     expect(api.count('GET /api/tasks')).toBe(reads)
+    expect(await screen.findByRole('alert')).toHaveTextContent(ACCESS_UNAVAILABLE)
+    expect(screen.getByRole('alert')).toHaveTextContent('Восстанавливаем соединение автоматически')
     expect(screen.getByText('Связь потеряна')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Новая задача' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Пароль')).not.toBeInTheDocument()
@@ -581,6 +584,7 @@ describe('проверка сеанса при восстановлении SSE'
     await waitFor(() => expect(FakeEventSource.all(STREAM)).toHaveLength(2), SLOW)
     await connect()
     expect(api.count('GET /api/me')).toBe(before + 3)
+    expect(screen.queryByText(/Проверка доступа временно недоступна/)).not.toBeInTheDocument()
     expect(profile).toHaveFocus()
     expect(screen.getByRole('button', { name: 'Новая задача' })).toBeEnabled()
     expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
@@ -588,6 +592,35 @@ describe('проверка сеанса при восстановлении SSE'
 })
 
 describe('обновление через SSE', () => {
+  it('сохраняет историю отката после запоздалого ответа с прежним списком решений той же версии', async () => {
+    const api = backend()
+    const [source] = releases
+    const changed = {
+      ...source, status: 'released', decisions: [{
+        decision_id: 'dec_rollback', decision: 'rollback', participant_id: 'prt_maria',
+        participant_name: 'Мария', recorded_at: '2026-10-23T11:00:00Z',
+      }],
+    }
+    api.on('GET /api/releases', [{ ...changed, decisions: [] }])
+    render(<App />)
+    await ready()
+    const stream = await connect()
+    const delayed = deferred<Response>()
+    const reads = api.count('GET /api/releases')
+    api.on('GET /api/releases', () => delayed.promise)
+    act(() => stream.emit(taskEvent(source.task_id, 'release_candidate')))
+    await waitFor(() => expect(api.count('GET /api/releases')).toBe(reads + 1))
+    api.on('GET /api/releases', [changed])
+    act(() => stream.emit(taskEvent(source.task_id, 'decision_recorded', { decision: 'rollback' })))
+    const history = screen.getByRole('region', { name: 'История выпусков' })
+    expect(await within(history).findByText('Запрошен откат')).toBeInTheDocument()
+    await act(async () => {
+      delayed.resolve(json(200, [{ ...changed, decisions: [] }]))
+      await delayed.promise
+    })
+    expect(within(history).getByText('Запрошен откат')).toBeInTheDocument()
+  })
+
   it('status_changed перечитывает задачу и слоты, события объединяются', async () => {
     const api = backend()
     render(<App />)

@@ -2,9 +2,12 @@ import type {
   AgentRole,
   Contour,
   FailureKind,
+  MergeQueueEntry,
+  MergeQueueEntryState,
   ReleaseDecision,
   ReleaseOrigin,
   ReleaseStatus,
+  StageState,
   Task,
   TaskDecision,
   TaskEventType,
@@ -38,10 +41,31 @@ export const RELEASE_STATUS_LABELS: Record<ReleaseStatus, string> = {
   rolled_back: 'Откачен',
 }
 
+export const MERGE_STATE_LABELS: Record<MergeQueueEntryState, string> = {
+  active: 'Обновление и проверка ветки',
+  merging: 'Слияние PR',
+  verifying: 'Проверка после слияния',
+  waiting: 'Ждёт места',
+  awaiting_owner: 'Ждёт владельца',
+}
+
+export const STAGE_STATE_LABELS: Record<StageState, string> = {
+  requesting: 'Запрашивает доступ',
+  waiting: 'Ждёт доступа',
+  held: 'Держит stage',
+  released: 'Доступ освобождён',
+}
+
+export const STAGE_RELEASING = 'Освобождение доступа не подтверждено'
+
+export function mergeLine(entry: MergeQueueEntry): string {
+  return (entry.position ? `№${entry.position} · ` : '') + MERGE_STATE_LABELS[entry.state]
+}
+
 export const RELEASE_ORIGIN_LABELS: Record<ReleaseOrigin, string> = {
   task: 'Задача',
   auto_revert: 'Revert после отката',
-  resume: 'Исправление владельца',
+  resume: 'Исправление по SHA',
   manual_rollback: 'Ручной откат',
 }
 
@@ -51,6 +75,14 @@ export const DECISION_LABELS: Record<TaskDecision | ReleaseDecision, string> = {
   retry: 'Повторить',
   rollback: 'Откатить',
   resume_releases: 'Возобновить выпуск',
+}
+
+export const RECORDED_LABELS: Record<TaskDecision | ReleaseDecision, string> = {
+  approve_spec: 'Требования утверждены',
+  cancel: 'Задача отменена',
+  retry: 'Запрошен повтор',
+  rollback: 'Запрошен откат',
+  resume_releases: 'Запрошено возобновление выпуска',
 }
 
 export const AGENT_ROLE_LABELS: Record<AgentRole, string> = {

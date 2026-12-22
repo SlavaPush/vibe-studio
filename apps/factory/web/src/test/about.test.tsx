@@ -53,6 +53,7 @@ describe('AboutDialog', () => {
     api.on('GET /api/tasks', tasks)
     api.on('GET /api/releases', releases)
     api.on('GET /api/release-queue', releaseQueue)
+    api.on('GET /api/merge-queue', { slot_task_id: null, release_blocked_by: null, entries: [] })
     api.on('GET /api/slots', { used: 2, total: 3 })
     render(<App />)
     const header = await screen.findByRole('banner')

@@ -127,7 +127,9 @@ export function openTaskEvents(
     if (closed) return
     const current = new EventSource(`/api/tasks/${encodeURIComponent(taskId)}/events`)
     source = current
-    listen(current, onEvent)
+    listen(current, (event) => {
+      if (!closed && source === current) onEvent(event)
+    })
     current.addEventListener('open', () => {
       if (closed || source !== current) return
       failures = 0

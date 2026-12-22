@@ -1,11 +1,11 @@
 import { act, cleanup as unmountAll, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Run } from '@/api/client'
-import type { CheckReport, Participant, ReleaseCandidate, ReleaseQueueState, Task, TaskEvent } from '@/api/types'
+import type { CheckReport, DecisionRecord, Participant, ReleaseCandidate, ReleaseQueueState, Task, TaskEvent } from '@/api/types'
 import { ReleaseQueue } from '@/components/factory/ReleaseQueue'
 import { TaskCard } from '@/components/factory/TaskCard'
 import { DECISION_SLOW_MS } from '@/lib/use-decision'
-import { blockedRelease, participants, releaseQueue, releases, tasks } from '@/mocks/data'
+import { blockedRelease, checkReports, participants, releaseQueue, releases, tasks } from '@/mocks/data'
 import {
   FakeEventSource,
   apiError,
@@ -669,6 +669,80 @@ describe('TaskCard: название и описание', () => {
 })
 
 describe('TaskCard: вкладки', () => {
+  it('показывает в карточке и отчёте постановку, утверждение, повтор другим участником и отмену', async () => {
+    const api = fakeApi()
+    const retry: DecisionRecord = {
+      decision_id: 'dec_retry', decision: 'retry', participant_id: admin.id, participant_name: 'Имя при повторе',
+      recorded_at: '2026-10-23T11:01:00Z',
+    }
+    const cancelled: Task = {
+      ...developing, status: 'cancelled', integration_started: true,
+      decisions: [...developing.decisions, retry, {
+        ...developing.decisions[0], decision: 'cancel', decision_id: 'dec_cancel', recorded_at: '2026-10-23T11:02:00Z',
+      }],
+    }
+    api.on('GET /api/tasks/tsk_101/checks', checkReports[0])
+    renderCard(admin, cancelled)
+    const trigger = screen.getByRole('button', { name: 'История решений' })
+    fireEvent.click(trigger)
+    expect(await screen.findByRole('dialog', { name: 'История решений' })).toBeInTheDocument()
+    const history = () => screen.getByRole('region', { name: 'История решений' })
+    expect(history()).toHaveTextContent(/Задача поставлена · заказчик Мария · 23 октября 2026, 09:00 UTC/)
+    expect(screen.getByText('Заказчик —', { exact: false })).toHaveTextContent('Заказчик — Мария')
+    expect(history().querySelector('time')).toHaveAttribute('datetime', developing.created_at)
+    const records = within(history()).getAllByRole('listitem')
+    expect(records).toHaveLength(3)
+    expect(records[0]).toHaveTextContent(/Требования утверждены · Мария · .*09:20 UTC/)
+    expect(records[1]).toHaveTextContent(/Запрошен повтор · Имя при повторе · .*11:01 UTC/)
+    expect(records[2]).toHaveTextContent(/Задача отменена · Мария · .*11:02 UTC/)
+    expect(history()).not.toHaveTextContent(admin.display_name)
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(trigger).toHaveFocus()
+    expect(screen.getByRole('heading', { name: cancelled.title, level: 1 })).toBeInTheDocument()
+  })
+
+  it('не выдаёт автоматическую отмену за решение заказчика', async () => {
+    renderCard(admin, { ...developing, status: 'cancelled', decisions: [] })
+    fireEvent.click(screen.getByRole('button', { name: 'История решений' }))
+    const history = await screen.findByRole('region', { name: 'История решений' })
+    expect(history).toHaveTextContent('Нет записей о решениях участников.')
+    expect(history).not.toHaveTextContent('Задача отменена')
+  })
+
+  it('находит имя в записи решения для старого события без имени и сохраняет время решения', () => {
+    renderCard(admin)
+    openTab('Ход работы')
+    const source = FakeEventSource.last('/api/tasks/tsk_101/events')
+    const record = developing.decisions[0]
+    const event = taskEvent(developing.id, 'decision_recorded', {
+      decision: record.decision, decision_id: record.decision_id, participant_id: record.participant_id,
+    })
+    act(() => {
+      source.emit(event)
+      source.emit(event)
+    })
+    const feed = screen.getByRole('region', { name: 'Лента событий' })
+    expect(within(feed).getAllByRole('listitem')).toHaveLength(1)
+    expect(feed).toHaveTextContent('Требования утверждены · Мария')
+    expect(feed.querySelector('time')).toHaveAttribute('datetime', record.recorded_at)
+    fireEvent.click(screen.getByRole('button', { name: 'История решений' }))
+    const history = screen.getByRole('region', { name: 'История решений' })
+    expect(within(history).getAllByRole('listitem')).toHaveLength(1)
+  })
+
+  it('событие решения без записи показывает время события и не придумывает участника', () => {
+    renderCard(admin)
+    openTab('Ход работы')
+    const event = { ...taskEvent(developing.id, 'decision_recorded', { decision: 'cancel', decision_id: 'dec_missing', participant_id: maria.id }), timestamp: '2026-10-23T11:05:00Z' }
+    act(() => FakeEventSource.last('/api/tasks/tsk_101/events').emit(event))
+    const row = within(screen.getByRole('region', { name: 'Лента событий' })).getByRole('listitem')
+    expect(row.querySelector('time')).toHaveAttribute('datetime', '2026-10-23T11:05:00Z')
+    expect(row).toHaveTextContent(/23 октября 2026, 11:05 UTC/)
+    expect(row).toHaveTextContent('Время события; записи решения нет, участник неизвестен.')
+    expect(row).not.toHaveTextContent(maria.display_name)
+  })
+
   it('требования показывают план реализации, а карточка — оценку стоимости без профиля', () => {
     fakeApi()
     renderCard(maria)
@@ -705,7 +779,7 @@ describe('TaskCard: вкладки', () => {
     )
     renderCard(maria)
     openTab('Изменения')
-    expect(await screen.findByText('Рабочая копия задачи недоступна.')).toBeInTheDocument()
+    expect(await screen.findByText(/^Недоступно\. Рабочая копия задачи не найдена в Factory\./)).toBeInTheDocument()
   })
 
   it('413 diff показывает сообщение и список изменённых файлов', async () => {
@@ -715,7 +789,8 @@ describe('TaskCard: вкладки', () => {
     )
     renderCard(maria)
     openTab('Изменения')
-    expect(await screen.findByRole('alert')).toHaveTextContent('Diff больше 1 МиБ')
+    expect(await screen.findByText(/^Недоступно\. Diff больше 1 МиБ/)).toHaveTextContent('Список изменённых файлов есть в сводке «Изменения» (файлов: 2).')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     const files = screen.getByRole('list', { name: 'Изменённые файлы' })
     for (const file of developing.changed_files) expect(within(files).getByText(file)).toBeInTheDocument()
   })
@@ -1094,6 +1169,73 @@ function renderQueue(
 }
 
 describe('ReleaseQueue', () => {
+  const rollback: DecisionRecord = {
+    decision_id: 'dec_manual', decision: 'rollback', participant_id: admin.id, participant_name: 'Другой участник',
+    recorded_at: '2026-10-23T10:12:00Z',
+  }
+  const resume: DecisionRecord = {
+    ...rollback, decision_id: 'dec_resume', decision: 'resume_releases', participant_name: 'Инициатор исправления',
+    recorded_at: '2026-10-23T11:39:00Z',
+  }
+  const original: ReleaseCandidate = {
+    ...published, task_id: developing.id, decisions: [rollback, resume], status: 'rolled_back', is_published: false,
+  }
+
+  it('различает автора задачи, решение на исходном выпуске и инициатора связанного кандидата', () => {
+    const linked = rollbackOf({ ...original, decisions: [] }, rollback.decision_id, 'pending')
+    const similar = {
+      ...original, id: 'rel_similar',
+      decisions: [{ ...rollback, decision_id: 'dec_similar', participant_name: 'Другая запись' }],
+    }
+    renderQueue(maria, [similar, linked, original])
+    const queue = screen.getByRole('region', { name: 'Очередь выпуска' })
+    expect(queue).toHaveTextContent(/ЗаказчикМария · .*09:00 UTC/)
+    expect(queue).toHaveTextContent(/Требования утверждены · Мария · .*09:20 UTC/)
+    expect(queue).toHaveTextContent(/Запрошен откат · Другой участник · .*10:12 UTC/)
+    expect(queue).not.toHaveTextContent('Другая запись')
+    expect(queue).not.toHaveTextContent('Инициатор исправления')
+    const source = screen.getByText(original.id).closest('li')!
+    expect(source).toHaveTextContent('Запрошен откат · Другой участник')
+    expect(source).toHaveTextContent('Запрошено возобновление выпуска · Инициатор исправления')
+  })
+
+  it.each(['resume', 'auto_revert'] as const)('находит решение по идентификатору для %s', (origin) => {
+    const linked = { ...pending, origin, origin_decision_id: resume.decision_id, task_id: developing.id }
+    renderQueue(maria, [original, linked])
+    const queue = screen.getByRole('region', { name: 'Очередь выпуска' })
+    expect(queue).toHaveTextContent(/Запрошено возобновление выпуска · Инициатор исправления · .*11:39 UTC/)
+    expect(queue).not.toHaveTextContent('Другой участник')
+  })
+
+  it('не связывает решение по времени, SHA, порядку или по текущему участнику', () => {
+    const linked = rollbackOf({ ...original, decisions: [] }, 'dec_unknown', 'pending')
+    renderQueue(admin, [original, linked])
+    const queue = screen.getByRole('region', { name: 'Очередь выпуска' })
+    expect(queue).toHaveTextContent('Нет данных о решении для этого выпуска.')
+    expect(queue).not.toHaveTextContent('Другой участник')
+    expect(queue).not.toHaveTextContent(admin.display_name)
+  })
+
+  it('показывает автоматический откат отдельно от ручных решений', () => {
+    renderQueue(maria, [blockedRelease])
+    const history = screen.getByRole('region', { name: 'История выпусков' })
+    expect(history).toHaveTextContent(/Автоматический откатFactory · .*09:14 UTC/)
+    expect(history).not.toHaveTextContent('Запрошен откат')
+    expect(history).not.toHaveTextContent(maria.display_name)
+  })
+
+  it('в истории задачи решение о выпуске указано один раз для исходного выпуска и связанного кандидата', () => {
+    const linked = rollbackOf({ ...original, decisions: [] }, rollback.decision_id, 'released')
+    render(<TaskCard task={developing} participant={maria} run={direct} onRefresh={vi.fn()} releases={[linked, original]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'История решений' }))
+    const history = within(screen.getByRole('region', { name: 'История решений' }))
+    const record = history.getByText('Запрошен откат').closest('li')!
+    expect(record).toHaveTextContent('Другой участник')
+    expect(record).toHaveTextContent(original.id)
+    expect(record).toHaveTextContent(linked.id)
+    expect(history.getByText('Запрошено возобновление выпуска').closest('li')).toHaveTextContent('Инициатор исправления')
+  })
+
   it('показывает название задачи кнопкой и ссылку на PR', () => {
     fakeApi()
     const { onOpenTask } = renderQueue(maria, releases)

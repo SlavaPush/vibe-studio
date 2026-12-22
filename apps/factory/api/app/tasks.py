@@ -321,6 +321,9 @@ def candidate_from_row(row: dict[str, Any], decisions: list[DecisionRecord] | No
         revert=json.loads(row["revert"]) if row["revert"] else None,
         reason=row["reason"],
         decisions=decisions or [],
+        stage_state=row["stage_state"],
+        stage_wait=row["stage_wait"],
+        stage_initiator=row["stage_initiator"],
     )
 
 

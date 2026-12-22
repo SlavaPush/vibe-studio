@@ -1,6 +1,8 @@
 import { useId, useState } from 'react'
 import { decideRelease, type Run } from '@/api/client'
 import type {
+  DecisionRecord,
+  MergeQueueState,
   Participant,
   ReleaseCandidate,
   ReleaseDecision,
@@ -10,8 +12,10 @@ import type {
   VerifyResult,
 } from '@/api/types'
 import { ConfirmButton, DecisionMessage } from '@/components/factory/DecisionControls'
+import { AuthorTime, RecordedDecision, ReleaseOrigin } from '@/components/factory/DecisionHistory'
 import { Icon } from '@/components/factory/Icon'
-import { taskUrl } from '@/lib/factory-state'
+import { MergeQueueSummary } from '@/components/factory/MergeQueue'
+import { confirmedSha, qaBuildUrl, stageHolder, stageReleasing, taskUrl, verifiedSha } from '@/lib/factory-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -22,6 +26,8 @@ import {
   DECISION_LABELS,
   RELEASE_ORIGIN_LABELS,
   RELEASE_STATUS_LABELS,
+  STAGE_RELEASING,
+  STAGE_STATE_LABELS,
   formatDateTime,
   shortTime,
 } from '@/lib/labels'
@@ -48,11 +54,14 @@ interface ReleaseQueueProps {
   onRefresh: (release: ReleaseCandidate) => void
   onOpenTask: (id: string) => void
   readOnly?: boolean
+  qa?: string | null
 }
 
 interface ReleaseItemProps {
   release: ReleaseCandidate
   task: Task | undefined
+  tasks: Task[]
+  qa: string | null
   queue: ReleaseQueueState | null
   releases: ReleaseCandidate[]
   participant: Participant
@@ -88,10 +97,104 @@ function rollbackQueued(release: ReleaseCandidate, releases: ReleaseCandidate[])
   )
 }
 
-function verifyText(verify: VerifyResult): string {
-  if (verify.ok) return `пройдена (попыток: ${verify.attempts})`
+function verifyText(verify: VerifyResult, sha: string): string {
+  if (verify.ok && verifiedSha(verify, sha)) return `пройдена (попыток: ${verify.attempts})`
+  if (verify.ok) {
+    const other = verify.expected_sha === sha ? '' : ', проверка относится к другому commit'
+    return `${verify.health ? 'сервис отвечает' : 'нет ответа /healthz'}, совпадение сборки с commit не подтверждено${other}. ` +
+      `Ожидался ${verify.expected_sha}, /api/version: ${verify.version ?? 'нет данных'}, страница: ${verify.page_version ?? 'нет данных'}`
+  }
   const fault = verify.fault ? 'управляемый сбой FACTORY_VERIFY_FAULT; ' : ''
   return `не пройдена: ${fault}${verify.error ?? 'нет данных'}`
+}
+
+function unconfirmedReason(release: ReleaseCandidate): string {
+  if (release.verify?.ok) return 'Сервис отвечает, но совпадение сборки с этим commit не подтверждено.'
+  if (release.verify) return 'Проверка после деплоя не подтвердила эту версию.'
+  if (release.status === 'superseded') return `Отдельно не публиковался: вошёл в ${release.superseded_by ?? 'новый выпуск'}.`
+  if (release.status === 'revoked') return 'Кандидат отозван до деплоя.'
+  if (!release.deploy) return 'Деплоя этой версии не было.'
+  return 'Версия ещё не подтверждена проверкой после деплоя.'
+}
+
+function QaBuildLink({ qa, sha, label = 'Проверки этой сборки' }: { qa: string | null; sha: string; label?: string }) {
+  const href = qaBuildUrl(qa, sha)
+  if (!href) return <span className="text-muted-foreground">{qa ? 'Полный SHA неизвестен.' : 'Адрес QA Studio не настроен.'}</span>
+  return (
+    <a className="tap-target underline" href={href} referrerPolicy="no-referrer" title={sha}>
+      {label} <code>{sha.slice(0, 7)}</code>
+    </a>
+  )
+}
+
+function QaChecks({ release, qa }: { release: ReleaseCandidate; qa: string | null }) {
+  const sha = confirmedSha(release)
+  const restored = release.rollback ? verifiedSha(release.rollback.verify, release.rollback.target_sha) : null
+  return (
+    <>
+      <dt className="text-muted-foreground">Проверки в QA Studio</dt>
+      <dd className="grid gap-1">
+        {sha ? <QaBuildLink qa={qa} sha={sha} /> : <span className="text-muted-foreground">Ссылки нет. {unconfirmedReason(release)}</span>}
+        {restored && <QaBuildLink qa={qa} sha={restored} label="Версия после отката" />}
+      </dd>
+    </>
+  )
+}
+
+function stageLabel(release: ReleaseCandidate): string | null {
+  if (!release.stage_state) return null
+  return stageReleasing(release) ? STAGE_RELEASING : STAGE_STATE_LABELS[release.stage_state]
+}
+
+function StageAccess({ release }: { release: ReleaseCandidate }) {
+  const label = stageLabel(release)
+  if (!label) return null
+  const releasing = stageReleasing(release)
+  return (
+    <>
+      <dt className="text-muted-foreground">Доступ к stage</dt>
+      <dd className="grid gap-1">
+        <span>
+          {label}
+          {release.stage_initiator && <>, инициатор <bdi>{release.stage_initiator}</bdi></>}
+        </span>
+        {release.stage_wait && <span className={releasing ? 'text-muted-foreground' : undefined}>{release.stage_wait}</span>}
+        {releasing && (
+          <span className="text-muted-foreground">
+            Фабрика повторит освобождение. Очередь этого обращения не ждёт, действующего держателя показывает реестр сред.
+          </span>
+        )}
+      </dd>
+    </>
+  )
+}
+
+function Composition({ release, releases, tasks, onOpenTask }: Pick<ReleaseItemProps, 'release' | 'releases' | 'onOpenTask'> & { tasks: Task[] }) {
+  const included = releases.filter((other) => other.superseded_by === release.id)
+  if (included.length === 0) return null
+  return (
+    <>
+      <dt className="text-muted-foreground">Состав версии</dt>
+      <dd>
+        <ul className="grid gap-1">
+          {[release, ...included].map((item) => {
+            const task = tasks.find((entry) => entry.id === item.task_id)
+            return (
+              <li key={item.id}>
+                <span className="font-mono">{item.id}</span>
+                {' · '}
+                {task ? (
+                  <button type="button" className="tap-target text-left underline" onClick={() => onOpenTask(task.id)}>
+                    {task.title}
+                  </button>
+                ) : `задача ${item.task_id}`}
+              </li>
+            )
+          })}
+        </ul>
+      </dd>
+    </>
+  )
 }
 
 function prLabel(url: string): string {
@@ -99,9 +202,25 @@ function prLabel(url: string): string {
   return number ? `PR #${number}` : 'PR'
 }
 
+function Decisions({ title, records }: { title: string; records: DecisionRecord[] }) {
+  if (records.length === 0) return null
+  return (
+    <>
+      <dt className="text-muted-foreground">{title}</dt>
+      <dd>
+        <ol className="grid gap-1">
+          {records.map((record) => <li key={record.decision_id}><RecordedDecision record={record} /></li>)}
+        </ol>
+      </dd>
+    </>
+  )
+}
+
 function ReleaseItem({
   release,
   task,
+  tasks,
+  qa,
   queue,
   releases,
   participant,
@@ -159,6 +278,16 @@ function ReleaseItem({
         )}
       </div>
       <dl className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[auto_minmax(0,1fr)]">
+        <dt className="text-muted-foreground">Заказчик</dt>
+        <dd>{task ? <AuthorTime name={task.owner_name} at={task.created_at} /> : 'Нет данных о заказчике.'}</dd>
+        {task && <Decisions title="Решения по задаче" records={task.decisions} />}
+        {release.origin !== 'task' && (
+          <>
+            <dt className="text-muted-foreground">Основание выпуска</dt>
+            <dd><ReleaseOrigin release={release} releases={releases} /></dd>
+          </>
+        )}
+        <Decisions title="Решения по выпуску" records={release.decisions} />
         <dt className="text-muted-foreground">Commit</dt>
         <dd className="font-mono break-all">{release.commit_sha}</dd>
         <dt className="text-muted-foreground">Предыдущая версия</dt>
@@ -175,6 +304,8 @@ function ReleaseItem({
             <dd className="font-mono">{release.superseded_by}</dd>
           </>
         )}
+        <Composition release={release} releases={releases} tasks={tasks} onOpenTask={onOpenTask} />
+        <QaChecks release={release} qa={qa} />
         {release.deploy && (
           <>
             <dt className="text-muted-foreground">Деплой Render</dt>
@@ -197,17 +328,22 @@ function ReleaseItem({
         {release.verify && (
           <>
             <dt className="text-muted-foreground">Проверка после деплоя</dt>
-            <dd className={release.verify.ok ? undefined : 'text-destructive'}>{verifyText(release.verify)}</dd>
+            <dd className={release.verify.ok ? 'break-all' : 'break-all text-destructive'}>
+              {verifyText(release.verify, release.commit_sha)}
+            </dd>
           </>
         )}
+        <StageAccess release={release} />
         {release.rollback && (
           <>
-            <dt className="text-muted-foreground">Откат</dt>
+            <dt className="text-muted-foreground">Автоматический откат</dt>
+            <dd><AuthorTime name="Factory" at={release.rollback.started_at} /></dd>
+            <dt className="text-muted-foreground">Состояние отката</dt>
             <dd>
               {'к '}
               <span className="font-mono">{release.rollback.target_sha.slice(0, 7)}</span>
               {`, Render: ${release.rollback.render_status ?? 'запрос'}`}
-              {release.rollback.verify && `, проверка ${verifyText(release.rollback.verify)}`}
+              {release.rollback.verify && `, проверка ${verifyText(release.rollback.verify, release.rollback.target_sha)}`}
             </dd>
           </>
         )}
@@ -344,7 +480,7 @@ function BlockedNotice({ blocked, queue, participant, run, onRefresh, readOnly }
       </p>
       {revert && (
         <p>
-          {revert.source === 'auto' ? 'Revert-PR' : 'Исправление владельца'}
+          {revert.source === 'auto' ? 'Revert-PR' : RELEASE_ORIGIN_LABELS.resume}
           {revert.pr_url && (
             <>
               {': '}
@@ -380,7 +516,7 @@ const REVERT_LABELS: Record<NonNullable<ReleaseCandidate['revert']>['status'], s
   merged: 'кандидат исправления создан',
 }
 
-export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefresh, onOpenTask, readOnly }: ReleaseQueueProps) {
+export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefresh, onOpenTask, readOnly, qa = null }: ReleaseQueueProps) {
   const pending = pendingReleases(releases, queue)
   const history = releases.filter((release) => !QUEUE_STATUSES.includes(release.status))
   const isAdmin = participant.role === 'admin'
@@ -389,6 +525,8 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
       key={release.id}
       release={release}
       task={tasks.find((task) => task.id === release.task_id)}
+      tasks={tasks}
+      qa={qa}
       queue={queue}
       releases={releases}
       participant={participant}
@@ -454,11 +592,18 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
   )
 }
 
-export function ReleaseSummary({ releases, tasks, queue, updatedAt }: Pick<ReleaseQueueProps, 'releases' | 'tasks' | 'queue'> & { updatedAt: string }) {
+interface ReleaseSummaryProps extends Pick<ReleaseQueueProps, 'releases' | 'tasks' | 'queue'> {
+  updatedAt: string
+  mergeQueue?: MergeQueueState | null
+  qa?: string | null
+}
+
+export function ReleaseSummary({ releases, tasks, queue, updatedAt, mergeQueue = null, qa = null }: ReleaseSummaryProps) {
   const pending = pendingReleases(releases, queue)
   const active = pending.find((item) => item.id === queue?.active_release_id)
   const published = releases.find((item) => item.is_published)
   const blocked = releases.find((item) => item.id === queue?.release_blocked_by)
+  const holder = stageHolder(releases)
 
   return (
     <aside className="panel context" aria-labelledby="queue-heading">
@@ -474,6 +619,13 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt }: Pick<Relea
             ? 'Исправление ждёт одобрения владельца на GitHub. '
             : queue.configured && blocked?.revert?.status === 'needs_attention' && 'Выпуск возобновляет администратор в Factory. '}
           <a className="underline" href="#releases">Подробнее об исправлении</a>
+        </p>
+      )}
+      {holder && !pending.includes(holder) && (
+        <p className="hint">
+          stage держит выпуск {holder.id}
+          {holder.stage_initiator && <>, инициатор <bdi>{holder.stage_initiator}</bdi></>}.
+          {holder.stage_wait && ` ${holder.stage_wait}`}
         </p>
       )}
       {queue?.active_release_id && !active && <p className="hint">Обновляем сведения об активном выпуске.</p>}
@@ -505,11 +657,19 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt }: Pick<Relea
                   <code title={release.commit_sha}>{release.commit_sha.slice(0, 7)}</code> · с{' '}
                   <time dateTime={started} title={formatDateTime(started)}>{shortTime(started, updatedAt)} UTC</time>
                 </span>
+                {release.origin !== 'task' && (
+                  <p className="mt-1 text-sm"><ReleaseOrigin release={release} releases={releases} /></p>
+                )}
                 {release.blocked_reason && (
                   <p className="text-destructive">
                     {release.blocked_reason}
                     {queue?.configured && (release.status === 'pending' || release === active) &&
                       ' Выпуск возобновляет администратор в Factory.'}
+                  </p>
+                )}
+                {release.stage_state && release.stage_state !== 'released' && (
+                  <p className={stageReleasing(release) ? 'summary' : undefined}>
+                    {stageLabel(release)}.{release.stage_wait && ` ${release.stage_wait}`}
                   </p>
                 )}
               </div>
@@ -526,8 +686,12 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt }: Pick<Relea
       {published && (
         <div className="external">
           Опубликовано сейчас <code title={published.commit_sha}>{published.commit_sha.slice(0, 7)}</code>
+          {confirmedSha(published)
+            ? qaBuildUrl(qa, published.commit_sha) && <QaBuildLink qa={qa} sha={published.commit_sha} label="Проверки в QA Studio" />
+            : published.verify && <span>Сборка не подтверждена проверкой</span>}
         </div>
       )}
+      <MergeQueueSummary queue={mergeQueue} tasks={tasks} updatedAt={updatedAt} />
     </aside>
   )
 }

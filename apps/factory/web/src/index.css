@@ -321,7 +321,7 @@ aside .textlink + .textlink { margin-top: .3rem }
 .history-link { color: var(--brand); font-size: .85rem; font-weight: 550 }
 .history-link:hover { text-decoration: underline }
 #releases { margin-top: calc(2 * var(--gap)); scroll-margin: var(--gap) }
-#task-tabs-heading,#task-reviews-heading,#releases-heading { scroll-margin-top: calc(var(--gap) + var(--pad)) }
+#task-tabs-heading,#task-reviews-heading,#releases-heading,#decisions-heading { scroll-margin-top: calc(var(--gap) + var(--pad)) }
 #task-decision,#overview-heading,.release-status { scroll-margin-top: var(--gap) }
 #task-reviews a,.facts a { color: var(--brand); text-underline-offset: .2rem }
 .facts dl div > dt { min-width: 35% }
