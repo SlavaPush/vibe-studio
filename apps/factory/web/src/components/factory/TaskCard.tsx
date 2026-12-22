@@ -174,20 +174,21 @@ export function TaskCard({
     focusSection('task-tabs-heading')
   }
 
-  const diffFocus = useRef(false)
-  const diffHeading = (node: HTMLHeadingElement | null) => {
-    if (!node || !diffFocus.current) return
-    diffFocus.current = false
-    focusSection('task-diff-heading')
+  const pendingFocus = useRef<string | null>(null)
+  const tabHeading = (node: HTMLHeadingElement | null) => {
+    if (!node || pendingFocus.current !== node.id) return
+    pendingFocus.current = null
+    focusSection(node.id)
   }
-  const openDiff = () => {
-    if (tab === 'diff') {
-      focusSection('task-diff-heading')
+  const openSection = (value: string, heading: string) => {
+    if (tab === value) {
+      focusSection(heading)
       return
     }
-    diffFocus.current = true
-    changeTab('diff')
+    pendingFocus.current = heading
+    changeTab(value)
   }
+  const openDiff = () => openSection('diff', 'task-diff-heading')
 
   return (
     <>
@@ -296,7 +297,7 @@ export function TaskCard({
             />
           </section>
           {changes && <ChangesSummary task={task} onOpen={openDiff} />}
-          {checks && <ChecksSummary task={task} onOpen={() => showTab('checks')} />}
+          {checks && <ChecksSummary task={task} onOpen={() => openSection('checks', 'task-report-heading')} />}
           <section className="panel pad" id="task-tabs">
             <div className="sectionhead mb-3">
               <h2 id="task-tabs-heading" tabIndex={-1}>{tab === 'spec' ? 'Требования' : 'Подробности задачи'}</h2>
@@ -364,7 +365,7 @@ export function TaskCard({
 
               <TabsContent value="diff" className={`grid gap-3 ${panelClass}`}>
                 <section aria-labelledby="task-diff-heading" className="grid gap-3">
-                  <h3 id="task-diff-heading" ref={diffHeading} tabIndex={-1}>Diff рабочей копии</h3>
+                  <h3 id="task-diff-heading" ref={tabHeading} tabIndex={-1}>Diff рабочей копии</h3>
                   <p className="muted">
                     Источник: рабочая копия задачи в Factory относительно{' '}
                     {task.base_sha ? <code title={task.base_sha}>{task.base_sha.slice(0, 7)}</code> : 'исходной версии'}, включая изменения после последнего commit.
@@ -382,6 +383,7 @@ export function TaskCard({
               </TabsContent>
 
               <TabsContent value="checks" className={`grid gap-3 ${panelClass}`}>
+                <h3 id="task-report-heading" ref={tabHeading} tabIndex={-1}>Локальные проверки и артефакты</h3>
                 <ReportView key={`${task.merge_sha || task.head_sha}:${task.spec?.spec_hash}`} task={task} run={run} />
               </TabsContent>
 
@@ -802,7 +804,6 @@ function ReportView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
   }
   return (
     <>
-      <h3>Локальные проверки и артефакты</h3>
       {!commit || !value.commit_sha ? <p className="muted">Версия отчёта не подтверждена.</p>
         : commit !== value.commit_sha && (
           <p className="note warn">Отчёт относится к другой редакции. Текущая версия <code>{commit.slice(0, 7)}</code>.</p>

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { NETWORK_MESSAGE } from '@/api/client'
 import type { Participant, Task } from '@/api/types'
 import App from '@/App'
@@ -1355,5 +1355,42 @@ describe('обзор Factory', () => {
       'https://user@qa.example', 'https://user:pass@qa.example', 'ftp://qa.example',
       'https://qa.example:65536', 'https://qa.example\\other', 'javascript:alert(1)',
     ]) expect(qaUrl(value)).toBeNull()
+  })
+})
+
+describe('переходы внутри обзора', () => {
+  it('повторное «История» при адресе #releases снова ведёт к заголовку выпусков с видимым фокусом', async () => {
+    backend()
+    window.history.replaceState(null, '', '#releases')
+    render(<App />)
+    await ready()
+    await connect()
+    const heading = screen.getByRole('heading', { name: 'Выпуски vibe-chat' })
+    const link = screen.getByRole('link', { name: 'История' })
+    link.focus()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    expect(fireEvent.click(link)).toBe(false)
+    expect(heading).toHaveFocus()
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true, focusVisible: true })
+    expect(window.location.hash).toBe('#releases')
+    focus.mockRestore()
+  })
+
+  it('после входа заголовок обзора получает фокус без видимой рамки', async () => {
+    const api = backend(null)
+    let session = false
+    api.on('GET /api/me', () => (session ? json(200, maria) : unauthorized()))
+    api.on('POST /api/factory-session', () => {
+      session = true
+      return json(200, maria)
+    })
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    render(<App />)
+    await login()
+    await ready()
+    const heading = screen.getByRole('heading', { name: 'Задачи и выпуски' })
+    expect(heading).toHaveFocus()
+    expect(focus.mock.calls[focus.mock.contexts.lastIndexOf(heading)]).toEqual([{ preventScroll: true, focusVisible: false }])
+    focus.mockRestore()
   })
 })

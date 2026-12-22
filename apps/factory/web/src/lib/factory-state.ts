@@ -97,9 +97,9 @@ export function taskUrl(id: string): string {
   return '#/tasks/' + encodeURIComponent(id)
 }
 
-export function focusSection(id: string) {
+export function focusSection(id: string, visible = true) {
   const section = document.getElementById(id)
-  section?.focus({ preventScroll: true })
+  section?.focus({ preventScroll: true, focusVisible: visible })
   section?.scrollIntoView?.({ block: 'start' })
 }
 

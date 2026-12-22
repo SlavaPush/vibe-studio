@@ -151,7 +151,7 @@ function App() {
       queueOrigin.current = null
       if (fromQueue) {
         document.getElementById('root')?.scrollIntoView?.()
-        fromQueue.focus()
+        fromQueue.focus({ focusVisible: true })
         return
       }
       if (spec && task?.id) {
@@ -162,15 +162,15 @@ function App() {
       document.getElementById('root')?.scrollIntoView?.()
     } else if (hash === '#releases') {
       if (origin.current && document.getElementById('releases')?.contains(origin.current)) {
-        origin.current.focus()
+        origin.current.focus({ focusVisible: true })
       } else {
         focusSection('releases-heading')
       }
     } else if (afterLogin) {
-      focusSection('overview-heading')
+      focusSection('overview-heading', false)
     } else if (origin.current) {
       const target = origin.current.isConnected ? origin.current : document.getElementById(`task-link-${lastTask.current}`)
-      if (target) target.focus()
+      if (target) target.focus({ focusVisible: true })
       else focusSection('overview-heading')
       origin.current = null
     }
@@ -543,6 +543,10 @@ function App() {
                 if (event.target instanceof Element && event.currentTarget.contains(event.target)) {
                   origin.current = event.target.closest('a,button')
                   queueOrigin.current = null
+                  if (origin.current?.getAttribute('href') === '#releases' && window.location.hash === '#releases') {
+                    event.preventDefault()
+                    focusSection('releases-heading')
+                  }
                 }
               }}
             >
