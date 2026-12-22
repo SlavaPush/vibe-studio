@@ -1,5 +1,30 @@
 import type { DecisionRecord, ReleaseCandidate, Task } from '@/api/types'
+import { Icon } from '@/components/factory/Icon'
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog'
 import { RECORDED_LABELS, formatDateTime } from '@/lib/labels'
+
+export function TaskHistoryDialog({ task, releases }: { task: Task; releases: ReleaseCandidate[] }) {
+  return (
+    <Dialog>
+      <DialogTrigger className="textlink">История решений<Icon name="next" /></DialogTrigger>
+      <DialogContent className="max-h-[85svh] overflow-y-auto sm:max-w-2xl max-sm:max-w-full max-sm:rounded-none">
+        <DialogTitle>История решений</DialogTitle>
+        <DialogDescription>
+          Задача «{task.title}». Автор и решения участников по времени, сначала ранние.
+        </DialogDescription>
+        <TaskHistory task={task} releases={releases} />
+        <DialogClose className="btn">Закрыть</DialogClose>
+      </DialogContent>
+    </Dialog>
+  )
+}
 
 export function AuthorTime({ name, at }: { name: string; at: string }) {
   return (
@@ -43,8 +68,7 @@ export function TaskHistory({ task, releases }: { task: Task; releases: ReleaseC
     .filter((item) => item.origin === 'manual_rollback' || item.origin === 'resume' || item.origin_decision_id)
     .map((item) => ({ item, origin: originDecision(item, releases) }))
   return (
-    <section aria-labelledby="decisions-heading" className="mt-4 grid gap-3 border-t pt-4 text-sm">
-      <h3 id="decisions-heading" tabIndex={-1}>История решений</h3>
+    <section aria-label="История решений" className="grid gap-3 text-sm">
       <div>Автор задачи · <AuthorTime name={task.owner_name} at={task.created_at} /></div>
       {entries.length ? (
         <ol className="grid gap-2">

@@ -683,8 +683,9 @@ describe('TaskCard: вкладки', () => {
     }
     api.on('GET /api/tasks/tsk_101/checks', checkReports[0])
     renderCard(admin, cancelled)
-    fireEvent.click(screen.getByRole('button', { name: 'История решений' }))
-    expect(screen.getByRole('heading', { name: 'История решений' })).toHaveFocus()
+    const trigger = screen.getByRole('button', { name: 'История решений' })
+    fireEvent.click(trigger)
+    expect(await screen.findByRole('dialog', { name: 'История решений' })).toBeInTheDocument()
     const history = () => screen.getByRole('region', { name: 'История решений' })
     expect(history()).toHaveTextContent(/Автор задачи · Мария · 23 октября 2026, 09:00 UTC/)
     expect(history().querySelector('time')).toHaveAttribute('datetime', developing.created_at)
@@ -693,17 +694,17 @@ describe('TaskCard: вкладки', () => {
     expect(records[0]).toHaveTextContent(/Требования утверждены · Мария · .*09:20 UTC/)
     expect(records[1]).toHaveTextContent(/Запрошен повтор · Имя при повторе · .*11:01 UTC/)
     expect(records[2]).toHaveTextContent(/Задача отменена · Мария · .*11:02 UTC/)
-    const initial = history().textContent
-    openTab('Проверки')
-    await screen.findByRole('table', { name: 'Результаты проверок' })
-    expect(screen.getByRole('tabpanel', { name: 'Проверки' })).toContainElement(history())
-    expect(history().textContent).toBe(initial)
     expect(history()).not.toHaveTextContent(admin.display_name)
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(trigger).toHaveFocus()
+    expect(screen.getByRole('heading', { name: cancelled.title, level: 1 })).toBeInTheDocument()
   })
 
-  it('не выдаёт автоматическую отмену за решение заказчика', () => {
+  it('не выдаёт автоматическую отмену за решение заказчика', async () => {
     renderCard(admin, { ...developing, status: 'cancelled', decisions: [] })
-    const history = screen.getByRole('region', { name: 'История решений' })
+    fireEvent.click(screen.getByRole('button', { name: 'История решений' }))
+    const history = await screen.findByRole('region', { name: 'История решений' })
     expect(history).toHaveTextContent('Нет записей о решениях участников.')
     expect(history).not.toHaveTextContent('Задача отменена')
   })
@@ -724,6 +725,7 @@ describe('TaskCard: вкладки', () => {
     expect(within(feed).getAllByRole('listitem')).toHaveLength(1)
     expect(feed).toHaveTextContent('Требования утверждены · Мария')
     expect(feed.querySelector('time')).toHaveAttribute('datetime', record.recorded_at)
+    fireEvent.click(screen.getByRole('button', { name: 'История решений' }))
     const history = screen.getByRole('region', { name: 'История решений' })
     expect(within(history).getAllByRole('listitem')).toHaveLength(1)
   })
@@ -764,7 +766,7 @@ describe('TaskCard: вкладки', () => {
     )
     renderCard(maria)
     openTab('Изменения')
-    expect(await screen.findByText('Рабочая копия задачи недоступна.')).toBeInTheDocument()
+    expect(await screen.findByText(/^Недоступно\. Рабочая копия задачи не найдена в Factory\./)).toBeInTheDocument()
   })
 
   it('413 diff показывает сообщение и список изменённых файлов', async () => {
@@ -774,7 +776,8 @@ describe('TaskCard: вкладки', () => {
     )
     renderCard(maria)
     openTab('Изменения')
-    expect(await screen.findByRole('alert')).toHaveTextContent('Diff больше 1 МиБ')
+    expect(await screen.findByText(/^Недоступно\. Diff больше 1 МиБ/)).toHaveTextContent('Список изменённых файлов есть в сводке «Изменения» (файлов: 2).')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     const files = screen.getByRole('list', { name: 'Изменённые файлы' })
     for (const file of developing.changed_files) expect(within(files).getByText(file)).toBeInTheDocument()
   })
@@ -1211,6 +1214,7 @@ describe('ReleaseQueue', () => {
   it('в истории задачи решение о выпуске указано один раз для исходного выпуска и связанного кандидата', () => {
     const linked = rollbackOf({ ...original, decisions: [] }, rollback.decision_id, 'released')
     render(<TaskCard task={developing} participant={maria} run={direct} onRefresh={vi.fn()} releases={[linked, original]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'История решений' }))
     const history = within(screen.getByRole('region', { name: 'История решений' }))
     const record = history.getByText('Запрошен откат').closest('li')!
     expect(record).toHaveTextContent('Другой участник')

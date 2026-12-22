@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   asApiError,
   decideTask,
@@ -23,7 +23,7 @@ import {
   type TaskStatus,
 } from '@/api/types'
 import { ConfirmButton, DecisionMessage } from '@/components/factory/DecisionControls'
-import { TaskHistory } from '@/components/factory/DecisionHistory'
+import { TaskHistoryDialog } from '@/components/factory/DecisionHistory'
 import { EventFeed, NowLine, PipelineBoard } from '@/components/factory/PipelineBoard'
 import { ChangesSummary, ChecksSummary, Versions } from '@/components/factory/TaskSummary'
 import { Icon } from '@/components/factory/Icon'
@@ -156,7 +156,6 @@ export function TaskCard({
   const checks = task.head_sha || task.merge_sha || task.checks || task.pr_review
   const activeRelease = releases.find((item) => item.id === queue?.active_release_id)
   const awaitingRelease = task.status === 'awaiting_release' || task.status === 'deploying' || release
-  const history = <TaskHistory task={task} releases={releases} />
   const candidate = activeRelease ?? releases.find((item) => item.commit_sha === task.merge_sha && item.status !== 'revoked')
   const start = (action: TaskDecision) => void decision.submit(newDecision(action, task.version))
   const pipeline = useMemo(
@@ -175,6 +174,21 @@ export function TaskCard({
     focusSection('task-tabs-heading')
   }
 
+  const diffFocus = useRef(false)
+  const diffHeading = (node: HTMLHeadingElement | null) => {
+    if (!node || !diffFocus.current) return
+    diffFocus.current = false
+    focusSection('task-diff-heading')
+  }
+  const openDiff = () => {
+    if (tab === 'diff') {
+      focusSection('task-diff-heading')
+      return
+    }
+    diffFocus.current = true
+    changeTab('diff')
+  }
+
   return (
     <>
       <div className="topline detail-title">
@@ -183,9 +197,7 @@ export function TaskCard({
           <div className="meta">
             <Icon name="user" /><span>Автор задачи — <bdi>{task.owner_name}</bdi></span>
             <span>Поставлена <time dateTime={task.created_at}>{formatDateTime(task.created_at)}</time></span>
-            <button type="button" className="textlink" onClick={() => focusSection('decisions-heading')}>
-              История решений<Icon name="next" />
-            </button>
+            <TaskHistoryDialog task={task} releases={releases} />
           </div>
         </div>
       </div>
@@ -283,7 +295,7 @@ export function TaskCard({
               onRetry={(body) => void decision.submit(body)}
             />
           </section>
-          {changes && <ChangesSummary task={task} onOpen={() => showTab('diff')} />}
+          {changes && <ChangesSummary task={task} onOpen={openDiff} />}
           {checks && <ChecksSummary task={task} onOpen={() => showTab('checks')} />}
           <section className="panel pad" id="task-tabs">
             <div className="sectionhead mb-3">
@@ -351,16 +363,26 @@ export function TaskCard({
               </TabsContent>
 
               <TabsContent value="diff" className={`grid gap-3 ${panelClass}`}>
-                <p className="muted">
-                  Изменения рабочей копии задачи{task.base_sha && <> относительно <code>{task.base_sha.slice(0, 7)}</code></>}.
-                  Содержимое рабочей копии может отличаться от версии в PR.
-                </p>
-                <DiffView key={task.version} task={task} run={run} />
+                <section aria-labelledby="task-diff-heading" className="grid gap-3">
+                  <h3 id="task-diff-heading" ref={diffHeading} tabIndex={-1}>Diff рабочей копии</h3>
+                  <p className="muted">
+                    Источник: рабочая копия задачи в Factory относительно{' '}
+                    {task.base_sha ? <code title={task.base_sha}>{task.base_sha.slice(0, 7)}</code> : 'исходной версии'}, включая изменения после последнего commit.
+                    {task.pr_url
+                      ? <> Версия в PR может отличаться: <a className="underline" href={task.pr_url} target="_blank" rel="noopener noreferrer">PR{task.pr_number && ` №${task.pr_number}`} на GitHub</a>.</>
+                      : ' PR ещё не открыт.'}
+                  </p>
+                  <DiffView key={task.version} task={task} run={run} />
+                  {changes && (
+                    <button type="button" className="textlink justify-self-start" onClick={() => document.getElementById('open-diff')?.focus()}>
+                      К сводке изменений<Icon name="next" />
+                    </button>
+                  )}
+                </section>
               </TabsContent>
 
               <TabsContent value="checks" className={`grid gap-3 ${panelClass}`}>
                 <ReportView key={task.version} task={task} run={run} />
-                {history}
               </TabsContent>
 
               <TabsContent value="usage" className={panelClass}>
@@ -380,7 +402,6 @@ export function TaskCard({
                 </dl>
               </TabsContent>
             </Tabs>
-            {tab !== 'checks' && history}
           </section>
           <div className="panel pad"><TaskDescription text={task.text} /></div>
           {(task.pr_url || checks || task.owner_review) && (
@@ -689,27 +710,54 @@ function DiffView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
       active = false
     }
   }, [task.id, run])
-  if (diff.state === 'loading') return <p className="text-sm text-muted-foreground">{LOADING}</p>
+  const files = task.changed_files.length
+  if (diff.state === 'loading') return <p role="status" className="text-sm text-muted-foreground">Загружаем diff…</p>
   if (diff.state === 'error') {
     const { error } = diff
-    if (error.status === 404) {
-      return <p className="text-sm text-muted-foreground">Рабочая копия задачи недоступна.</p>
+    if (error.status === 404 || error.status === 413) {
+      return (
+        <p className="text-sm text-muted-foreground">
+          Недоступно. {error.status === 404 ? 'Рабочая копия задачи не найдена в Factory.' : error.message}
+          {files > 0 && ` Список изменённых файлов есть в сводке «Изменения» (файлов: ${files}).`}
+        </p>
+      )
     }
     return (
       <p role="alert" className="text-sm text-destructive">
-        {error.message}
+        Ошибка загрузки diff. {error.message}
       </p>
     )
   }
-  if (diff.value === '') return <p className="text-sm text-muted-foreground">Изменений нет.</p>
+  if (diff.value === '') {
+    return (
+      <p className="text-sm text-muted-foreground">
+        Пусто: рабочая копия совпадает с исходной версией.
+        {files > 0 && ` При этом в сводке изменённых файлов: ${files}. Список записан при последнем commit задачи, а diff строится по рабочей копии от текущей исходной версии, поэтому источники могут расходиться. Версию в PR смотрите на GitHub.`}
+      </p>
+    )
+  }
+  return <DiffText text={diff.value} />
+}
+
+function DiffText({ text }: { text: string }) {
+  const [full, setFull] = useState(false)
+  const id = useId()
+  const lines = text.replace(/\n$/, '').split('\n').length
   return (
-    <pre
-      tabIndex={0}
-      aria-label="Unified diff"
-      className="max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap"
-    >
-      {diff.value}
-    </pre>
+    <>
+      <p className="text-sm text-muted-foreground">Строк в diff: {lines}.</p>
+      <pre
+        id={id}
+        tabIndex={0}
+        aria-label="Unified diff"
+        className={`${full ? '' : 'max-h-96 '}overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap`}
+      >
+        {text}
+      </pre>
+      <button type="button" className="textlink justify-self-start" aria-controls={id} aria-expanded={full} onClick={() => setFull(!full)}>
+        {full ? 'Свернуть diff' : 'Показать diff полностью'}
+      </button>
+    </>
   )
 }
 

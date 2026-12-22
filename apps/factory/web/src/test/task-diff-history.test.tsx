@@ -1,0 +1,182 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import type { Run } from '@/api/client'
+import type { DecisionRecord, Participant, Task } from '@/api/types'
+import { TaskCard } from '@/components/factory/TaskCard'
+import { participants, tasks } from '@/mocks/data'
+import { apiError, deferred, fakeApi, installEventSource } from '@/test/fake-api'
+
+const maria = participants.find((participant) => participant.id === 'prt_maria') as Participant
+const base = tasks.find((task) => task.id === 'tsk_101') as Task
+const direct: Run = (operation) => operation()
+
+const tsk105: Task = {
+  ...base,
+  id: 'tsk_105',
+  title: 'Подсказка при выборе модели',
+  status: 'needs_attention',
+  halt_reason: 'Не удалось сверить результат слияния PR. Можно повторить сверку.',
+  integration_started: true,
+  merge_pending: true,
+  head_sha: 'd'.repeat(40),
+  base_sha: '5'.repeat(40),
+  branch: 'factory/tsk_105',
+  pr_url: 'https://github.invalid/vibe/vibe-chat-app/pull/45',
+  pr_number: 45,
+  changed_files: ['web/src/components/chat/ModelHint.tsx'],
+}
+
+const DIFF = '/api/tasks/tsk_105/diff'
+
+function renderCard(task: Task = tsk105) {
+  installEventSource()
+  return render(<TaskCard task={task} participant={maria} run={direct} onRefresh={vi.fn()} />)
+}
+
+const openDiff = () => fireEvent.click(screen.getByRole('button', { name: 'Открыть diff' }))
+const diffHeading = () => screen.getByRole('heading', { name: 'Diff рабочей копии' })
+
+describe('Diff задачи', () => {
+  it('«Открыть diff» открывает область diff и ставит туда фокус', async () => {
+    const api = fakeApi()
+    api.on(`GET ${DIFF}`, () => new Response('diff --git a/x b/x\n+new\n'))
+    renderCard()
+    openDiff()
+    expect(screen.getByRole('tab', { name: 'Изменения' })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(diffHeading()).toHaveFocus())
+    expect(await screen.findByLabelText('Unified diff')).toHaveTextContent('+new')
+  })
+
+  it('повторное «Открыть diff» при открытой области снова ставит фокус на неё', async () => {
+    const api = fakeApi()
+    api.on(`GET ${DIFF}`, () => new Response('diff --git a/x b/x\n'))
+    renderCard()
+    openDiff()
+    await waitFor(() => expect(diffHeading()).toHaveFocus())
+    const trigger = screen.getByRole('button', { name: 'Открыть diff' })
+    trigger.focus()
+    fireEvent.click(trigger)
+    expect(diffHeading()).toHaveFocus()
+  })
+
+  it('«К сводке изменений» возвращает фокус на «Открыть diff»', async () => {
+    const api = fakeApi()
+    api.on(`GET ${DIFF}`, () => new Response('diff --git a/x b/x\n'))
+    renderCard()
+    openDiff()
+    fireEvent.click(await screen.findByRole('button', { name: 'К сводке изменений' }))
+    expect(screen.getByRole('button', { name: 'Открыть diff' })).toHaveFocus()
+  })
+
+  it('подписывает источник: рабочая копия относительно base_sha и PR на GitHub', async () => {
+    const api = fakeApi()
+    api.on(`GET ${DIFF}`, () => new Response('diff --git a/x b/x\n'))
+    renderCard()
+    openDiff()
+    const region = screen.getByRole('region', { name: 'Diff рабочей копии' })
+    expect(region).toHaveTextContent('Источник: рабочая копия задачи в Factory относительно 5555555, включая изменения после последнего commit.')
+    expect(within(region).getByRole('link', { name: 'PR №45 на GitHub' })).toHaveAttribute('href', tsk105.pr_url)
+  })
+
+  it('без PR так и сказано', async () => {
+    const api = fakeApi()
+    api.on(`GET ${DIFF}`, () => new Response(''))
+    renderCard({ ...tsk105, pr_url: null, pr_number: null })
+    openDiff()
+    expect(screen.getByRole('region', { name: 'Diff рабочей копии' })).toHaveTextContent('PR ещё не открыт.')
+  })
+
+  it('tsk_105: пустой diff при изменённых файлах не называется «Изменений нет»', async () => {
+    const api = fakeApi()
+    api.on(`GET ${DIFF}`, () => new Response(''))
+    renderCard()
+    openDiff()
+    const text = await screen.findByText(/^Пусто: рабочая копия совпадает с исходной версией\./)
+    expect(text).toHaveTextContent('При этом в сводке изменённых файлов: 1.')
+    expect(text).toHaveTextContent('Список записан при последнем commit задачи')
+    expect(screen.queryByText(/Изменений нет/)).not.toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Изменённые файлы' })).toHaveTextContent('ModelHint.tsx')
+  })
+
+  it('пустой diff без изменённых файлов назван пустым без пояснения о расхождении', async () => {
+    const api = fakeApi()
+    api.on(`GET ${DIFF}`, () => new Response(''))
+    renderCard({ ...tsk105, changed_files: [] })
+    openDiff()
+    const text = await screen.findByText('Пусто: рабочая копия совпадает с исходной версией.')
+    expect(text).not.toHaveTextContent('расходиться')
+  })
+
+  it('различает загрузку, недоступность и ошибку', async () => {
+    const api = fakeApi()
+    const pending = deferred<Response>()
+    api.on(`GET ${DIFF}`, () => pending.promise)
+    const view = renderCard()
+    openDiff()
+    expect(screen.getByRole('status')).toHaveTextContent('Загружаем diff…')
+    pending.resolve(apiError(404, 'not_found', 'Рабочая копия задачи не найдена.'))
+    expect(await screen.findByText(/^Недоступно\. Рабочая копия задачи не найдена в Factory\./)).toHaveTextContent('(файлов: 1)')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    view.unmount()
+    api.on(`GET ${DIFF}`, () => apiError(500, 'internal_error', 'x'))
+    renderCard()
+    openDiff()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^Ошибка загрузки diff\./)
+  })
+
+  it('длинный diff можно показать полностью и свернуть', async () => {
+    const api = fakeApi()
+    const long = Array.from({ length: 500 }, (_, index) => `+line ${index}`).join('\n') + '\n'
+    api.on(`GET ${DIFF}`, () => new Response(long))
+    renderCard()
+    openDiff()
+    const pre = await screen.findByLabelText('Unified diff')
+    expect(screen.getByText('Строк в diff: 500.')).toBeInTheDocument()
+    expect(pre).toHaveClass('max-h-96')
+    expect(pre.textContent).toBe(long)
+    const toggle = screen.getByRole('button', { name: 'Показать diff полностью' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveAttribute('aria-controls', pre.id)
+    fireEvent.click(toggle)
+    expect(pre).not.toHaveClass('max-h-96')
+    expect(screen.getByRole('button', { name: 'Свернуть diff' })).toHaveAttribute('aria-expanded', 'true')
+  })
+})
+
+describe('История решений', () => {
+  const many: DecisionRecord[] = Array.from({ length: 30 }, (_, index) => ({
+    decision_id: `dec_${index}`,
+    decision: index % 2 ? 'retry' : 'approve_spec',
+    participant_id: maria.id,
+    participant_name: index % 3 ? 'Мария' : 'Вячеслав Константинович Александровский-Преображенский',
+    recorded_at: new Date(Date.parse('2026-12-21T09:00:00Z') + (30 - index) * 60000).toISOString(),
+  }))
+
+  it('открывается диалогом с заголовком и хронологией, задача остаётся под ним', () => {
+    fakeApi()
+    renderCard({ ...tsk105, decisions: many })
+    fireEvent.click(screen.getByRole('button', { name: 'История решений' }))
+    const dialog = screen.getByRole('dialog', { name: 'История решений' })
+    expect(dialog).toHaveAccessibleDescription('Задача «Подсказка при выборе модели». Автор и решения участников по времени, сначала ранние.')
+    const times = within(dialog).getAllByRole('listitem').map((item) => item.querySelector('time')?.getAttribute('datetime') ?? '')
+    expect(times).toHaveLength(30)
+    expect([...times].sort()).toEqual(times)
+    expect(dialog).toHaveClass('overflow-y-auto', 'max-sm:max-w-full')
+    expect(screen.getByRole('heading', { name: tsk105.title, level: 1, hidden: true })).toBeInTheDocument()
+  })
+
+  it('кнопка «Закрыть» и Escape возвращают фокус на «История решений»', async () => {
+    fakeApi()
+    renderCard()
+    const trigger = screen.getByRole('button', { name: 'История решений' })
+    trigger.focus()
+    fireEvent.click(trigger)
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Закрыть' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(trigger).toHaveFocus()
+    fireEvent.click(trigger)
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(trigger).toHaveFocus()
+  })
+})
