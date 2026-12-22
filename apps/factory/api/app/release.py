@@ -18,6 +18,7 @@ from app.github import ACTIONS_APP_ID, GitHubClient, GitHubError, GitHubUnavaila
 from app.merge_queue import MergeQueue, merge_check
 from app.models_gateway import InvalidModelResponse, ModelsGateway, OutcomeUnknown, ProviderError
 from app.operations import Operation, OperationLog, OpStatus
+from app.prod_release import ProdReleases
 from app.release_queue import QueueBusy, ReleaseQueue, fixed_targets, targets_of
 from app.render import RenderClient, RenderError, RenderUnavailable
 from app.required_checks import RequiredCheck
@@ -174,6 +175,8 @@ class ReleaseWorker:
         suite: Any,
         service: httpx.Client | None = None,
         render: RenderClient | None = None,
+        prod_render: RenderClient | None = None,
+        prod_error: str | None = None,
     ) -> None:
         self.settings = settings
         self.store = store
@@ -196,6 +199,7 @@ class ReleaseWorker:
             settings, store, github, render, ServiceCheck(self.service, settings.service_url), clock, self.ops,
             self._pause,
         )
+        self.prod = ProdReleases(settings, store, self.queue, prod_render, prod_error)
         store.signal_handlers.append(self.on_signal)
 
     def on_signal(self, name: str, task_id: str) -> None:
@@ -254,6 +258,7 @@ class ReleaseWorker:
         self._drive(self.revert_step, "revert")
         self._drive(self.recheck_step, "recheck")
         self._drive(self.queue.step, "queue")
+        self._drive(self.prod.step, "prod")
 
     def _drive(self, step: Callable[[], bool], name: str) -> None:
         for _ in range(STEPS_PER_PASS):

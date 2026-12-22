@@ -121,6 +121,7 @@ export const EVENT_TYPE_LABELS: Record<TaskEventType, string> = {
   rework_started: 'Доработка после отката',
   owner_review_requested: 'Ждёт одобрения владельца',
   owner_review: 'Отзыв владельца',
+  prod_status: 'Выпуск на prod',
 }
 
 export function eventTypeLabel(type: string): string {

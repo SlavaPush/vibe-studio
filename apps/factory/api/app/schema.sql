@@ -136,6 +136,23 @@ CREATE TABLE IF NOT EXISTS release_candidates (
 CREATE UNIQUE INDEX IF NOT EXISTS release_candidates_live_commit ON release_candidates (task_id, commit_sha)
 WHERE kind = 'release' AND status <> 'revoked';
 
+CREATE TABLE IF NOT EXISTS prod_releases (
+    id TEXT PRIMARY KEY,
+    stage_release_id TEXT NOT NULL REFERENCES release_candidates (id),
+    task_id TEXT NOT NULL REFERENCES tasks (id),
+    decision_id TEXT NOT NULL UNIQUE REFERENCES decisions (id),
+    status TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    previous_sha TEXT,
+    previous_deploy_id TEXT,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    deploy TEXT,
+    verify TEXT,
+    rollback TEXT,
+    reason TEXT
+);
+
 CREATE TABLE IF NOT EXISTS pr_reviews (
     id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL REFERENCES tasks (id),

@@ -19,6 +19,7 @@ OTHER_HASH = EXAMPLES["verify"][1]["hash"]
 APP_ROLES = ("chat_stage", "chat_demo_a", "factory", "qa_api", "qa_runner", "registry_admin")
 PASSWORDS = {role: secrets.token_hex(16) for role in ("postgres", "registry_owner", *APP_ROLES)}
 RESTRICT_KEY = secrets.token_hex(16)
+PROD = "demo-a"
 APP_OF = {
     "chat_stage": ("chat", "stage"),
     "chat_demo_a": ("chat", "demo-a"),
@@ -916,6 +917,25 @@ class Environments(RegistryCase):
         self.assertEqual(current, [("demo-a", demo_version, demo_url, a, b), ("stage", 8, other_url, a, c)])
 
 
+class ProdRegistration(RegistryCase):
+    def test_factory_registers_prod(self):
+        query = "SELECT environments.register(%s, %s, %s, NULL, %s, %s)"
+        url, commit = "https://prod-factory.test", sha()
+        first = register("registry_admin", PROD, url, sha(), sha())
+        release = (PROD, url, commit, "release", "rel_prod")
+        self.assertSqlstate("22023", "factory", query, (PROD, "https://other.test", commit, "release", "rel_prod"))
+        self.assertEqual(run("factory", query, release)[0][0], first + 1)
+        self.assertEqual(run("factory", query, release)[0][0], first + 1)
+        self.assertSqlstate("22023", "factory", query, (PROD, url, sha(), "release", "rel_prod"))
+        self.assertEqual(run("factory", query, (PROD, url, sha(), "rollback", "rel_prodback"))[0][0], first + 2)
+        self.assertSqlstate("55006", "factory", query, ("stage", *self.stage(), "release", "rel_nostage"))
+
+    def stage(self):
+        url = "https://stage.test"
+        register("registry_admin", "stage", url, sha())
+        return url, sha()
+
+
 class StageResearch(RegistryCase):
     def call(self, query, params=None):
         return run("qa_runner", query, params)[0][0]
@@ -1332,7 +1352,7 @@ class Upgrade(RegistryCase):
         old = docker(
             "exec", STAND["id"], "sh", "-c",
             "rm -rf /tmp/v6 && mkdir /tmp/v6 && cp /migrations/000[1-6]_*.sql /tmp/v6/"
-            " && sed '/0007_stage_factory/,/endif/d' /migrations/migrate.sql > /tmp/v6/migrate.sql"
+            " && sed '/0007_stage_factory/,$d' /migrations/migrate.sql > /tmp/v6/migrate.sql"
             " && sed 's#/migrations/migrate.sql#/tmp/v6/migrate.sql#' /prepare-db.sql > /tmp/v6/prepare-db.sql"
             " && ls /tmp/v6 && grep -c 0007 /tmp/v6/migrate.sql /tmp/v6/prepare-db.sql || true",
         )
@@ -1372,8 +1392,9 @@ class Upgrade(RegistryCase):
             prepare(dbname=self.DB)
         finally:
             grant_logins()
-        self.assertEqual(self.migrations()[-1], "0007_stage_factory")
-        self.assertEqual(len(self.migrations()), 7)
+        self.assertEqual(
+            self.migrations(), sorted(path.stem for path in (ROOT / "access" / "migrations").glob("0*.sql"))
+        )
         self.assertEqual(self.data(), before)
         self.assertEqual(self.catalog(self.DB), self.catalog("vibe"))
         dump = self.dump()

@@ -22,9 +22,10 @@ from app.github import github_client
 from app.intake import UNAVAILABLE, IntakeFilter
 from app.merge_queue import MergeQueue
 from app.models_gateway import ModelsGateway
+from app.prod_release import ProdReleases
 from app.registry import Registry, access_unavailable
 from app.release import ReleaseWorker
-from app.release_config import ReleaseConfigError, prepare_release
+from app.release_config import ReleaseConfigError, prepare_prod, prepare_release
 from app.runner import Checkpoints, Runner
 from app.sandbox import Sandbox
 from app.schemas import (
@@ -34,6 +35,9 @@ from app.schemas import (
     FactorySessionRequest,
     MergeQueueState,
     Participant,
+    ProdRelease,
+    ProdReleaseRequest,
+    ProdReleaseState,
     ReleaseCandidate,
     ReleaseDecisionRequest,
     ReleaseQueueState,
@@ -151,9 +155,15 @@ def create_app(
                 settings.github_repo,
                 base_url=settings.github_api_url,
             )
+            prod_render, prod_error = None, None
+            try:
+                prod_render = prepare_prod(settings)
+            except ReleaseConfigError as error:
+                prod_error = str(error)
+                logger.warning("Выпуск на prod выключен. %s", prod_error)
             factory_release = ReleaseWorker(
                 settings, store, factory_workspace, github, checks,
-                gateway=models, suite=sandbox, render=render,
+                gateway=models, suite=sandbox, render=render, prod_render=prod_render, prod_error=prod_error,
             )
             factory_runner.materials.github = github
             factory_runner.materials.render = render
@@ -344,6 +354,16 @@ def create_app(
             blocked_reason=blocked.blocked_reason if blocked else None,
             published_sha=state["published_sha"],
         )
+
+    prod = factory_release.prod if factory_release else ProdReleases(settings, store, error=configuration_error)
+
+    @app.get("/api/prod-releases")
+    def prod_releases(_: CurrentParticipant) -> ProdReleaseState:
+        return prod.state()
+
+    @app.post("/api/prod-releases")
+    def release_prod(body: ProdReleaseRequest, participant: CurrentParticipant) -> ProdRelease:
+        return prod.create(participant, body)
 
     @app.get("/api/merge-queue")
     def merge_queue(_: CurrentParticipant) -> MergeQueueState:

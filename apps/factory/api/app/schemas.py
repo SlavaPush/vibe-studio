@@ -104,6 +104,7 @@ class TaskEventType(StrEnum):
     rework_started = "rework_started"
     owner_review_requested = "owner_review_requested"
     owner_review = "owner_review"
+    prod_status = "prod_status"
 
 
 class TaskDecision(StrEnum):
@@ -115,6 +116,10 @@ class TaskDecision(StrEnum):
 class ReleaseDecision(StrEnum):
     rollback = "rollback"
     resume_releases = "resume_releases"
+
+
+class ProdDecision(StrEnum):
+    release_prod = "release_prod"
 
 
 class ReleaseKind(StrEnum):
@@ -135,6 +140,15 @@ class ReleaseStatus(StrEnum):
 
 
 ACTIVE_RELEASE_STATUSES = frozenset({ReleaseStatus.deploying, ReleaseStatus.verifying, ReleaseStatus.rolling_back})
+
+
+class ProdReleaseStatus(StrEnum):
+    deploying = "deploying"
+    verifying = "verifying"
+    rolling_back = "rolling_back"
+    released = "released"
+    failed = "failed"
+    stopped = "stopped"
 
 
 class ReleaseOrigin(StrEnum):
@@ -318,7 +332,7 @@ class ReleaseDecisionRequest(ContractModel):
 
 class Decision(ContractModel):
     decision_id: str
-    decision: TaskDecision | ReleaseDecision
+    decision: TaskDecision | ReleaseDecision | ProdDecision
     task_id: str | None
     release_id: str | None
     participant_id: str
@@ -428,6 +442,39 @@ class ReleaseQueueState(ContractModel):
     release_blocked_by: str | None
     blocked_reason: str | None
     published_sha: str | None
+
+
+class ProdReleaseRequest(ContractModel):
+    commit_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    idempotency_key: str = Field(min_length=8, max_length=64)
+
+
+class ProdRelease(ContractModel):
+    id: str
+    stage_release_id: str
+    task_id: str
+    status: ProdReleaseStatus
+    commit_sha: str
+    previous_sha: str | None
+    participant_id: str
+    participant_name: str
+    created_at: datetime
+    finished_at: datetime | None
+    deploy: DeployResult | None
+    verify: VerifyResult | None
+    rollback: RollbackResult | None
+    reason: str | None
+
+
+class ProdReleaseState(ContractModel):
+    configured: bool
+    configuration_error: str | None
+    stage_sha: str | None
+    stage_release_id: str | None
+    prod_sha: str | None
+    can_release: bool
+    unavailable_reason: str | None
+    releases: list[ProdRelease]
 
 
 class MergeQueueEntry(ContractModel):
