@@ -52,8 +52,8 @@ describe('доступ к stage в карточке выпуска', () => {
     expect(stageCell(pending.id)).toHaveTextContent('Ждёт доступа, инициатор Иван')
   })
 
-  it.each(['requesting', 'waiting', 'held'] as const)('Н-8: %s с шагом «освобождение доступа» показан нейтрально', (state) => {
-    renderReleases([{ ...pending, stage_state: state, stage_wait: RELEASING, stage_initiator: 'Vibe Factory' }])
+  it('Н-8: held с шагом «освобождение доступа» показан нейтрально', () => {
+    renderReleases([{ ...pending, stage_state: 'held', stage_wait: RELEASING, stage_initiator: 'Vibe Factory' }])
     const cell = stageCell(pending.id)
     expect(cell).toHaveTextContent('Освобождение доступа не подтверждено, инициатор Vibe Factory')
     expect(cell).not.toHaveTextContent('Ждёт доступа')

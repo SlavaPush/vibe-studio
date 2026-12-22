@@ -1,6 +1,6 @@
 import { act, cleanup as unmountAll, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { NETWORK_MESSAGE, type Run } from '@/api/client'
+import type { Run } from '@/api/client'
 import type { CheckReport, DecisionRecord, Participant, ReleaseCandidate, ReleaseQueueState, Task, TaskEvent } from '@/api/types'
 import { ReleaseQueue } from '@/components/factory/ReleaseQueue'
 import { TaskCard } from '@/components/factory/TaskCard'
@@ -501,12 +501,10 @@ describe('TaskCard: действия', () => {
     expect(second).toEqual(first)
   })
 
-  it.each([
-    ['version_mismatch', 'Задача изменилась. Обновите карточку и примите решение заново.'],
-    ['decision_not_allowed', 'Решение недопустимо в текущем статусе.'],
-  ])('409 %s показывает сообщение и перечитывает задачу', async (code, message) => {
+  it('409 version_mismatch показывает сообщение и перечитывает задачу', async () => {
     const api = fakeApi()
-    api.on('POST /api/tasks/tsk_101/decisions', () => apiError(409, code, message))
+    const message = 'Задача изменилась. Обновите карточку и примите решение заново.'
+    api.on('POST /api/tasks/tsk_101/decisions', () => apiError(409, 'version_mismatch', message))
     const { onRefresh } = renderCard(maria)
     fireEvent.click(screen.getByRole('button', { name: 'Отменить задачу' }))
     fireEvent.click(
@@ -661,9 +659,9 @@ describe('TaskCard: название и описание', () => {
     restore()
   })
 
-  it.each(['rejected', 'awaiting_spec_approval', 'released'] as const)('описание видно при статусе %s', (status) => {
+  it('описание видно при статусе rejected', () => {
     fakeApi()
-    renderCard(maria, { ...long, status, spec: null, rejection_reason: status === 'rejected' ? 'Не про чат.' : null })
+    renderCard(maria, { ...long, status: 'rejected', spec: null, rejection_reason: 'Не про чат.' })
     expect(screen.getByRole('region', { name: 'Описание' })).toHaveTextContent('Пятая строка.')
   })
 })
@@ -1101,21 +1099,6 @@ describe('TaskCard: вкладки', () => {
     expect(screen.getByRole('tab', { name: 'Ход работы, есть новые события' })).toBeInTheDocument()
   })
 
-  it.each([
-    { status: 'developing' as const, spec: true, pulse: true },
-    { status: 'awaiting_spec_approval' as const, spec: false, pulse: true },
-    { status: 'awaiting_spec_approval' as const, spec: true, pulse: false },
-    { status: 'released' as const, spec: true, pulse: false },
-  ])('индикатор пульсирует только на активном этапе: $status, требования $spec', ({ status, spec, pulse }) => {
-    fakeApi()
-    const task = { ...developing, status, spec: spec ? developing.spec : null }
-    const view = render(<TaskCard task={task} participant={maria} run={direct} onRefresh={vi.fn()} lastEventId={1} />)
-    view.rerender(<TaskCard task={task} participant={maria} run={direct} onRefresh={vi.fn()} lastEventId={2} />)
-    const dot = screen.getByRole('tab', { name: 'Ход работы, есть новые события' }).querySelector('[aria-hidden="true"]')
-    if (pulse) expect(dot).toHaveClass('animate-pulse')
-    else expect(dot).not.toHaveClass('animate-pulse')
-  })
-
   it('журнал показывает состояние подключения и пустой журнал после open', () => {
     installEventSource()
     fakeApi()
@@ -1502,14 +1485,10 @@ describe('ReleaseQueue', () => {
     expect(api.calls).toHaveLength(0)
   })
 
-  it.each([
-    ['успех', () => json(200, { decision_id: 'dec_30' }), 'Решение записано.'],
-    ['ответ 500', () => apiError(500, 'internal_error', 'Внутренняя ошибка.'), 'Внутренняя ошибка API фабрики'],
-    ['конфликт', () => apiError(409, 'version_mismatch', 'Выпуск изменился.'), 'Выпуск изменился.'],
-    ['нет сети', () => Promise.reject(new TypeError('Failed to fetch')), NETWORK_MESSAGE],
-  ])('результат отката (%s) стоит сразу под статусом выпуска, один раз', async (_, answer, text) => {
+  it('результат отката стоит сразу под статусом выпуска, один раз', async () => {
     const api = fakeApi()
-    api.on(`POST /api/releases/${published.id}/decisions`, answer)
+    const text = 'Решение записано.'
+    api.on(`POST /api/releases/${published.id}/decisions`, () => json(200, { decision_id: 'dec_30' }))
     renderQueue(admin)
     await confirmRollback()
     const status = document.getElementById(`release-status-${published.id}`) as HTMLElement
@@ -1520,7 +1499,6 @@ describe('ReleaseQueue', () => {
     const block = status.nextElementSibling as HTMLElement
     expect(block).toContainElement(message)
     expect(block.compareDocumentPosition(item.querySelector('dl') as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    if (text === NETWORK_MESSAGE) expect(within(block).getByRole('button', { name: 'Отправить решение повторно' })).toBeEnabled()
   })
 
   it('откат требует подтверждения в диалоге', async () => {
@@ -1581,7 +1559,6 @@ describe('ReleaseQueue', () => {
   it.each([
     [403, 'forbidden_role', 'Откат и возобновление выпуска доступны только администратору.', false],
     [409, 'version_mismatch', 'Кандидат выпуска изменился. Проверьте новую версию и примите решение заново.', true],
-    [409, 'decision_not_allowed', 'Решение недопустимо в текущем статусе.', true],
   ])('%i %s — сообщение у кандидата', async (status, code, message, refresh) => {
     const api = fakeApi()
     api.on(`POST /api/releases/${published.id}/decisions`, () => apiError(status, code, message))

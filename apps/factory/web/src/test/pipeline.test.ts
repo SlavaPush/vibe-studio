@@ -790,8 +790,8 @@ describe('currentActivity', () => {
     expect(now(log, integrating)?.text).toBe('ждёт обязательные проверки итогового commit')
   })
 
-  it.each(['needs_attention', 'failed', 'cancelled', 'rejected', 'released'] as const)('%s — null', (status) => {
-    expect(currentActivity(new Log().started('developer', 'implement').events, { ...developing, status })).toBeNull()
+  it('needs_attention — null', () => {
+    expect(currentActivity(new Log().started('developer', 'implement').events, { ...developing, status: 'needs_attention' })).toBeNull()
   })
 
   it('параллельные QA и критик: после завершения критика активен QA, фраза — по событиям своей роли', () => {

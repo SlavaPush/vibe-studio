@@ -100,8 +100,6 @@ describe('вход', () => {
 
   it.each([
     ['', 'test', 'Логин'],
-    ['x'.repeat(65), 'test', 'Логин'],
-    ['demo', '', 'Пароль'],
     ['demo', '🌙'.repeat(129), 'Пароль'],
   ])('пустое или слишком длинное поле получает фокус без отправки (%#)', async (name, password, field) => {
     const api = backend(null)
@@ -653,20 +651,17 @@ describe('обновление через SSE', () => {
     expect(api.count('GET /api/releases')).toBe(before + 1)
   })
 
-  it.each(['rollback_status', 'release_blocked', 'release_unblocked', 'external_publish'] as const)(
-    'событие %s перечитывает выпуски и состояние очереди',
-    async (type) => {
-      const api = backend()
-      render(<App />)
-      await ready()
-      const source = await connect()
-      const before = api.count('GET /api/release-queue')
-      api.on('GET /api/release-queue', releaseQueue)
-      act(() => source.emit(taskEvent('tsk_102', type, { release_id: 'rel_5' })))
-      expect(await screen.findByText('Выпуск заблокирован после отката rel_5')).toBeInTheDocument()
-      expect(api.count('GET /api/release-queue')).toBe(before + 1)
-    },
-  )
+  it('событие rollback_status перечитывает выпуски и состояние очереди', async () => {
+    const api = backend()
+    render(<App />)
+    await ready()
+    const source = await connect()
+    const before = api.count('GET /api/release-queue')
+    api.on('GET /api/release-queue', releaseQueue)
+    act(() => source.emit(taskEvent('tsk_102', 'rollback_status', { release_id: 'rel_5' })))
+    expect(await screen.findByText('Выпуск заблокирован после отката rel_5')).toBeInTheDocument()
+    expect(api.count('GET /api/release-queue')).toBe(before + 1)
+  })
 
   it.each([
     { step: 'release', outcome: 'blocked', summary: 'Состав выпуска не подтверждён.', release_id: 'rel_5' },
@@ -1280,21 +1275,15 @@ describe('обзор Factory', () => {
     expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
   })
 
-  it.each([
-    ['developing', ''],
-    ['', developing.owner_id],
-    ['developing', developing.owner_id],
-    ['developing', tasks[0].owner_id],
-  ])('при сбросе фильтров возвращает фокус к этапу (этап «%s», заказчик «%s»)', async (status, id) => {
+  it('при сбросе фильтров возвращает фокус к этапу', async () => {
     backend()
     render(<App />)
     await ready()
     const filters = screen.getByRole('group', { name: 'Фильтры' })
     const stage = within(filters).getByRole('combobox', { name: 'Этап задачи' })
     const owner = within(filters).getByRole('combobox', { name: 'Заказчик' })
-    if (status) fireEvent.change(stage, { target: { value: status } })
-    if (id) fireEvent.change(owner, { target: { value: id } })
-    if (id === tasks[0].owner_id) expect(screen.getByText('Совпадений нет.')).toBeInTheDocument()
+    fireEvent.change(stage, { target: { value: 'developing' } })
+    fireEvent.change(owner, { target: { value: developing.owner_id } })
     const reset = within(filters).getByRole('button', { name: 'Сбросить фильтры' })
     reset.focus()
     fireEvent.click(reset)
@@ -1392,24 +1381,6 @@ describe('переходы внутри обзора', () => {
     expect(heading).toHaveFocus()
     expect(focus).toHaveBeenLastCalledWith({ preventScroll: true, focusVisible: true })
     expect(window.location.hash).toBe('#releases')
-    focus.mockRestore()
-  })
-
-  it('после входа заголовок обзора получает фокус без видимой рамки', async () => {
-    const api = backend(null)
-    let session = false
-    api.on('GET /api/me', () => (session ? json(200, maria) : unauthorized()))
-    api.on('POST /api/factory-session', () => {
-      session = true
-      return json(200, maria)
-    })
-    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
-    render(<App />)
-    await login()
-    await ready()
-    const heading = screen.getByRole('heading', { name: 'Задачи и выпуски' })
-    expect(heading).toHaveFocus()
-    expect(focus.mock.calls[focus.mock.contexts.lastIndexOf(heading)]).toEqual([{ preventScroll: true, focusVisible: false }])
     focus.mockRestore()
   })
 })

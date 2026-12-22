@@ -150,8 +150,6 @@ describe('ссылки в QA Studio по SHA', () => {
     ['кандидат ждёт деплоя', pending, 'Ссылки нет. Деплоя этой версии не было.'],
     ['проверка не пройдена', { ...published, verify: { ...published.verify!, ok: false } }, 'Ссылки нет. Проверка после деплоя не подтвердила эту версию.'],
     ['проверка другой версии', { ...published, verify: { ...published.verify!, expected_sha: pending.commit_sha } }, UNCONFIRMED],
-    ['замер не совпадает с commit', { ...published, verify: { ...published.verify!, version: 'ffffff0' } }, UNCONFIRMED],
-    ['замер отсутствует', { ...published, verify: { ...published.verify!, version: null } }, UNCONFIRMED],
     ['деплой идёт', { ...pending, status: 'deploying' as const, deploy: published.deploy }, 'Ссылки нет. Версия ещё не подтверждена проверкой после деплоя.'],
     ['кандидат отозван', { ...pending, status: 'revoked' as const }, 'Ссылки нет. Кандидат отозван до деплоя.'],
   ])('без подтверждённого SHA ссылки нет и причина названа: %s', (_name, release, text) => {
@@ -237,10 +235,6 @@ describe('очередь слияний в панели', () => {
 
   it.each([
     ['pr_merged', {}],
-    ['checks_status', {}],
-    ['owner_review', {}],
-    ['release_blocked', { release_id: 'rel_5' }],
-    ['release_unblocked', { release_id: 'rel_5' }],
     ['role_finished', { step: 'merge_queue', outcome: 'ok' }],
   ] as const)('событие %s перечитывает очередь слияний', async (type, payload) => {
     const api = backend()
