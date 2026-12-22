@@ -65,7 +65,7 @@ export function fakeApi() {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const call: Call = {
       method: init?.method ?? 'GET',
-      path: String(input),
+      path: String(input).replace('/qa/api/', '/api/'),
       headers: { ...((init?.headers as Record<string, string>) ?? {}) },
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
     }

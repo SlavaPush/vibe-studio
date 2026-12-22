@@ -57,7 +57,6 @@ import {
   initialFactoryState,
   factoryReducer,
   focusSection,
-  qaUrl,
   stageOpen,
   taskUrl,
 } from '@/lib/factory-state'
@@ -102,8 +101,6 @@ function touchesReleases(event: TaskEvent): boolean {
     (RELEASE_DECISIONS as readonly unknown[]).includes(event.payload.decision)
   )
 }
-
-const qa = qaUrl(import.meta.env.VITE_QA_URL)
 
 function App() {
   const [participant, setParticipant] = useState<Participant | null>(null)
@@ -478,7 +475,7 @@ function App() {
         <div className="wrap" id="header">
           <Brand />
           <nav aria-label="Приложения">
-            {qa && <a href={qa} referrerPolicy="no-referrer"><Icon name="qa" />QA Studio</a>}
+            <a href="/qa/"><Icon name="qa" />QA Studio</a>
             <a href="#/" aria-current="page"><Icon name="factory" />Factory</a>
           </nav>
           <div className="tools">
@@ -507,7 +504,7 @@ function App() {
                     <AlertDialogHeader>
                       <AlertDialogTitle>Выйти из панели?</AlertDialogTitle>
                       <AlertDialogDescription>
-                        Сеанс Factory в этом браузере завершится. Для повторного входа понадобятся логин и пароль.
+                        Сеанс Factory и QA Studio в этом браузере завершится. Для повторного входа понадобятся логин и пароль.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
@@ -573,7 +570,6 @@ function App() {
                 releases={state.releases}
                 queue={state.queue}
                 mergeQueue={state.mergeQueue}
-                qa={qa}
                 updatedAt={state.updatedAt}
                 readOnly={readOnly}
               />
@@ -587,7 +583,6 @@ function App() {
                   onRefresh={releaseChanged}
                   onOpenTask={openTask}
                   readOnly={readOnly}
-                  qa={qa}
                 />
               </div>
             </div>

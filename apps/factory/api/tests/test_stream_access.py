@@ -11,11 +11,10 @@ from app.schemas import TaskEventType
 from app.sessions import token_hash
 from conftest import OTHER_HASH
 
-COOKIE = "__Host-factory_session"
+COOKIE = "__Host-vibe_session"
 INTERVAL = 0.3
 LIMIT = 2.0
 MARGIN = 1.0
-PAST = "2020-01-01T00:00:00.000000Z"
 
 
 def url_of(kind, task_id):
@@ -58,12 +57,6 @@ def events_of(stream):
     return [json.loads(line[len("data: "):]) for _, line in stream.lines if line.startswith("data: ")]
 
 
-def expire_cache(app):
-    store = app.state.sessions
-    now = store.clock()
-    store.clock = lambda: now + 5.0
-
-
 def event(factory, task_id):
     return factory.store.add_event(task_id, TaskEventType.role_started, {"step": "check"})
 
@@ -83,18 +76,13 @@ def change_access(factory, user, change):
         response = factory.client(user.app).delete("/api/factory-session", headers={"Cookie": f"{COOKIE}={token}"})
         assert response.status_code == 204
     elif change == "expire":
-        with factory.store.db.transaction() as conn:
-            conn.execute(
-                "UPDATE sessions SET expires_at = :past WHERE token_hash = :hash",
-                {"past": PAST, "hash": token_hash(user.client.cookies[COOKIE])},
-            )
+        factory.registry.expire_sessions(user.account_id)
     elif change == "reset":
         factory.admin.reset(user.login, OTHER_HASH)
     elif change == "registry":
         factory.registry.down = True
     else:
         factory.admin.set_state(user.login, change)
-    expire_cache(user.app)
 
 
 @pytest.mark.parametrize("kind", ["all", "task"])
@@ -151,8 +139,6 @@ def test_continuous_stream_closes_and_holds_back_new_events(factory, kind, close
             time.sleep(0.02)
         changed = time.monotonic()
         factory.admin.set_state(login, "suspend")
-        if closer == "before_send":
-            expire_cache(app)
         last_before = factory.store.last_event_id()
         bound = INTERVAL + LIMIT + MARGIN if closer == "timer" else 0.2 + MARGIN
         assert stream.ended.wait(bound)
@@ -181,8 +167,7 @@ def test_logout_while_reading_events_withholds_them(factory, kind):
     def logout_during_read(*args, **kwargs):
         events = read(*args, **kwargs)
         if any(item.event_id > last_existing for item in events):
-            with factory.store.db.transaction() as conn:
-                conn.execute("DELETE FROM sessions WHERE token_hash = :hash", {"hash": token_hash(token)})
+            factory.registry.session_close(token_hash(token))
         return events
 
     store.events_after = logout_during_read
@@ -194,9 +179,9 @@ def test_logout_while_reading_events_withholds_them(factory, kind):
 def test_periodic_check_runs_without_traffic_and_with_traffic(factory, participant):
     stream = open_stream(participant.client, url_of("all", participant.task_id))
     wait_for_line(stream, ": ping")
-    start = factory.registry.calls.count("status")
+    start = factory.registry.calls.count("session_status")
     time.sleep(INTERVAL * 5 + 0.1)
-    idle = factory.registry.calls.count("status") - start
+    idle = factory.registry.calls.count("session_status") - start
     stop = threading.Event()
 
     def produce():
@@ -206,9 +191,9 @@ def test_periodic_check_runs_without_traffic_and_with_traffic(factory, participa
 
     producer = threading.Thread(target=produce, daemon=True)
     producer.start()
-    start = factory.registry.calls.count("status")
+    start = factory.registry.calls.count("session_status")
     time.sleep(INTERVAL * 5 + 0.1)
-    busy = factory.registry.calls.count("status") - start
+    busy = factory.registry.calls.count("session_status") - start
     stop.set()
     producer.join()
     factory.admin.set_state(participant.login, "revoke")
@@ -269,7 +254,6 @@ def test_reconnect_after_outage_resumes_from_last_event_id(factory, participant)
     stream = open_stream(participant.client, "/api/events", {"Last-Event-ID": str(first.event_id - 1)})
     wait_for_line(stream, f"id: {first.event_id}")
     factory.registry.down = True
-    expire_cache(participant.app)
     assert stream.ended.wait(INTERVAL + LIMIT + MARGIN)
     missed = [event(factory, participant.task_id).event_id for _ in range(3)]
     headers = {"Last-Event-ID": str(first.event_id)}
@@ -282,17 +266,6 @@ def test_reconnect_after_outage_resumes_from_last_event_id(factory, participant)
     assert [item["event_id"] for item in events_of(resumed)] == missed
     factory.admin.set_state(participant.login, "revoke")
     assert resumed.ended.wait(INTERVAL + LIMIT + MARGIN)
-
-
-def test_stream_with_cached_status_opens_and_closes_at_first_check(factory, participant):
-    factory.registry.down = True
-    stream = open_stream(participant.client, url_of("task", participant.task_id))
-    assert stream.status == 200
-    assert stream.ended.wait(INTERVAL + LIMIT + MARGIN)
-    expire_cache(participant.app)
-    refused = open_stream(participant.client, url_of("task", participant.task_id))
-    assert refused.status == 503 and refused.body["code"] == "access_unavailable"
-    factory.registry.down = False
 
 
 def test_client_disconnect_and_reconnect_keep_order(factory, participant):

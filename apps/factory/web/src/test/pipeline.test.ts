@@ -683,7 +683,7 @@ describe('describeEventDetails', () => {
       [
         { label: 'Имя', value: 'spec.json' },
         { label: 'Размер, байт', value: '512' },
-        { label: 'Артефакт', value: 'spec.json', href: '/api/tasks/tsk_101/artifacts/spec.json' },
+        { label: 'Артефакт', value: 'spec.json', href: '/factory/api/tasks/tsk_101/artifacts/spec.json' },
       ],
     ])
   })

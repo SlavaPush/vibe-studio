@@ -357,7 +357,7 @@ describe('публикация из отчёта', () => {
 
   it('не выдаёт чужую публикацию за текущую при несовпадении задачи, участника или отчёта', async () => {
     const { api, opened } = setup()
-    for (const stale of [{ task_id: 'tsk_2' }, { initiator: other }, { report_url: 'https://qa.test/#/tasks/tsk_1/runs/run_4' },
+    for (const stale of [{ task_id: 'tsk_2' }, { initiator: other }, { report_url: 'https://vibe.test/qa/#/tasks/tsk_1/runs/run_4' },
       { run_id: 'run_2' }, { branch: 'qa/pub_another' }]) {
       api.on(history, [{ ...opened, ...stale }])
       const view = render(<App />)

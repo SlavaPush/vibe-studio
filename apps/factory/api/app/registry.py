@@ -1,6 +1,7 @@
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from datetime import datetime
 from typing import Any
 
 import psycopg
@@ -139,8 +140,22 @@ class Registry:
             (account_id, access_version, password_ok),
         )
 
-    def status(self, account_id: str) -> dict[str, Any] | None:
-        return self._one(f"SELECT {STATUS_COLUMNS} FROM access.account_status(%s::uuid)", (account_id,))
+    def session_open(
+        self, token_hash: bytes, account_id: str, access_version: int, previous_hash: bytes | None
+    ) -> datetime | None:
+        return self._one(
+            "SELECT access.session_open(%s::bytea, %s::uuid, %s::integer, %s::bytea) AS expires_at",
+            (token_hash, account_id, access_version, previous_hash),
+        )["expires_at"]
+
+    def session_status(self, token_hash: bytes) -> dict[str, Any] | None:
+        return self._one(
+            f"SELECT {STATUS_COLUMNS}, display_name, session_version, expires_at FROM access.session_status(%s::bytea)",
+            (token_hash,),
+        )
+
+    def session_close(self, token_hash: bytes) -> str | None:
+        return self._one("SELECT access.session_close(%s::bytea)::text AS account_id", (token_hash,))["account_id"]
 
     def record_logout(self, account_id: str) -> None:
         self._call("SELECT access.record_logout(%s::uuid)", (account_id,))

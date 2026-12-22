@@ -44,13 +44,10 @@ class OriginGuard:
         await self.app(scope, receive, no_store)
 
 
-FRESH = ("/api/runs/{id}/publications", "/api/publications/{id}/retry")
-
-
 async def check_request(request: Request):
     route = request.scope["route"].path
     if route != "/api/session":
-        request.state.user = await auth.session(request, fresh=route.endswith("/files/{file_id}") or route in FRESH)
+        request.state.user = await auth.session(request)
     allowed = set()
     if request.method == "GET":
         if route == "/api/runs":
@@ -92,7 +89,6 @@ async def lifespan(app):
     state = app.state
     state.limiter = auth.LoginLimiter()
     state.slots = asyncio.Semaphore(2)
-    state.statuses = {}
     state.dummy_hash = passwords.hash_password(passwords.generate_password())
     async with AsyncConnectionPool(
         os.environ["DATABASE_URL"], open=False, min_size=1, max_size=5, timeout=2,
@@ -113,7 +109,7 @@ def create_app():
         lifespan=lifespan, openapi_url=None, redirect_slashes=False, dependencies=[Depends(check_request)],
     )
     app.state.secure = url.scheme == "https"
-    app.state.cookie = "__Host-qa_session" if app.state.secure else "qa_session"
+    app.state.cookie = "__Host-vibe_session" if app.state.secure else "vibe_session"
     app.add_middleware(OriginGuard, origin=origin)
 
     @app.exception_handler(Error)

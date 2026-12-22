@@ -10,7 +10,7 @@ if [[ ! -f $root_ca ]]; then
 fi
 
 mkdir -p certs/caddy
-for name in stage.test demo-a.test qa.test; do
+for name in stage.test demo-a.test vibe.test; do
   mkcert -cert-file "certs/caddy/$name.pem" -key-file "certs/caddy/$name-key.pem" "$name"
 done
 cp "$root_ca" certs/rootCA.pem

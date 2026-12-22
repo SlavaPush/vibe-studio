@@ -4,6 +4,7 @@
 
 ## Общие правила
 
+- Пути операций начинаются с `/api`. Браузер обращается к `/qa/api/…`, префикс `/qa` снимает Caddy или Vite. Пути в этом документе и в полях ответов указаны без префикса, панель добавляет его сама. Поле `report_url` содержит полный адрес отчёта.
 - Запросы и ответы используют JSON в UTF-8. Исключения указаны у операций. У `GET` и `DELETE` нет тела запроса. `204` не содержит тела ответа. Защищённые ответы имеют `Cache-Control: no-store`.
 - Поля обязательны. Знак `?` после типа в описании ответа разрешает `null`. `T[]` означает массив, при отсутствии записей сервер возвращает `[]`. В запросах допустимы только перечисленные поля соответствующего варианта. Типы не приводятся. Повтор имени поля, неизвестное значение перечисления, `U+0000` в тексте задачи и неверный формат дают `422 validation_error`.
 - Время задаёт сервер в UTC, формат RFC 3339 с `Z`. Длительности заданы целым числом миллисекунд, размеры указаны в байтах. Счётчики и номера целые. Версии объектов начинаются с 1. Полный SHA commit содержит 40 символов `[0-9a-f]`, SHA-256 файла или diff содержит 64. Хеш считается по исходным байтам без изменения окончаний строк.
@@ -12,15 +13,17 @@
 - В схемах ниже `Target` содержит поля [записи среды](../../../access/contracts/access.md#environmentsversions) `environment`, `version_no`, `commit_sha`, `base_sha`, `release_ref`. Последние два поля допускают `null`. `commit_sha` задаёт ожидаемый SHA. Адрес берётся только из реестра. Значения `environment` ограничены `stage` и `demo-a`. По `release_ref` панель строит ссылку на выпуск или откат фабрики, если идентификатор есть.
 - Формат `scenario_id` задаёт выражение `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` для всей строки. Нулевой символ разрешён во входных данных только у `login` и `password`. Неизвестный или повторный параметр запроса даёт `422 validation_error`.
 
-Схемой `qa` и её объектами владеет `qa_owner` без права входа. Роли `qa_api` и `qa_runner` получают только права на операции со своими таблицами и функциями. Сеансы и принятые запросы доступны только API. Исполнитель записывает каталог и измерения. Обе роли читают журнал событий и добавляют записи через `qa.append_event`. Изменять и удалять события этим ролям запрещено.
+Схемой `qa` и её объектами владеет `qa_owner` без права входа. Роли `qa_api` и `qa_runner` получают только права на операции со своими таблицами и функциями. Принятые запросы доступны только API. Таблица `qa.sessions` осталась от прежней версии, с `QA-7.0a` она не используется. Исполнитель записывает каталог и измерения. Обе роли читают журнал событий и добавляют записи через `qa.append_event`. Изменять и удалять события этим ролям запрещено.
 
 ## Сеанс
 
 Применяются [тело входа](../../../access/contracts/access.md#будущие-запросы-и-ответы-приложений), [вход, сеанс и cookie](../../../access/contracts/access.md#вход-сеанс-и-статус), [проверки `Host` и `Origin`](../../../access/contracts/access.md#qa-studio), [ограничение частоты](../../../access/contracts/access.md#ограничение-частоты) и [ошибки доступа и выход](../../../access/contracts/access.md#недоступность-и-ошибки). У `Participant` поля `Actor` и `expires_at` со сроком сеанса. Сервер хранит только хеш идентификатора сеанса.
 
+Сеанс общий с панелью Factory: вход в одной панели действует в другой, выход завершает сеанс в обеих. Если участник вошёл через Factory, профиль QA создаётся при первом защищённом запросе.
+
 | Операция | Запрос | Успех | Ошибки |
 |---|---|---|---|
-| `POST /api/session` | Общее тело входа | `200 Participant`, cookie QA Studio | `401 invalid_credentials`, `403 forbidden_origin`, `422 validation_error`, `429 rate_limited`, `503 access_unavailable` |
+| `POST /api/session` | Общее тело входа | `200 Participant`, общая cookie панелей | `401 invalid_credentials`, `403 forbidden_origin`, `422 validation_error`, `429 rate_limited`, `503 access_unavailable` |
 | `DELETE /api/session` | Без тела | `204`, удаление cookie | `403 forbidden_origin`, `503 access_unavailable` |
 | `GET /api/me` | Без параметров | `200 Participant` | Общие ошибки защищённых операций |
 
@@ -1834,7 +1837,7 @@ data: {"event_id":103,"seq":82,"task_id":"tsk_1","at":"2026-12-18T10:01:15Z","ty
   "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
   "commit_message": "QA tsk_1: Выбранная модель после обновления вкладки\n\nСценарий: model-reload\nФайл: tests/model-reload.generated.users.ts\nSHA-256 файла: aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1\n",
   "pr_title": "QA tsk_1: Выбранная модель после обновления вкладки",
-  "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://qa.test/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
+  "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://vibe.test/qa/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
   "existing_url": null
 }
 ```
@@ -1873,11 +1876,11 @@ data: {"event_id":103,"seq":82,"task_id":"tsk_1","at":"2026-12-18T10:01:15Z","ty
     "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
     "commit_message": "QA tsk_1: Выбранная модель после обновления вкладки\n\nСценарий: model-reload\nФайл: tests/model-reload.generated.users.ts\nSHA-256 файла: aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1\n",
     "pr_title": "QA tsk_1: Выбранная модель после обновления вкладки",
-    "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://qa.test/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
+    "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://vibe.test/qa/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
     "existing_url": null
   },
   "branch": "qa/pub_1",
-  "report_url": "https://qa.test/#/tasks/tsk_1/runs/run_1",
+  "report_url": "https://vibe.test/qa/#/tasks/tsk_1/runs/run_1",
   "pr_url": null,
   "pr_status": null,
   "ci_status": null,
@@ -1910,11 +1913,11 @@ data: {"event_id":103,"seq":82,"task_id":"tsk_1","at":"2026-12-18T10:01:15Z","ty
     "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
     "commit_message": "QA tsk_1: Выбранная модель после обновления вкладки\n\nСценарий: model-reload\nФайл: tests/model-reload.generated.users.ts\nSHA-256 файла: aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1\n",
     "pr_title": "QA tsk_1: Выбранная модель после обновления вкладки",
-    "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://qa.test/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
+    "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://vibe.test/qa/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
     "existing_url": null
   },
   "branch": "qa/pub_1",
-  "report_url": "https://qa.test/#/tasks/tsk_1/runs/run_1",
+  "report_url": "https://vibe.test/qa/#/tasks/tsk_1/runs/run_1",
   "pr_url": null,
   "pr_status": null,
   "ci_status": null,
@@ -1964,11 +1967,11 @@ data: {"event_id":103,"seq":82,"task_id":"tsk_1","at":"2026-12-18T10:01:15Z","ty
     "commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
     "commit_message": "QA tsk_1: Выбранная модель после обновления вкладки\n\nСценарий: model-reload\nФайл: tests/model-reload.generated.users.ts\nSHA-256 файла: aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1\n",
     "pr_title": "QA tsk_1: Выбранная модель после обновления вкладки",
-    "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://qa.test/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
+    "pr_body": "Тест создан QA Studio по задаче `tsk_1` из проверенных операций исследования. Сверка с подтверждённым критерием пройдена.\n\n- Сценарий: `model-reload`\n- Файл: `tests/model-reload.generated.users.ts`\n- SHA-256 файла: `aff5550dcacb33204471c0e1bc3fb3bbea3125c6570020ca0b5735a7d036fbb1`\n- Базовый commit: `cccccccccccccccccccccccccccccccccccccccc`\n- Отчёт: https://vibe.test/qa/#/tasks/tsk_1/runs/run_1\n\nЧерновик открыт после подтверждения автором задачи. Слияние и добавление теста в постоянный набор выполняет владелец.\n",
     "existing_url": null
   },
   "branch": "qa/pub_1",
-  "report_url": "https://qa.test/#/tasks/tsk_1/runs/run_1",
+  "report_url": "https://vibe.test/qa/#/tasks/tsk_1/runs/run_1",
   "pr_url": "https://github.com/example/vibe-chat-e2e/pull/1",
   "pr_status": "draft",
   "ci_status": null,

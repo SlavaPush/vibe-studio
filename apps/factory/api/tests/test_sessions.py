@@ -12,8 +12,7 @@ from app.schemas import FactorySessionRequest
 from app.sessions import token_hash
 from conftest import OTHER_HASH, OTHER_PASSWORD, PASSWORD_EXAMPLES, TEST_PASSWORD, check_error_body, new_login
 
-COOKIE = "__Host-factory_session"
-PAST = "2020-01-01T00:00:00.000000Z"
+COOKIE = "__Host-vibe_session"
 PROTECTED = [
     ("get", "/api/me"),
     ("get", "/api/tasks"),
@@ -51,14 +50,7 @@ def call(client, method, path, task_id="tsk_x", **kwargs):
 
 
 def session_hashes(factory):
-    with factory.store.db.connection() as conn:
-        return {row["token_hash"] for row in conn.fetchall("SELECT token_hash FROM sessions")}
-
-
-def expire_cache(factory, app=None, seconds=5.0):
-    store = (app or factory.app).state.sessions
-    now = store.clock()
-    store.clock = lambda: now + seconds
+    return set(factory.registry.sessions)
 
 
 def journal(factory, account_id=None):
@@ -91,9 +83,8 @@ def test_login_sets_cookie_and_stores_only_hash(factory):
     assert "samesite=lax" in cookie.lower() and "domain" not in cookie.lower()
     token = client.cookies[COOKIE]
     with factory.store.db.connection() as conn:
-        rows = conn.fetchall("SELECT token_hash, account_id, access_version FROM sessions")
         profile = conn.fetchone("SELECT role, account_id FROM participants WHERE id = :id", {"id": body["id"]})
-    assert rows == [{"token_hash": token_hash(token), "account_id": account_id, "access_version": 1}]
+    assert session_hashes(factory) == {token_hash(token)}
     assert profile == {"role": "admin", "account_id": account_id}
     assert client.get("/api/me").json() == body
     assert journal(factory, account_id) == [("login", None)]
@@ -106,10 +97,10 @@ def test_local_http_cookie_has_no_secure_prefix(factory):
     response = login_with(client, factory.account())
     assert response.status_code == 200
     cookie = response.headers["set-cookie"]
-    assert cookie.startswith("factory_session=") and "Secure" not in cookie and "HttpOnly" in cookie
+    assert cookie.startswith("vibe_session=") and "Secure" not in cookie and "HttpOnly" in cookie
     assert client.get("/api/me").status_code == 200
     removed = client.delete("/api/factory-session").headers["set-cookie"]
-    assert removed.startswith('factory_session="";') and "Secure" not in removed
+    assert removed.startswith('vibe_session="";') and "Secure" not in removed
 
 
 @pytest.mark.parametrize(
@@ -343,9 +334,8 @@ def test_parallel_first_logins_give_one_profile(factory):
     assert len({participant for _, participant in results}) == 1
     with factory.store.db.connection() as conn:
         profiles = conn.fetchall("SELECT id FROM participants WHERE account_id = :account", {"account": account_id})
-        count = conn.fetchone("SELECT count(*) AS n FROM sessions WHERE account_id = :account", {"account": account_id})
     assert profiles == [{"id": results[0][1]}]
-    assert count["n"] == 4
+    assert len(session_hashes(factory)) == 4
 
 
 def test_login_with_cookie_replaces_current_session(factory):
@@ -404,11 +394,11 @@ def test_logout_is_idempotent(factory):
     assert [event for event, _ in journal(factory)].count("logout") == 1
 
 
-def test_logout_with_expired_session(factory):
-    client, _ = factory.login()
+def test_expired_session_is_rejected_and_logout_removes_it(factory):
+    login, account_id = factory.admin.create()
+    client, _ = factory.sign_in(login)
     token = client.cookies[COOKIE]
-    with factory.store.db.transaction() as conn:
-        conn.execute("UPDATE sessions SET expires_at = :past", {"past": PAST})
+    factory.registry.expire_sessions(account_id)
     assert client.get("/api/me").status_code == 401
     response = client.delete("/api/factory-session")
     assert response.status_code == 204
@@ -426,29 +416,29 @@ def test_logout_checks_origin(factory, origin):
     assert client.get("/api/me").json()["id"] == me["id"]
 
 
-def test_logout_without_registry_still_removes_session(factory):
+def test_logout_without_registry_can_be_repeated(factory):
     client, me = factory.login()
-    token = client.cookies[COOKIE]
     factory.registry.down = True
     response = client.delete("/api/factory-session")
-    assert response.status_code == 204
-    assert_cookie_removed(response)
-    assert token_hash(token) not in session_hashes(factory)
+    assert (response.status_code, response.json()["code"]) == (503, "access_unavailable")
+    assert "set-cookie" not in response.headers
     factory.registry.down = False
-    assert [event for event, _ in journal(factory)].count("logout") == 0
+    assert client.get("/api/me").json()["id"] == me["id"]
+    assert client.delete("/api/factory-session").status_code == 204
+    assert session_hashes(factory) == set()
 
 
 def broken_database(tmp_path):
     return Database(f"sqlite:///{tmp_path / 'missing' / 'factory.sqlite'}")
 
 
-def test_session_storage_failure_is_temporary(factory, tmp_path):
+def test_profile_storage_failure_is_temporary(factory, tmp_path):
     client, me = factory.login()
     token = client.cookies[COOKIE]
     store = factory.app.state.sessions
     working, store.db = store.db, broken_database(tmp_path)
     try:
-        for response in (client.get("/api/me"), client.delete("/api/factory-session"), login_with(client, factory.account())):
+        for response in (client.get("/api/me"), login_with(client, factory.account())):
             assert response.status_code == 503
             assert response.json()["code"] == "access_unavailable"
             assert response.json()["retryable"] is True
@@ -472,8 +462,6 @@ def test_registry_outage_does_not_open_or_close_access(factory):
         assert response.json()["code"] == "access_unavailable"
         assert response.json()["message"] == "Проверка доступа временно недоступна. Повторите позже."
         assert "set-cookie" not in response.headers
-    assert client.get("/api/me").json()["id"] == me["id"]
-    expire_cache(factory)
     for method, path in PROTECTED:
         response = call(client, method, path)
         assert (path, response.status_code, response.json()["code"]) == (path, 503, "access_unavailable")
@@ -497,13 +485,10 @@ def test_unconfigured_registry_fails_closed(factory):
     assert stale.get("/api/health").status_code == 200
 
 
-def test_cached_status_lasts_less_than_five_seconds(factory):
+def test_suspend_closes_session_on_next_request(factory):
     login, account_id = factory.admin.create()
     client, me = factory.sign_in(login)
     factory.admin.set_state(login, "suspend")
-    expire_cache(factory, seconds=4.0)
-    assert client.get("/api/me").json()["id"] == me["id"]
-    expire_cache(factory, seconds=5.0)
     for method, path in PROTECTED:
         response = call(client, method, path)
         assert (path, response.status_code, response.json()["code"]) == (path, 401, "unauthorized")
@@ -521,7 +506,6 @@ def test_reset_closes_sessions_and_old_password(factory):
     client, me = factory.sign_in(login)
     task_id = factory.queued_task(me["id"])
     factory.admin.reset(login, OTHER_HASH)
-    expire_cache(factory)
     assert client.get("/api/me").status_code == 401
     assert login_with(factory.client(), login).status_code == 401
     fresh, again = factory.sign_in(login, OTHER_PASSWORD)
@@ -533,7 +517,6 @@ def test_revoke_closes_access_for_good(factory):
     login, account_id = factory.admin.create()
     client, _ = factory.sign_in(login)
     factory.admin.set_state(login, "revoke")
-    expire_cache(factory)
     assert client.get("/api/tasks").status_code == 401
     assert login_with(factory.client(), login).json()["code"] == "invalid_credentials"
     assert journal(factory, account_id)[-1] == ("login_denied", "revoked")
@@ -545,7 +528,6 @@ def test_fast_suspend_and_resume_need_new_login_and_new_snapshot(factory):
     first = factory.post_task(client).json()
     factory.admin.set_state(login, "suspend")
     factory.admin.set_state(login, "resume")
-    expire_cache(factory)
     assert client.get("/api/me").status_code == 401
     fresh, again = factory.sign_in(login)
     second = factory.post_task(fresh).json()
@@ -591,7 +573,7 @@ def add_code_participant(factory, participant_id, name):
             "INSERT INTO sessions (token_hash, participant_id, created_at, expires_at) "
             "VALUES (:hash, :participant, :now, :expires)",
             {
-                "hash": token_hash(f"code-session-{participant_id}"),
+                "hash": token_hash(f"code-session-{participant_id}").hex(),
                 "participant": participant_id,
                 "now": to_text(utcnow()),
                 "expires": to_text(utcnow() + timedelta(hours=1)),
@@ -625,13 +607,6 @@ def test_health_and_login_do_not_require_session(factory):
     client = factory.client()
     assert client.get("/api/health").status_code == 200
     assert login_with(client, factory.account()).status_code == 200
-
-
-def test_expired_session_is_rejected(factory):
-    client, _ = factory.login()
-    with factory.store.db.transaction() as conn:
-        conn.execute("UPDATE sessions SET expires_at = :past", {"past": PAST})
-    assert client.get("/api/me").status_code == 401
 
 
 def test_password_check_matches_shared_examples():

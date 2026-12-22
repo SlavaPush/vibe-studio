@@ -3,10 +3,8 @@ import type { Participant } from '@/api/types'
 import { Brand, Icon } from '@/components/Icon'
 import { Button } from '@/components/ui'
 import { showTarget } from '@/lib/focus'
-import { factoryUrl } from '@/lib/history'
 import type { StreamState } from '@/lib/stream'
 
-const factory = factoryUrl(import.meta.env.VITE_FACTORY_URL)
 const connection: Record<StreamState, string> = {
   connecting: 'Подключение',
   open: 'На связи',
@@ -31,7 +29,7 @@ export function Header({ participant, theme, stream, leaving, logoutError, onLea
         <Brand />
         <nav aria-label="Приложения">
           <a href="#/" aria-current="page"><Icon name="qa" />QA Studio</a>
-          {factory && <a href={factory} referrerPolicy="no-referrer"><Icon name="factory" />Factory</a>}
+          <a href="/factory/"><Icon name="factory" />Factory</a>
         </nav>
         <div className="tools">
           <span className={`connection ${stream}`}>{connection[stream]}</span>

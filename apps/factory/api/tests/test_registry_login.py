@@ -1,18 +1,18 @@
 import socket
 import threading
 import time
-import uuid
 
 import psycopg
 import pytest
 
 from app.errors import FactoryError
 from app.registry import Registry
+from app.sessions import token_hash
 from conftest import OTHER_HASH, OTHER_PASSWORD, TEST_PASSWORD, Factory, PgAdmin, new_login
 
 pytestmark = pytest.mark.pg
 
-COOKIE = "__Host-factory_session"
+COOKIE = "__Host-vibe_session"
 
 
 @pytest.fixture(params=["fake", "postgres"])
@@ -36,12 +36,6 @@ def factory_events(factory, account_id=None, since=0):
         for event in factory.admin.events(account_id)[since:]
         if event["app"] == "factory"
     ]
-
-
-def expire_cache(factory):
-    store = factory.app.state.sessions
-    now = store.clock()
-    store.clock = lambda: now + 5.0
 
 
 def test_login_and_logout_follow_registry(access):
@@ -93,19 +87,33 @@ def test_parallel_first_logins_give_one_profile(access):
         client = access.client()
         barrier.wait()
         response = client.post("/api/factory-session", json={"login": login, "password": TEST_PASSWORD})
-        results.append((response.status_code, response.json()["id"]))
+        results.append((response.status_code, response.json()["id"], client.get("/api/me").status_code))
 
     threads = [threading.Thread(target=attempt) for _ in range(4)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    assert [status for status, _ in results] == [200] * 4
     with access.store.db.connection() as conn:
         profiles = conn.fetchall("SELECT id FROM participants WHERE account_id = :account", {"account": account_id})
-        sessions = conn.fetchone("SELECT count(*) AS n FROM sessions WHERE account_id = :account", {"account": account_id})
-    assert [row["id"] for row in profiles] == [results[0][1]] and {item for _, item in results} == {results[0][1]}
-    assert sessions["n"] == 4
+    assert len(profiles) == 1
+    assert results == [(200, profiles[0]["id"], 200)] * 4
+
+
+def test_session_of_other_panel_opens_factory(database_url, tmp_path, registry_stand):
+    stand = registry_stand.stand
+    factory = Factory(database_url, tmp_path, registry=Registry(registry_stand.url), admin=PgAdmin(stand))
+    try:
+        _, account_id = factory.admin.create(display_name="Мария")
+        stand.run("qa_api", "SELECT access.session_open(%s, %s, 1, NULL)", (token_hash("from-qa"), account_id))
+        client = factory.client(cookies={COOKIE: "from-qa"})
+        me = client.get("/api/me").json()
+        assert me["display_name"] == "Мария"
+        assert factory.post_task(client).json()["owner_id"] == me["id"]
+        assert client.delete("/api/factory-session").status_code == 204
+        assert stand.run("qa_api", "SELECT * FROM access.session_status(%s)", (token_hash("from-qa"),)) == []
+    finally:
+        factory.close()
 
 
 def test_status_changes_close_sessions(access):
@@ -113,8 +121,6 @@ def test_status_changes_close_sessions(access):
     client, me = access.sign_in(login)
     first = access.post_task(client).json()
     assert access.admin.set_state(login, "suspend") == "ok"
-    assert client.get("/api/me").status_code == 200
-    expire_cache(access)
     assert client.get("/api/me").status_code == 401
     assert access.admin.set_state(login, "resume") == "ok"
     assert client.get("/api/me").status_code == 401
@@ -122,12 +128,10 @@ def test_status_changes_close_sessions(access):
     second = access.post_task(resumed).json()
     assert again["id"] == me["id"]
     assert access.admin.reset(login, OTHER_HASH) == "ok"
-    expire_cache(access)
     assert resumed.get("/api/me").status_code == 401
     assert login_with(access, login).status_code == 401
     current, _ = access.sign_in(login, OTHER_PASSWORD)
     assert access.admin.set_state(login, "revoke") == "ok"
-    expire_cache(access)
     assert current.get("/api/tasks").status_code == 401
     assert login_with(access, login, OTHER_PASSWORD).status_code == 401
     with access.store.db.connection() as conn:
@@ -192,7 +196,7 @@ def test_registry_calls_are_limited_to_two_seconds(target):
     port = server.getsockname()[1] if server else closed_port()
     registry = Registry(f"postgresql://factory:secret@127.0.0.1:{port}/vibe")
     try:
-        for call in (lambda: registry.lookup("maria"), lambda: registry.status(str(uuid.uuid4()))):
+        for call in (lambda: registry.lookup("maria"), lambda: registry.session_status(token_hash("token"))):
             started = time.monotonic()
             with pytest.raises(FactoryError) as error:
                 call()
@@ -211,5 +215,5 @@ def test_registry_url_is_checked():
     with pytest.raises(ValueError):
         Registry("sqlite:///registry.sqlite")
     with pytest.raises(FactoryError) as error:
-        Registry("").status(str(uuid.uuid4()))
+        Registry("").session_status(token_hash("token"))
     assert error.value.code == "access_unavailable"

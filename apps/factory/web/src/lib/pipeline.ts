@@ -1,4 +1,5 @@
-import type { AgentRole, PullRequestCheck, ReleaseCandidate, Task, TaskEvent, TaskStatus } from '@/api/types'
+import { apiUrl } from '@/api/client'
+import type { AgentRole,PullRequestCheck, ReleaseCandidate, Task, TaskEvent, TaskStatus } from '@/api/types'
 import {
   AGENT_ROLE_LABELS,
   CHECK_STATUS_LABELS,
@@ -540,7 +541,7 @@ export function describeEventDetails(event: TaskEvent): DetailLine[] {
     lines.push({
       label: 'Артефакт',
       value: event.artifact,
-      href: `/api/tasks/${encodeURIComponent(event.task_id)}/artifacts/${encodeURIComponent(event.artifact)}`,
+      href: apiUrl(`/api/tasks/${encodeURIComponent(event.task_id)}/artifacts/${encodeURIComponent(event.artifact)}`),
     })
   }
   return lines

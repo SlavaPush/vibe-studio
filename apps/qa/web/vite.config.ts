@@ -5,6 +5,7 @@ import { defineConfig } from 'vitest/config'
 import { mockApi } from './scripts/mock-api.ts'
 
 export default defineConfig(({ mode }) => ({
+  base: '/qa/',
   plugins: [react(), tailwindcss(), ...(mode === 'mock' ? [mockApi()] : [])],
   resolve: {
     alias: {
@@ -14,10 +15,13 @@ export default defineConfig(({ mode }) => ({
   server: {
     port: 5175,
     strictPort: true,
-    proxy: mode === 'mock' ? undefined : { '/api': { target: 'http://127.0.0.1:8003' } },
+    proxy: mode === 'mock' ? undefined : {
+      '/qa/api': { target: 'http://127.0.0.1:8003', rewrite: (path) => path.slice('/qa'.length) },
+    },
   },
   test: {
     environment: 'jsdom',
+    env: { BASE_URL: '/qa/' },
     setupFiles: ['./src/test/setup.ts'],
   },
 }))

@@ -43,6 +43,12 @@ def author(factory, app, name="Мария"):
     return login, account_id, client, me
 
 
+def hold_session(monkeypatch, app, client):
+    sessions = app.state.sessions
+    session = sessions.check(client.cookies[sessions.cookie])
+    monkeypatch.setattr(sessions, "check", lambda token: session)
+
+
 def waiting_task(factory, app, me):
     task_id = factory.queued_task(me["id"])
     app.state.store.promote_queue()
@@ -226,17 +232,13 @@ def test_model_call_waits_while_registry_is_unavailable(factory, origin, tmp_pat
     app = factory.graph_app(origin, tmp_path, access_check_seconds=FAST)
     _, _, client, me = author(factory, app)
     task_id = waiting_task(factory, app, me)
+    hold_session(monkeypatch, app, client)
     factory.registry.down = True
     try:
         approve_body = {
             "decision": "approve_spec", "expected_version": app.state.store.get_task(task_id).version,
             "idempotency_key": "approve-while-down",
         }
-        sessions = app.state.sessions
-        sessions._statuses.clear()
-        factory.registry.down = False
-        assert client.get("/api/me").status_code == 200
-        factory.registry.down = True
         assert client.post(f"/api/tasks/{task_id}/decisions", json=approve_body).status_code == 200
         time.sleep(20 * FAST)
         assert app.state.gateway.role_calls("developer", task_id) == []
@@ -309,22 +311,14 @@ def test_sweep_reads_statuses_in_one_call(factory):
     assert store.access.check(ids[0]).verdict == Verdict.allowed
 
 
-def test_old_cached_status_is_not_used_for_work(factory):
-    login, _ = factory.admin.create()
-    client, me = factory.sign_in(login)
-    task_id = factory.queued_task(me["id"])
-    factory.admin.set_state(login, "suspend")
-    assert client.get("/api/me").status_code == 200
-    assert factory.store.access.check(task_id).verdict == Verdict.lost
-
-
 @pytest.mark.pg
-def test_concurrent_cancel_by_watch_and_author_gives_one_transition(factory):
+def test_concurrent_cancel_by_watch_and_author_gives_one_transition(factory, monkeypatch):
     login, _ = factory.admin.create()
     client, me = factory.sign_in(login)
     task_id = factory.queued_task(me["id"])
     factory.store.promote_queue()
     version = factory.store.get_task(task_id).version
+    hold_session(monkeypatch, factory.app, client)
     factory.admin.set_state(login, "suspend")
     barrier = threading.Barrier(2)
     results = {}
