@@ -150,7 +150,8 @@ CREATE TABLE IF NOT EXISTS prod_releases (
     deploy TEXT,
     verify TEXT,
     rollback TEXT,
-    reason TEXT
+    reason TEXT,
+    waiting_since TEXT
 );
 
 CREATE TABLE IF NOT EXISTS pr_reviews (

@@ -1,7 +1,7 @@
 import json
 import logging
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel
@@ -99,7 +99,7 @@ class ProdReleases:
             return None, "Адрес prod в реестре сред не совпадает с FACTORY_PROD_SERVICE_URL."
         return current["commit_sha"], None
 
-    def _unavailable(self, conn: Connection, stage: ReleaseCandidate | None, prod_sha: str | None) -> str | None:
+    def _unavailable(self, conn: Connection, stage: ReleaseCandidate | None) -> str | None:
         if self._active(conn) is not None:
             return "Выпуск на prod уже выполняется."
         waiting = conn.fetchone(
@@ -117,17 +117,20 @@ class ProdReleases:
         )
         if stage is None or stage.id != last["id"] or stage.verify is None or not stage.verify.ok:
             return "Последний выпуск stage не подтверждён проверкой фабрики."
-        if stage.commit_sha == prod_sha:
-            return "Версия stage уже работает на prod."
         return None
 
     def state(self) -> ProdReleaseState:
         prod_sha, problem = self._version()
         with self.store.db.connection() as conn:
             stage = self._published(conn)
-            reason = problem or self._unavailable(conn, stage, prod_sha)
+            reason = problem or self._unavailable(conn, stage)
             rows = conn.fetchall(f"{SELECT} ORDER BY r.created_at DESC, r.id DESC")
             published_sha = self.store.queue_state(conn)["published_sha"]
+        if reason is None:
+            try:
+                self._target(stage.commit_sha, prod_sha)
+            except FactoryError as error:
+                reason = error.message
         return ProdReleaseState(
             configured=self.render is not None,
             configuration_error=self.error,
@@ -139,7 +142,12 @@ class ProdReleases:
             releases=[prod_from_row(row) for row in rows],
         )
 
-    def _target(self, sha: str) -> str:
+    def _left_by_factory(self, deploy: dict[str, Any]) -> bool:
+        with self.store.db.connection() as conn:
+            rows = conn.fetchall(f"{SELECT} WHERE r.status = :stopped", {"stopped": P.stopped.value})
+        return deploy.get("id") in self._deploy_ids(rows)
+
+    def _target(self, stage_sha: str, sha: str) -> str:
         try:
             deploys = self.render.list_deploys()
         except (RenderError, RenderUnavailable):
@@ -149,6 +157,16 @@ class ProdReleases:
             raise not_allowed(
                 f"В Render выполняется деплой prod {running.get('id')} ({running.get('status')}). Повторите позже."
             )
+        live = next((deploy for deploy in deploys if deploy.get("status") == LIVE), None)
+        if live is None:
+            raise not_allowed("Рабочий деплой prod не найден в Render.")
+        if commit_of(live) != sha and not self._left_by_factory(live):
+            raise not_allowed(
+                f"На prod работает версия {(commit_of(live) or 'без SHA')[:7]}, а в реестре сред записана {sha[:7]}. "
+                "Владелец регистрирует рабочую версию в реестре или возвращает прежнюю в Render."
+            )
+        if commit_of(live) == sha == stage_sha:
+            raise not_allowed("Версия stage уже работает на prod.")
         found = [
             deploy for deploy in deploys
             if commit_of(deploy) == sha and deploy.get("status") in (LIVE, "deactivated")
@@ -166,14 +184,14 @@ class ProdReleases:
         row = conn.fetchone("SELECT id FROM prod_releases WHERE decision_id = :id", {"id": decision.decision_id})
         return self._load(conn, row["id"])
 
-    def _allow(self, conn: Connection, request: ProdReleaseRequest, prod_sha: str) -> ReleaseCandidate:
+    def _allow(self, conn: Connection, request: ProdReleaseRequest) -> ReleaseCandidate:
         stage = self._published(conn)
         if stage is not None and stage.commit_sha != request.commit_sha:
             raise version_mismatch(
                 f"На stage теперь версия {stage.commit_sha[:7]}, а подтверждена {request.commit_sha[:7]}. "
                 "Проверьте новую версию и подтвердите выпуск заново."
             )
-        reason = self._unavailable(conn, stage, prod_sha)
+        reason = self._unavailable(conn, stage)
         if reason is not None:
             raise not_allowed(reason)
         return stage
@@ -189,13 +207,13 @@ class ProdReleases:
         if problem is not None:
             raise not_allowed(problem)
         with self.store.db.connection() as conn:
-            self._allow(conn, request, prod_sha)
-        self._target(prod_sha)
+            self._allow(conn, request)
+        self._target(request.commit_sha, prod_sha)
         with self.store.db.locked_transaction() as conn:
             previous = self._replay(conn, participant, request, body_hash)
             if previous is not None:
                 return previous
-            stage = self._allow(conn, request, prod_sha)
+            stage = self._allow(conn, request)
             decision = insert_decision(
                 conn, participant=participant, operation=PROD_OPERATION, object_id=PROD, body_hash=body_hash,
                 decision=ProdDecision.release_prod.value, expected_version=1, key=request.idempotency_key,
@@ -254,6 +272,40 @@ class ProdReleases:
             release = self._active(conn)
         if release is None:
             return False
+        try:
+            return self._advance(release)
+        except (RenderError, RenderUnavailable) as error:
+            self._wait(release, error)
+            return False
+
+    def _waiting_since(self, release: ProdRelease) -> datetime | None:
+        with self.store.db.connection() as conn:
+            row = conn.fetchone("SELECT waiting_since FROM prod_releases WHERE id = :id", {"id": release.id})
+        return from_text(row["waiting_since"]) if row["waiting_since"] else None
+
+    def _wait(self, release: ProdRelease, error: RenderError | RenderUnavailable) -> None:
+        now, since = self.queue.clock(), self._waiting_since(release)
+        detail = f"HTTP {error.status}" if isinstance(error, RenderError) else "нет ответа"
+        reason = f"Render не сообщает состояние prod: {detail}."
+        logger.warning("prod release %s waits: %s", release.id, error)
+        if since is None:
+            self._save(release, waiting_since=to_text(now), reason=reason)
+        elif now - since > timedelta(minutes=self.settings.reconcile_timeout_minutes):
+            reason += " Время ожидания истекло, проверьте prod в Render."
+            kind = PROD_ROLLBACK if release.status == P.rolling_back else PROD_DEPLOY
+            operation = self.queue.ops.find(f"{kind}:{release.id}")
+            if operation.status == OpStatus.started:
+                self._unknown(release, operation, reason)
+            else:
+                self._close(release, P.stopped, reason)
+        elif release.reason != reason:
+            self._save(release, reason=reason)
+
+    def _answered(self, release: ProdRelease) -> None:
+        if self._waiting_since(release) is not None:
+            self._save(release, waiting_since=None, reason=None)
+
+    def _advance(self, release: ProdRelease) -> bool:
         if release.status == P.deploying:
             return self._start(release) if release.deploy is None else self._poll(release)
         if release.status == P.verifying:
@@ -270,7 +322,7 @@ class ProdReleases:
         try:
             if problem is not None:
                 raise not_allowed(problem)
-            target = self._target(sha)
+            target = self._target(release.commit_sha, sha)
         except FactoryError as error:
             return self._close(release, P.failed, f"Деплой не начат. {error.message}")
         with self.store.db.locked_transaction() as conn:
@@ -317,24 +369,21 @@ class ProdReleases:
                 self._save_in(conn, release, rollback=rollback)
         return True
 
-    def _known(self) -> set[str]:
-        with self.store.db.connection() as conn:
-            releases = [prod_from_row(row) for row in conn.fetchall(SELECT)]
+    def _deploy_ids(self, rows: list[dict[str, Any]]) -> set[str]:
+        releases = [prod_from_row(row) for row in rows]
         results = [result for release in releases for result in (release.deploy, release.rollback) if result]
         return {result.render_deploy_id for result in results if result.render_deploy_id}
+
+    def _known(self) -> set[str]:
+        with self.store.db.connection() as conn:
+            return self._deploy_ids(conn.fetchall(SELECT))
 
     def _reconcile(self, release: ProdRelease, operation: Operation) -> bool:
         back = operation.kind == PROD_ROLLBACK
         action = "отката" if back else "деплоя"
         target = release.previous_sha if back else release.commit_sha
-        try:
-            deploys = self.render.list_deploys()
-        except (RenderError, RenderUnavailable) as error:
-            logger.warning("reconcile of %s stopped: %s", operation.key, error)
-            limit = timedelta(minutes=self.settings.reconcile_timeout_minutes)
-            if self.queue.clock() - operation.started_at > limit:
-                self._unknown(release, operation, f"Исход запроса {action} не установлен: Render недоступен.")
-            return False
+        deploys = self.render.list_deploys()
+        self._answered(release)
         known = self._known()
         found = [
             deploy for deploy in deploys
@@ -357,10 +406,12 @@ class ProdReleases:
             self.queue.ops.finish(conn, operation, OpStatus.unknown, detail=reason[:300])
             self._close_in(conn, release, P.stopped, reason)
 
-    def _observe(self, deploy_id: str) -> tuple[str, bool]:
+    def _observe(self, release: ProdRelease, deploy_id: str) -> tuple[str, bool]:
         own = self.render.get_deploy(deploy_id)
-        newer = any(created_of(deploy) > created_of(own) for deploy in self.render.list_deploys())
-        return str(own.get("status")), newer
+        foreign = any(created_of(deploy) > created_of(own) for deploy in self.render.list_deploys())
+        self._answered(release)
+        status = str(own.get("status"))
+        return status, foreign or status == "deactivated"
 
     def _tracked(self, result: DeployResult | RollbackResult, status: str) -> Any:
         finished = result.finished_at or (self.queue.clock() if is_terminal(status) else None)
@@ -370,9 +421,9 @@ class ProdReleases:
         return check_version(self.service, self.settings, self.queue.clock, self.queue.pause, expected)
 
     def _poll(self, release: ProdRelease) -> bool:
-        status, newer = self._observe(release.deploy.render_deploy_id)
+        status, foreign = self._observe(release, release.deploy.render_deploy_id)
         deploy = self._tracked(release.deploy, status)
-        if newer or status == "deactivated":
+        if foreign:
             return self._close(
                 release, P.stopped, "Во время деплоя prod в Render появился деплой вне фабрики: отката нет.", deploy=deploy
             )
@@ -390,18 +441,21 @@ class ProdReleases:
         return True
 
     def _verify(self, release: ProdRelease) -> bool:
+        status, foreign = self._observe(release, release.deploy.render_deploy_id)
+        result = release.verify
+        if result is None and status == LIVE and not foreign:
+            result = self._check(release.commit_sha)
+            if result is None:
+                return False
+            status, foreign = self._observe(release, release.deploy.render_deploy_id)
+        if foreign or status != LIVE:
+            return self._close(
+                release, P.stopped, "Во время проверки prod в Render появился деплой вне фабрики: отката нет.", verify=result
+            )
         if release.verify is not None:
             if self._register(release, release.commit_sha, "release"):
                 self._close(release, P.released, None)
             return False
-        result = self._check(release.commit_sha)
-        if result is None:
-            return False
-        status, newer = self._observe(release.deploy.render_deploy_id)
-        if newer or status != LIVE:
-            return self._close(
-                release, P.stopped, "Во время проверки prod в Render появился деплой вне фабрики: отката нет.", verify=result
-            )
         if result.ok:
             deploy = release.deploy.model_copy(update={"published_sha": result.version})
             self._save(release, verify=result, deploy=deploy)
@@ -422,7 +476,8 @@ class ProdReleases:
 
     def _poll_rollback(self, release: ProdRelease) -> bool:
         rollback = release.rollback
-        if rollback.verify is not None:
+        status, foreign = self._observe(release, rollback.render_deploy_id)
+        if rollback.verify is not None and status == LIVE and not foreign:
             if self._register(release, rollback.target_sha, "rollback"):
                 self._close(
                     release, P.failed,
@@ -430,22 +485,21 @@ class ProdReleases:
                     f"Выполнен откат к {rollback.target_sha[:7]}.",
                 )
             return False
-        status, newer = self._observe(rollback.render_deploy_id)
         tracked = self._tracked(rollback, status)
-        if status == LIVE and not newer:
+        if status == LIVE and not foreign:
             result = self._check(rollback.target_sha)
             if result is None:
                 return False
-            status, newer = self._observe(rollback.render_deploy_id)
+            _, foreign = self._observe(release, rollback.render_deploy_id)
             tracked = tracked.model_copy(update={"verify": result, "error": result.error})
-            if status == LIVE and not newer:
+            if not foreign:
                 if not result.ok:
                     return self._close(
                         release, P.stopped, f"Проверка после отката не пройдена: {result.error}", rollback=tracked
                     )
                 self._save(release, rollback=tracked)
                 return True
-        if newer:
+        if foreign:
             return self._close(
                 release, P.stopped, "Во время отката prod в Render появился деплой вне фабрики.", rollback=tracked
             )

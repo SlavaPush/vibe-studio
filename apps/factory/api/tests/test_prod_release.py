@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -183,17 +184,179 @@ def test_restart_before_deploy_request_stops_without_request(p, monkeypatch):
     assert (release.status, p.prod_render.posts()) == ("stopped", [])
 
 
-def test_foreign_deploy_is_not_rolled_back(p):
+def paths(p):
+    return [path for path, _ in p.prod_render.posts()]
+
+
+def deployed(p, broken=False):
     stage = on_stage(p)
-    p.prod_service.broken.add(stage.commit_sha[:7])
+    if broken:
+        p.prod_service.broken.add(stage.commit_sha[:7])
     current = worker(p)
     confirm(p, current, stage.commit_sha)
     current.run_once()
+    return stage, current
+
+
+def answer(current, handler):
+    client = httpx.Client(base_url="https://api.render.com", transport=httpx.MockTransport(handler))
+    current.prod.render.http = client
+
+
+@pytest.mark.parametrize("case", ["http502", "same_sha_again", "two_deploys"])
+def test_lost_deploy_answer_is_reconciled_without_second_request(p, case):
+    stage = on_stage(p)
+    current = worker(p)
+    if case == "same_sha_again":
+        p.prod_service.broken.add(stage.commit_sha[:7])
+        confirm(p, current, stage.commit_sha)
+        assert finish(p, current).status == "failed"
+        p.prod_service.broken.clear()
+    before = paths(p)
+    confirm(p, current, stage.commit_sha, "release-prod-2")
+
+    def lost(request):
+        response = p.prod_render.handler(request)
+        return httpx.Response(502) if request.method == "POST" else response
+
+    answer(current, lost)
+    current.run_once()
+    answer(current, p.prod_render.handler)
+    if case == "two_deploys":
+        p.prod_render.add(stage.commit_sha, "build_in_progress")
+    assert finish(p, current).status == ("stopped" if case == "two_deploys" else "released")
+    assert paths(p) == [*before, "/deploys"]
+
+
+@pytest.mark.parametrize("moment", ["deploy", "check", "registry", "rollback_registry"])
+def test_foreign_deploy_stops_release_and_keeps_registry(p, moment):
+    broken = moment in ("check", "rollback_registry")
+    _, current = deployed(p, broken)
+
+    def foreign():
+        p.prod_render.add("a" * 40, "live")
+
+    if moment == "deploy":
+        p.prod_render.add("a" * 40, "build_in_progress")
+    else:
+        p.prod_render.set("dep-2", "live")
+    if moment == "check":
+        p.prod_service.on_version = foreign
+    if moment == "rollback_registry":
+        current.run_once()
+        p.prod_render.set("dep-3", "live")
+    if moment.endswith("registry"):
+        p.registry.down = True
+        current.run_once()
+        assert "Реестр сред недоступен" in current.prod.state().releases[0].reason
+        p.registry.down = False
+        foreign()
+    current.run_once()
+    release = current.prod.state().releases[0]
+    assert release.status == "stopped" and "вне фабрики" in release.reason
+    assert paths(p) == ["/deploys", "/rollback"][: 2 if moment == "rollback_registry" else 1]
+    assert len(p.registry.prod) == 1
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_registry_record_is_repeated_after_outage(p, broken):
+    stage, current = deployed(p, broken)
+    p.registry.down = True
+    release = finish(p, current)
+    assert release.status == ("rolling_back" if broken else "verifying")
+    assert "Реестр сред недоступен" in release.reason
+    p.registry.down = False
+    assert finish(p, current).status == ("failed" if broken else "released")
+    assert [row["commit_sha"] for row in p.registry.prod[1:]] == [p.base if broken else stage.commit_sha]
+
+
+@pytest.mark.parametrize("case", ["refused", "broken_previous"])
+def test_failed_rollback_stops_release_and_allows_new_one(p, case):
+    stage, current = deployed(p, broken=True)
     p.prod_render.set("dep-2", "live")
+    if case == "refused":
+        p.prod_render.post_status = 400
+    else:
+        p.prod_service.broken.add(p.base[:7])
+    assert finish(p, current).status == "stopped"
+    assert len(p.registry.prod) == 1
+    p.prod_render.post_status = None
+    p.prod_service.broken.clear()
+    confirm(p, current, stage.commit_sha, "release-prod-2")
+    p.registry.down = True
+    assert finish(p, current).status == "failed"
+    p.registry.down = False
+    confirm(p, current, stage.commit_sha, "release-prod-3")
+    assert finish(p, current).status == "released"
+
+
+def test_running_render_deploy_closes_release(p):
+    stage = on_stage(p)
+    current = worker(p)
+    deploy = p.prod_render.add("a" * 40, "build_in_progress")
+    assert "выполняется деплой prod" in current.prod.state().unavailable_reason
+    assert refused(p, current, stage.commit_sha, "release-prod-1").code == "decision_not_allowed"
+    deploy["status"] = "canceled"
+    assert current.prod.state().can_release
+
+
+@pytest.mark.parametrize("released", [False, True])
+def test_unregistered_live_version_closes_release_until_registered(p, released):
+    stage = on_stage(p)
+    current = worker(p)
+    if released:
+        confirm(p, current, stage.commit_sha)
+        finish(p, current)
+    before = paths(p)
+    foreign = "a" * 40
+    p.prod_render.add(foreign, "live")
+    state = current.prod.state()
+    assert not state.can_release and state.unavailable_reason.startswith("На prod работает версия aaaaaaa")
+    assert refused(p, current, stage.commit_sha, "release-prod-2").message == state.unavailable_reason
+    assert paths(p) == before
+    p.registry.prod.append(p.registry.prod[0] | {"commit_sha": foreign})
+    p.prod_service.broken.add(stage.commit_sha[:7])
+    confirm(p, current, stage.commit_sha, "release-prod-3")
+    assert (finish(p, current).status, p.prod_service.version) == ("failed", foreign[:7])
+
+
+def test_foreign_version_before_deploy_request_is_not_replaced(p):
+    stage = on_stage(p)
+    current = worker(p)
+    confirm(p, current, stage.commit_sha)
     p.prod_render.add("a" * 40, "live")
     release = finish(p, current)
-    assert release.status == "stopped"
-    assert [path for path, _ in p.prod_render.posts()] == ["/deploys"]
+    assert (release.status, paths(p)) == ("failed", [])
+    assert "На prod работает версия aaaaaaa" in release.reason
+
+
+@pytest.mark.parametrize(("status", "code"), [("deploying", 401), ("verifying", 404), ("rolling_back", 404)])
+def test_render_error_has_reason_and_time_limit(p, status, code):
+    _, current = deployed(p, broken=True)
+    if status != "deploying":
+        p.prod_render.set("dep-2", "live")
+        current.prod.step()
+    if status == "rolling_back":
+        current.prod.step()
+    checks = len(p.prod_service.requests)
+    answer(current, lambda request: httpx.Response(code))
+    current.run_once()
+    release = current.prod.state().releases[0]
+    assert (release.status, release.reason) == (status, f"Render не сообщает состояние prod: HTTP {code}.")
+    answer(current, p.prod_render.handler)
+    if status != "verifying":
+        current.run_once()
+        assert current.prod.state().releases[0].reason is None
+    answer(current, lambda request: httpx.Response(code))
+    current.run_once()
+    p.clock.offset = timedelta(minutes=29)
+    current.run_once()
+    assert current.prod.state().releases[0].status == status
+    p.clock.offset = timedelta(minutes=31)
+    current.run_once()
+    release = current.prod.state().releases[0]
+    assert release.status == "stopped" and f"HTTP {code}" in release.reason
+    assert len(p.prod_service.requests) == checks
 
 
 def test_stage_works_without_prod_settings(p):
