@@ -61,26 +61,44 @@ DESCRIPTIONS = {
     "text": "точный текст элемента равен expected из data; у combobox это подпись выбранного пункта.",
     "value": "значение поля ввода равно expected из data.",
     "checked": "переключатель выбран, если expected = true.",
-    "optionsEqualCatalog": "группа «Текстовые модели» в combobox «Модель» совпадает с GET /api/models.",
+    "optionsEqualCatalog": "группа «Текстовые модели» в combobox «Модель» совпадает с GET /api/models той же загрузки "
+                           "страницы.",
 }
 FIELDS = ("target", "value", "option", "key", "expected", "criterion")
+ROLE_RULE = "Операция с ролью target вне её списка отклоняется: выбранный пункт combobox проверяет text, а не value."
+ELEMENT_RULE = "Элемент задаётся role и точным name. Если name повторяется, scope перечисляет родительские области."
+SEND_RULE = "Отправка сообщения запрещена."
+PERSIST_RULE = (
+    "Сохранение состояния проверяется так: если исходное значение есть в data, проверить исходное значение до "
+    "изменения, иначе не добавлять эту проверку; изменить значение на другое значение, проверить значение до reload, "
+    "reload, проверить установленное значение после reload. Проверка до reload и проверка после reload совпадают: это "
+    "одна и та же операция утверждения. После reload значение не устанавливается заново."
+)
+SHARED_RULES = (ROLE_RULE, ELEMENT_RULE, SEND_RULE, PERSIST_RULE)
+
+
+def roles(action):
+    allowed = protocol.ACTIONS[action][1]
+    return f" Роль target: {', '.join(allowed)}." if allowed else ""
+
+
 OPERATIONS = tuple(
-    f"{action}: {text} Поля: {', '.join(protocol.ACTIONS[action][0]) or 'нет'}."
-    + (f" Роль target: {', '.join(protocol.ACTIONS[action][1])}." if protocol.ACTIONS[action][1] else "")
+    f"{action}: {text} Поля: {', '.join(protocol.ACTIONS[action][0]) or 'нет'}.{roles(action)}"
     for action, text in DESCRIPTIONS.items()
 ) + (
     "Поля, которых нет в списке полей операции, равны null. Непустое поле вне списка отклоняется.",
     f"Утверждения: {', '.join(protocol.ASSERTIONS)}. Только у утверждения есть поле criterion, оно равно id критерия. "
     f"Действия {', '.join(action for action in protocol.ACTIONS if action not in protocol.ASSERTIONS)} не имеют "
     "criterion.",
-    "Операция с ролью target вне её списка отклоняется: выбранный пункт combobox проверяет text, а не value.",
-    "Элемент задаётся role и точным name. Если name повторяется, scope перечисляет родительские области.",
-    "Отправка сообщения запрещена.",
-    "Сохранение состояния проверяется так: если исходное значение есть в data, проверить исходное значение до "
-    "изменения, иначе не добавлять эту проверку; изменить значение на другое значение, проверить значение до reload, "
-    "reload, проверить установленное значение после reload. Проверка до reload и проверка после reload совпадают: это "
-    "одна и та же операция утверждения. После reload значение не устанавливается заново.",
+    *SHARED_RULES,
 )
+ARGUMENTS = {"assertion": "id утверждения a<номер шага>", "criterion": "id критерия", "target": "target",
+             "value": "value", "option": "option", "key": "key", "expected": "expected"}
+METHODS = tuple(
+    f"chat.{files.METHODS[action][0]}({', '.join(ARGUMENTS[name] for name in files.METHODS[action][1])}): "
+    f"операция {action}, {text}{roles(action)}"
+    for action, text in DESCRIPTIONS.items()
+) + SHARED_RULES
 RESEARCH_PROMPT = """Ты предлагаешь последовательность операций для исследования интерфейса чата vibe-chat в QA Studio.
 Верни один объект по схеме. operations содержит от 1 до 20 операций из списка operations, первая операция open.
 Роль target каждой операции входит в список ролей этой операции из operations.
@@ -109,16 +127,17 @@ SCHEMA = {
     },
 }
 PROMPT = """Ты независимо сверяешь файл теста Playwright для чата vibe-chat с подтверждёнными критериями QA Studio.
-Данные содержат только file с текстом теста и criteria с подтверждёнными критериями. Других сведений нет.
-Методы объекта chat задаёт доверенная фикстура: open открывает чат и ждёт сеанс и каталог моделей, reload обновляет
-вкладку и ждёт то же, click, fill, press и select выполняют действие над единственным элементом с указанной ролью и
-точным именем, expectVisible, expectHidden, expectText, expectValue, expectChecked и expectOptionsEqualCatalog проверяют
-элемент. Первый аргумент утверждения равен номеру шага, второй равен id критерия. expectOptionsEqualCatalog сравнивает
-группу «Текстовые модели» с ответом GET /api/models той же загрузки страницы.
+Данные содержат только file с текстом теста, criteria с подтверждёнными критериями, data со значениями плана и methods
+с правилами методов объекта chat. Других сведений нет. Имя ключа data в критерии означает значение этого ключа.
+Методы объекта chat задаёт доверенная фикстура. Каждая строка methods называет метод, его аргументы, операцию
+исследования, которую он выполняет, и допустимые роли target. По этим же правилам создан файл: не требуй метод,
+роль или проверку, которые правила methods запрещают или не требуют.
+До сверки код проверил структуру файла: ключевое действие критерия и утверждение после него, значения из data, а для
+сохранения состояния reload, известное исходное значение, отличие установленного значения от исходного, одинаковую
+проверку до и после reload и отсутствие повторной установки после reload.
 Для каждого критерия из criteria верни id, checked и короткое reason. checked = true, только если тест выполняет
 ключевое действие критерия и после него проверяет ожидаемый результат именно того элемента и значения, которые указаны
-в критерии. Ожидание должно следовать из критерия, а не из наблюдения. Для сохранения состояния значение должно
-отличаться от исходного, проверяться до и после обновления вкладки и не устанавливаться заново после обновления.
+в критерии. Ожидание должно следовать из критерия, а не из наблюдения.
 accepted = true только при checked = true для всех критериев. reason объясняет решение по-русски."""
 
 
@@ -374,7 +393,8 @@ async def verify(conn, context, task_id, lease_no):
         """, (task.id, task.version)):
             await model_calls.fail(conn, task, "result_not_saved")
             return False
-        if unsafe(content.decode(errors="replace"), plan["criteria"], test["assertions"], test["observations"]):
+        if unsafe(content.decode(errors="replace"), plan["criteria"], plan["data"], test["assertions"],
+                  test["observations"]):
             decision = await record(conn, task, test, False, None, UNSAFE, None)
             await decide(conn, task, test["id"], decision, "Файл или критерий не прошли проверку безопасности.")
             return True
@@ -401,7 +421,9 @@ async def verify(conn, context, task_id, lease_no):
     try:
         await model_calls.call_model(
             conn, "verify", task_id, task.author.id, PROMPT, SCHEMA, MAX_TOKENS,
-            data={"file": content.decode(), "criteria": plan["criteria"]}, validate=answer_check(plan),
+            data={"file": content.decode(), "criteria": plan["criteria"], "data": plan["data"],
+                  "methods": list(METHODS)},
+            validate=answer_check(plan),
             transport=context.transport, version=task.version, guard=guard(context, lease_no, test["id"]), apply=apply,
         )
     except Error as exc:
