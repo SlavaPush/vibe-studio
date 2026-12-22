@@ -374,6 +374,26 @@ describe('готовность сборки', () => {
 })
 
 describe('переходы обзора', () => {
+  it('из окна среды переводит фокус на историю запусков этой среды с прокруткой', async () => {
+    setup()
+    const user = userEvent.setup()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    render(<App />)
+    const envs = within(await screen.findByRole('region', { name: 'Среды' }))
+    await user.click(envs.getByRole('button', { name: /stage/ }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Среда stage' }))
+    dialog.getByRole('button', { name: /Показать запуски в этой среде/ }).focus()
+    await user.keyboard('{Enter}')
+    const heading = history().getByRole('heading', { name: 'Последние запуски' })
+    expect(heading).toHaveFocus()
+    expect(focus.mock.contexts.at(-1)).toBe(heading)
+    expect(focus.mock.calls.at(-1)).toEqual([])
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByLabelText('Среда')).toHaveValue('stage')
+    expect(history().getByText(/^stage · Все сборки/)).toBeVisible()
+    focus.mockRestore()
+  })
+
   it.each(['ссылка в блоке сверки', 'ссылка в шапке', 'возврат браузера'])('уходит со ссылки по SHA в общий обзор без фильтра сборки: %s', async (way) => {
     setup()
     const user = userEvent.setup()

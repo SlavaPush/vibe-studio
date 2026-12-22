@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { createTask, getOverview, listRuns, listTasks } from '@/api/client'
 import type { Comparison, CreateSavedTask, CreateTextTask, Overview, Remaining, Run, Task, TaskExample } from '@/api/types'
 import { CheckTarget } from '@/components/CheckTarget'
@@ -313,8 +314,8 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
               outdated={outdated} />
             <div className="column context">
               <Environments data={data} outdated={outdated} onFilter={(env) => {
-                setFilters({ ...defaultFilters, env })
-                document.querySelector<HTMLSelectElement>('.toolbar select[name="env"]')?.focus()
+                flushSync(() => setFilters({ ...defaultFilters, env }))
+                document.getElementById('runs-title')?.focus()
               }} />
               <Sample data={data} name={name} />
             </div>

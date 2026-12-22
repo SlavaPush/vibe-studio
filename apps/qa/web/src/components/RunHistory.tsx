@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import { ENVIRONMENTS, type Overview, type Run, type Task, type RunStatus } from '@/api/types'
 import { Icon, type IconName } from '@/components/Icon'
 import { buildPath, defaultFilters, outcome, outcomes, periods, range, runPath, runSelection, taskPath, taskTitle, utcTime, type Filters } from '@/lib/history'
@@ -101,12 +102,12 @@ function Filter({ filters, setFilters, field, icon, label, options }: FilterCont
   )
 }
 
-function Reset({ filters, setFilters }: FilterProps) {
+function Reset({ filters, setFilters, focus }: FilterProps & { focus: keyof Filters }) {
   const active = filters.env || filters.sha || filters.status || filters.result || filters.period !== 'day'
   return (
     <button className="textlink" disabled={!active} onClick={() => {
-      setFilters(defaultFilters)
-      document.querySelector<HTMLSelectElement>('.toolbar select[name="period"]')?.focus()
+      flushSync(() => setFilters(defaultFilters))
+      document.querySelector<HTMLSelectElement>(`select[name="${focus}"]`)?.focus()
     }}>Сбросить фильтры</button>
   )
 }
@@ -127,7 +128,7 @@ export function OverviewFilters({ data, choose, ...props }: Controls) {
         options={{ '': 'Все среды', ...Object.fromEntries(ENVIRONMENTS.map((item) => [item, item])) }} />
       <Filter {...props} field="sha" icon="branch" label="Наблюдавшаяся сборка" options={{ '': 'Все сборки', ...versions }} />
       <Filter {...props} field="period" icon="calendar" label="Период" options={periods} />
-      <Reset {...props} />
+      <Reset {...props} focus="period" />
       <button className="btn" onClick={choose}><Icon name="compare" />Сравнить запуски</button>
     </div>
   )
@@ -167,7 +168,7 @@ export function RunHistory({ data, name, choose, build, selection, ...props }: R
       <div className="filters" role="group" aria-label="Фильтры истории">
         <Filter {...props} field="status" icon="filter" label="Состояние запуска" options={{ '': 'Все', ...statuses }} />
         <Filter {...props} field="result" icon="report" label="Результат" options={{ '': 'Все', ...outcomes }} />
-        <Reset {...props} />
+        <Reset {...props} focus="status" />
       </div>
       {loaded && (
         <div ref={counts} className="outcomes" role="group" aria-label="Результаты за выбранный период с учётом среды и состояния запуска">
