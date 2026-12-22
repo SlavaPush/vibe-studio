@@ -69,6 +69,7 @@ export function RunRepeat({ run, overview, writable, onDone, onRefresh, compact 
     <form className="grid gap-2" onSubmit={submit} noValidate aria-label={`Повтор запуска ${run.id}`}>
       <EnvironmentSelect
         environments={overview.environments}
+        holder={overview.stage_holder}
         value={choice.environment}
         onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
         label={compact ? 'Среда для нового запуска' : `Среда для повтора ${run.id}`}

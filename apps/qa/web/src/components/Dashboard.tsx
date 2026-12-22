@@ -126,6 +126,7 @@ function TextForm({ overview, onCreated, onRefresh, writable }: FormProps) {
         )}
         <EnvironmentSelect
           environments={overview.environments}
+          holder={overview.stage_holder}
           value={choice.environment}
           onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
           label="Среда задачи"
@@ -199,6 +200,7 @@ function SavedForm({ overview, onCreated, onRefresh, writable }: FormProps) {
         <form className="grid gap-3" onSubmit={submit} aria-busy={action.sending} noValidate>
           <EnvironmentSelect
             environments={overview.environments}
+            holder={overview.stage_holder}
             value={choice.environment}
             onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
             label="Среда сценария"
@@ -308,7 +310,7 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
             <Readiness data={data} selected={selection.selected} filters={filters} setFilters={setFilters} name={name}
               outdated={outdated} />
             <div className="column context">
-              <Environments data={data} onFilter={(env) => {
+              <Environments data={data} outdated={outdated} onFilter={(env) => {
                 setFilters({ ...defaultFilters, env })
                 document.querySelector<HTMLSelectElement>('.toolbar select[name="env"]')?.focus()
               }} />

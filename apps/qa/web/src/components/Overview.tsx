@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
-import { ENVIRONMENTS, type EnvironmentName, type Overview, type Run, type StageRequest, type Task } from '@/api/types'
-import { Icon } from '@/components/Icon'
+import { ENVIRONMENTS, type EnvironmentName, type EnvironmentState, type Overview, type Run, type StageRequest, type Task } from '@/api/types'
+import { Icon, type IconName } from '@/components/Icon'
 import { BuildLink, type HistoryData } from '@/components/RunHistory'
 import { CopyLine, Dialog } from '@/components/Workspace'
 import { describeRequest, reasonText } from '@/lib/describe'
@@ -80,8 +80,24 @@ export function Attention({ data, name }: OverviewProps) {
   )
 }
 
-export function Environments({ data, onFilter }: { data: HistoryData; onFilter: (name: EnvironmentName) => void }) {
+function availability(item: EnvironmentState, overview: Overview, outdated: boolean): { kind: string; icon: IconName; label: string; reason?: string } {
+  const { runner, stage_holder, queue } = overview
+  if (outdated || runner === 'offline') return {
+    kind: 'neutral', icon: 'inbox', label: 'Данные устарели',
+    reason: outdated ? 'Нет связи с сервером. Дождитесь восстановления.' : 'Исполнитель не подключён, замеры среды не обновляются.',
+  }
+  if (item.status !== 'ready') return { kind: 'warn', icon: 'alert', label: ENVIRONMENT_STATUS[item.status] }
+  if (item.environment === 'stage' && stage_holder) return {
+    kind: 'warn', icon: 'pending', label: 'Занят',
+    reason: `Занимает: ${describeRequest(stage_holder)}. Новая проверка встанет в очередь`
+      + (queue.length ? `, перед ней ${queue.length}.` : '.'),
+  }
+  return { kind: 'good', icon: 'good', label: ENVIRONMENT_STATUS.ready }
+}
+
+export function Environments({ data, outdated, onFilter }: { data: HistoryData; outdated: boolean; onFilter: (name: EnvironmentName) => void }) {
   const [selected, setSelected] = useState<EnvironmentName>()
+  const state = (item: EnvironmentState) => availability(item, data.overview, outdated)
   const environments = data.overview.environments.toSorted((a, b) => ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment))
   const active = environments.find((env) => env.environment === selected)
   const checked = environments[0]?.checked_at
@@ -106,16 +122,18 @@ export function Environments({ data, onFilter }: { data: HistoryData; onFilter: 
               </span>
             )}
             {!common && <span>{item.checked_at ? `${utcTime(item.checked_at, data.now)} UTC` : 'Нет замера'}</span>}
+            {state(item).reason && <span>{state(item).reason}</span>}
           </span>
-          <span className={`signal ${item.status === 'ready' ? 'good' : 'warn'}`}>
-            <Icon name={item.status === 'ready' ? 'good' : 'alert'} />{ENVIRONMENT_STATUS[item.status]}
+          <span className={`signal ${state(item).kind}`}>
+            <Icon name={state(item).icon} />{state(item).label}
           </span>
           <Icon name="next" />
         </button>
       ))}
       {active && (
         <Dialog title={`Среда ${active.environment}`} open onClose={() => setSelected(undefined)}>
-          <p>{ENVIRONMENT_STATUS[active.status]} · {active.target && `Версия ${active.target.version_no} · `}{formatTime(active.checked_at)}</p>
+          <p>{state(active).label} · {active.target && `Версия ${active.target.version_no} · `}{formatTime(active.checked_at)}</p>
+          {state(active).reason && <p>{state(active).reason}</p>}
           <CopyLine label="Ожидаемый SHA" value={active.target?.commit_sha ?? null} />
           {active.target?.release_ref && <CopyLine label="ID выпуска" value={active.target.release_ref} />}
           <CopyLine label="Фактический SHA" value={active.commit} />

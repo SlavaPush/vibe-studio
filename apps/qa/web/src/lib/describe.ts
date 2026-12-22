@@ -36,7 +36,7 @@ export function waitingReason(run: Run, overview: Overview | null): string | nul
 }
 
 export function researchWaiting(task: Task, overview: Overview | null): string | null {
-  if (task.status !== 'generating' || task.step !== 'research' || task.cancel) return null
+  if (task.status !== 'generating' || task.step !== 'research' || task.cancel || task.target.environment !== 'stage') return null
   if (!overview?.queue.some((item) => item.kind === 'research' && item.object_id === task.id)) return null
   return stageWait(overview, 'research', task.id, false, 'Исследование ждёт')
 }

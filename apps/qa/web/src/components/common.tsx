@@ -1,8 +1,8 @@
 import { useId } from 'react'
 import type { ApiRequestError } from '@/api/client'
-import type { EnvironmentName, EnvironmentState } from '@/api/types'
+import type { EnvironmentName, EnvironmentState, StageRequest } from '@/api/types'
 import { Button, fieldClass } from '@/components/ui'
-import { environmentLabel } from '@/lib/describe'
+import { describeRequest, environmentLabel } from '@/lib/describe'
 import { ENVIRONMENT_STATUS } from '@/lib/labels'
 import type { StreamState } from '@/lib/stream'
 
@@ -38,13 +38,14 @@ export function LoadProblem({ error, hasData, onRetry }: { error: ApiRequestErro
 
 interface EnvironmentSelectProps {
   environments: EnvironmentState[]
+  holder: StageRequest | null
   value: EnvironmentName | ''
   onChange: (value: EnvironmentName | '') => void
   label: string
   disabled?: boolean
 }
 
-export function EnvironmentSelect({ environments, value, onChange, label, disabled }: EnvironmentSelectProps) {
+export function EnvironmentSelect({ environments, holder, value, onChange, label, disabled }: EnvironmentSelectProps) {
   const id = useId()
   const selected = environments.find((item) => item.environment === value)
   const ready = environments.some((item) => item.status === 'ready' && item.target)
@@ -70,7 +71,8 @@ export function EnvironmentSelect({ environments, value, onChange, label, disabl
         ))}
       </select>
       <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-        {selected ? ENVIRONMENT_STATUS[selected.status] : value ? `Нет данных о среде ${value}.` :
+        {selected ? (selected.environment === 'stage' && selected.status === 'ready' && holder
+          ? `stage занят: ${describeRequest(holder)}. Проверка встанет в очередь.` : ENVIRONMENT_STATUS[selected.status]) : value ? `Нет данных о среде ${value}.` :
           ready ? 'Можно запускать в доступных средах.' : 'Нет доступных сред. Дождитесь обновления данных.'}
       </p>
     </div>

@@ -17,6 +17,11 @@ const request = (kind: StageRequest['kind'], object_id: string, initiator: strin
 const queue = () => [...screen.getByRole('complementary', { name: 'Очередь' }).querySelectorAll<HTMLElement>('.queue > li')]
 const TITLE = 'После обновления вкладки должна остаться выбранная текстовая модель.'
 
+function researchOn(environment: 'stage' | 'demo-a'): Task {
+  const target = example<Overview>('Overview').environments.find((item) => item.environment === environment)!.target!
+  return { ...example<Task>('Task', 3), id: 'tsk_3', status: 'generating', step: 'research', target }
+}
+
 function overviewWith(change: (overview: Overview) => void = () => undefined) {
   const overview = example<Overview>('Overview')
   change(overview)
@@ -115,8 +120,8 @@ describe('причина ожидания', () => {
     )).toBeInTheDocument()
   })
 
-  it('для исследования задачи называет держателя и место в очереди', async () => {
-    const research = { ...example<Task>('Task', 3), status: 'generating' as const, step: 'research' as const }
+  it('для исследования задачи на stage называет держателя и место в очереди', async () => {
+    const research = researchOn('stage')
     const overview = overviewWith((value) => {
       value.stage_holder = request('run', 'run_7', 'Участник 2')
       value.queue = [request('run', 'run_9', 'Участник 2', 'stage'), request('research', research.id, 'Участник 1', 'stage')]
@@ -129,12 +134,87 @@ describe('причина ожидания', () => {
   })
 
   it('не показывает ожидание исследования, если задачи нет в очереди', async () => {
-    const research = { ...example<Task>('Task', 3), status: 'generating' as const, step: 'research' as const }
+    const research = researchOn('stage')
     const overview = overviewWith((value) => { value.stage_holder = request('research', research.id, 'Участник 1') })
     taskCard(overview, research, [])
     render(<App />)
     expect(await screen.findByText('Автор')).toBeInTheDocument()
     expect(screen.queryByText('Ожидание')).toBeNull()
+  })
+
+  it('не приписывает исследованию на demo-a ожидание stage', async () => {
+    const research = researchOn('demo-a')
+    const overview = overviewWith((value) => {
+      value.stage_holder = request('release', 'rel_7', 'Участник 3')
+      value.queue = [request('research', research.id, 'Участник 1', 'stage')]
+    })
+    taskCard(overview, research, [])
+    render(<App />)
+    expect(await screen.findByText('Автор')).toBeInTheDocument()
+    expect(screen.queryByText('Ожидание')).toBeNull()
+    expect(screen.queryByText(/доступа к stage/)).toBeNull()
+  })
+})
+
+describe('доступность среды', () => {
+  const tile = (name: string) => within(screen.getByRole('region', { name: 'Среды' })).getByRole('button', { name: new RegExp('^' + name) })
+
+  it('при занятом stage показывает держателя и место новой проверки, demo-a остаётся доступной', async () => {
+    dashboard(overviewWith((overview) => {
+      overview.stage_holder = request('release', 'rel_83', 'Участник 3')
+      overview.queue = [request('run', 'run_9', 'Участник 2', 'stage'), request('rollback', 'rel_85', 'Участник 1', 'stage')]
+    }))
+    render(<App />)
+    await screen.findByRole('region', { name: 'Среды' })
+    expect(tile('stage')).toHaveTextContent('Занимает: Выпуск Factory rel_83, Участник 3. Новая проверка встанет в очередь, перед ней 2.')
+    expect(tile('stage')).toHaveTextContent('Занят')
+    expect(tile('stage')).not.toHaveTextContent('Можно запускать')
+    expect(tile('stage').querySelector('.signal')).toHaveClass('warn')
+    expect(tile('demo-a')).toHaveTextContent('Можно запускать')
+  })
+
+  it('при свободном stage показывает готовность', async () => {
+    dashboard(overviewWith((overview) => { overview.stage_holder = null; overview.queue = [] }))
+    render(<App />)
+    await screen.findByRole('region', { name: 'Среды' })
+    expect(tile('stage')).toHaveTextContent('Можно запускать')
+    expect(tile('stage').querySelector('.signal')).toHaveClass('good')
+  })
+
+  it('при отключённом исполнителе показывает устаревшие данные вместо готовности', async () => {
+    dashboard(overviewWith((overview) => { overview.runner = 'offline'; overview.stage_holder = null }))
+    render(<App />)
+    await screen.findByRole('region', { name: 'Среды' })
+    for (const name of ['stage', 'demo-a']) {
+      expect(tile(name)).toHaveTextContent('Данные устарели')
+      expect(tile(name)).toHaveTextContent('Исполнитель не подключён, замеры среды не обновляются.')
+      expect(tile(name)).not.toHaveTextContent('Можно запускать')
+      expect(tile(name).querySelector('.signal')).toHaveClass('neutral')
+    }
+  })
+
+  it('без связи показывает устаревшие данные и возвращает готовность после восстановления', async () => {
+    const api = dashboard(overviewWith((overview) => { overview.stage_holder = null }))
+    render(<App />)
+    await screen.findByRole('region', { name: 'Среды' })
+    expect(tile('demo-a')).toHaveTextContent('Можно запускать')
+    const release = await reconnect(api)
+    expect(tile('demo-a')).toHaveTextContent('Данные устарели')
+    expect(tile('demo-a')).toHaveTextContent('Нет связи с сервером. Дождитесь восстановления.')
+    release()
+    await waitFor(() => expect(tile('demo-a')).toHaveTextContent('Можно запускать'))
+  })
+
+  it('в форме новой проверки предупреждает об очереди на занятом stage', async () => {
+    const user = userEvent.setup()
+    dashboard(overviewWith((overview) => { overview.stage_holder = request('release', 'rel_83', 'Участник 3') }))
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
+    const select = screen.getByLabelText('Среда задачи')
+    await user.selectOptions(select, 'stage')
+    expect(select).toHaveAccessibleDescription('stage занят: Выпуск Factory rel_83, Участник 3. Проверка встанет в очередь.')
+    await user.selectOptions(select, 'demo-a')
+    expect(select).toHaveAccessibleDescription('Можно запускать')
   })
 })
 
