@@ -85,7 +85,7 @@ function availability(item: EnvironmentState, overview: Overview, outdated: bool
   const busy = stageBusy(overview)
   if (outdated || overview.runner === 'offline') return {
     kind: 'neutral', icon: 'inbox', label: 'Данные устарели',
-    reason: outdated ? 'Нет связи с сервером. Дождитесь восстановления.' : 'Исполнитель не подключён, замеры среды не обновляются.',
+    reason: outdated ? undefined : 'Исполнитель не подключён, замеры среды не обновляются.',
   }
   if (item.status !== 'ready') return { kind: 'warn', icon: 'alert', label: ENVIRONMENT_STATUS[item.status] }
   if (item.environment === 'stage' && busy) return { kind: 'warn', icon: 'pending', label: 'Занят', reason: `Занимает: ${busy}` }

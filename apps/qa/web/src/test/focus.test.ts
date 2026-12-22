@@ -1,5 +1,6 @@
+import { renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { showAfter } from '@/lib/focus'
+import { showAfter, useStablePosition } from '@/lib/focus'
 
 describe('переход к цели', () => {
   let scrolled = 0
@@ -8,6 +9,8 @@ describe('переход к цели', () => {
   afterEach(() => {
     scrolled = 0
     document.body.innerHTML = ''
+    vi.restoreAllMocks()
+    Reflect.deleteProperty(document, 'elementFromPoint')
   })
 
   const target = (...tops: number[]) => {
@@ -38,6 +41,34 @@ describe('переход к цели', () => {
     expect(scrolled).toBe(0)
     expect(focus).toHaveBeenCalledWith({ focusVisible: true, preventScroll: false })
     expect(node).toHaveFocus()
+  })
+
+  it('после изменения содержимого возвращает элемент в середине окна на место, а после прокрутки пользователя — нет', async () => {
+    const main = document.createElement('main')
+    const row = document.createElement('h2')
+    main.append(row)
+    document.body.append(main)
+    let top = 400
+    vi.spyOn(row, 'getBoundingClientRect').mockImplementation(() => ({ top } as DOMRect))
+    document.elementFromPoint = vi.fn(() => row)
+    let y = 300
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => y)
+    const area = { current: main }
+    const { unmount } = renderHook(() => useStablePosition(area))
+    expect(document.documentElement.style.overflowAnchor).toBe('none')
+    top = 520
+    main.append(document.createElement('p'))
+    await Promise.resolve()
+    expect(scrolled).toBe(120)
+    y = 900
+    window.dispatchEvent(new Event('scroll'))
+    top = 600
+    y = 950
+    main.append(document.createElement('p'))
+    await Promise.resolve()
+    expect(scrolled).toBe(120)
+    unmount()
+    expect(document.documentElement.style.overflowAnchor).toBe('')
   })
 
   it('держит на месте один элемент, а фокус ставит на другой', () => {
