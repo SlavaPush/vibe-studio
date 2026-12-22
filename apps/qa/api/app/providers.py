@@ -56,6 +56,7 @@ class Result:
     cached_tokens: int | None = None
     output_tokens: int | None = None
     answer: dict | None = None
+    detail: str | None = None
 
 
 def validator(schema):
@@ -218,10 +219,10 @@ def parse(response, provider, key, validator, validate):
         answer = json.loads(text, object_pairs_hook=unique)
         serialized = json.dumps(answer, ensure_ascii=False, allow_nan=False)
         if (key != "mock" and key in serialized) or not validator.is_valid(answer):
-            result.reason = "invalid_response"
+            result.reason, result.detail = "invalid_response", "ответ не прошёл проверку схемы или безопасности"
             return result
     except (ValueError, TypeError, RecursionError):
-        result.reason = "invalid_response"
+        result.reason, result.detail = "invalid_response", "ответ не является JSON"
         return result
     if validate:
         try:
@@ -229,7 +230,7 @@ def parse(response, provider, key, validator, validate):
         except ChangesError as exc:
             if exc.code not in ("addition_rejected", "invalid_response"):
                 raise
-            result.reason = exc.code
+            result.reason, result.detail = exc.code, str(exc)
             return result
     result.answer = answer
     return result

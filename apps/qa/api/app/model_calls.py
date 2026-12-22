@@ -1,10 +1,12 @@
 import asyncio
 import json
+import re
 from contextlib import suppress
 
 import httpx
 from psycopg.pq import TransactionStatus
 
+from apps.qa.runner import protocol
 from app import actions, providers, queries
 from app.db import access_timeout, many, one
 from app.errors import Error
@@ -12,6 +14,18 @@ from app.errors import Error
 POLL_SECONDS = 1
 RETRY = ("invalid_response", "addition_rejected", "refusal")
 REJECTED = ("authorization", "request_rejected", "overloaded", "rate_limited")
+DETAIL_LIMIT = 300
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+
+
+def rejection(code, message):
+    if not message:
+        return None
+    text = " ".join(CONTROL.sub(" ", f"{code}: {message}").split())
+    if queries.unsafe(text) or EMAIL.search(text) or protocol.LOGIN.search(text):
+        return f"{code}: {queries.REDACTED}"
+    return text if len(text) <= DETAIL_LIMIT else text[:DETAIL_LIMIT - 1] + "…"
 
 
 async def check_access(conn, task):
@@ -42,11 +56,11 @@ async def fail(conn, task, reason):
 
 async def finish(conn, call_id, result, state):
     return await one(conn, """
-        UPDATE qa.model_calls SET state = %s, finished_at = clock_timestamp(), reason = %s,
+        UPDATE qa.model_calls SET state = %s, finished_at = clock_timestamp(), reason = %s, detail = %s,
                request_id = %s, input_tokens = %s, cached_tokens = %s, output_tokens = %s
         WHERE id = %s AND state IN ('reserved', 'sent') RETURNING *
-    """, (state, result.reason, result.request_id, result.input_tokens, result.cached_tokens,
-          result.output_tokens, call_id))
+    """, (state, result.reason, rejection(result.reason, result.detail), result.request_id, result.input_tokens,
+          result.cached_tokens, result.output_tokens, call_id))
 
 
 async def recover_calls(conn, task_id=None):
@@ -233,7 +247,7 @@ async def call_model(conn, purpose, task_id, participant_id, prompt, schema, max
             if not current:
                 raise Error("decision_not_allowed")
             if retry:
-                correction = reason
+                correction = rejection(reason, result.detail) or reason
             elif fallback:
                 model = providers.FALLBACK
             elif error:
