@@ -224,7 +224,10 @@ def test_lost_deploy_answer_is_reconciled_without_second_request(p, case):
     answer(current, p.prod_render.handler)
     if case == "two_deploys":
         p.prod_render.add(stage.commit_sha, "build_in_progress")
-    assert finish(p, current).status == ("stopped" if case == "two_deploys" else "released")
+    release = finish(p, current)
+    assert release.status == ("stopped" if case == "two_deploys" else "released")
+    if case == "two_deploys":
+        assert release.reason.startswith("Исход запроса деплоя не установлен")
     assert paths(p) == [*before, "/deploys"]
 
 
@@ -318,6 +321,15 @@ def test_unregistered_live_version_closes_release_until_registered(p, released):
     p.prod_service.broken.add(stage.commit_sha[:7])
     confirm(p, current, stage.commit_sha, "release-prod-3")
     assert (finish(p, current).status, p.prod_service.version) == ("failed", foreign[:7])
+
+
+def test_released_deploy_missing_in_registry_closes_release(p):
+    stage, current = deployed(p)
+    assert finish(p, current).status == "released"
+    p.registry.prod.append(p.registry.prod[0])
+    state = current.prod.state()
+    assert (state.can_release, state.prod_sha) == (False, p.base)
+    assert state.unavailable_reason.startswith(f"На prod работает версия {stage.commit_sha[:7]}")
 
 
 def test_foreign_version_before_deploy_request_is_not_replaced(p):
