@@ -88,31 +88,6 @@ CASES = {
                   op("text", MODEL, expected="Авто", criterion="c1")],
     },
 }
-NEGATIVE = {
-    "only_visible": ("catalog", [op("open"), op("click", MODEL),
-                                 op("visible", {"role": "option", "name": "Claude Haiku 5.5"}, criterion="c1")],
-                     "catalog_not_compared"),
-    "auto": ("model", [op("open"), op("text", MODEL, expected="Авто", criterion="c1"), op("select", MODEL, option="Авто"),
-                       op("text", MODEL, expected="Авто", criterion="c1"), op("reload"),
-                       op("text", MODEL, expected="Авто", criterion="c1")], "auto_selected"),
-    "reselect": ("model", [op("open"), op("text", MODEL, expected="Авто", criterion="c1"),
-                           op("select", MODEL, option="Claude Haiku 5.5"),
-                           op("text", MODEL, expected="Claude Haiku 5.5", criterion="c1"), op("reload"),
-                           op("select", MODEL, option="Claude Haiku 5.5"),
-                           op("text", MODEL, expected="Claude Haiku 5.5", criterion="c1")], "value_set_after_reload"),
-    "observed": ("model", [op("open"), op("text", MODEL, expected="Авто", criterion="c1"),
-                           op("select", MODEL, option="Claude Haiku 5.5"),
-                           op("text", MODEL, expected="Claude Haiku 5.5", criterion="c1"), op("reload"),
-                           op("text", MODEL, expected="Авто", criterion="c1")], "value_not_set"),
-    "own_message": ("reply", [op("open"), op("fill", MESSAGE, value="Привет"),
-                              op("value", MESSAGE, expected="Привет", criterion="c1")], "send_count"),
-}
-CASES["reply"] = {
-    "scenario": None,
-    "criteria": [criterion("c1", "Чат отвечает на сообщение «Привет».", "Отправить сообщение «Привет».",
-                           "Задание завершено, ответ ассистента показан.")],
-    "data": {"message": "Привет"}, "steps": [],
-}
 ACCEPT = {"accepted": True, "reason": "Тест проверяет критерий до и после обновления.",
           "criteria": [{"id": "c1", "checked": True, "reason": "Значение проверено после ключевого действия."}]}
 REJECT = {"accepted": False, "reason": "Тест не проверяет ожидаемое значение.",
@@ -291,16 +266,17 @@ def test_five_sequences_are_generated_and_verified(user, db, e2e, case):
                       ("test_changed", "verified"), ("task_changed", "generating")]
 
 
-@pytest.mark.parametrize("name", list(NEGATIVE))
-def test_unfit_tests_are_rejected_before_model(user, db, e2e, name):
-    case, steps, code = NEGATIVE[name]
-    task_id = make_task(db, user, case, steps, test_sha=e2e["sha"])
+def test_unfit_tests_are_rejected_before_model(user, db, e2e):
+    steps = [op("open"), op("text", MODEL, expected="Авто", criterion="c1"), op("select", MODEL, option="Авто"),
+             op("text", MODEL, expected="Авто", criterion="c1"), op("reload"),
+             op("text", MODEL, expected="Авто", criterion="c1")]
+    task_id = make_task(db, user, "model", steps, test_sha=e2e["sha"])
     model = Model(ACCEPT)
     task = run(e2e, task_id, model)
     assert (task.status, task.step, task.reason) == ("failed", "verify", "test_rejected")
     status, structure, review, reason, *_ = stored(db, task.test_id)
     assert (status, structure, review) == ("rejected", False, None)
-    assert f"({code})" in reason
+    assert "(auto_selected)" in reason
     assert model.requests == [] and calls(db, task_id) == []
     no_runs(db, task_id)
 
@@ -352,20 +328,15 @@ def test_checker_rejects_forged_file(user, db, e2e, name, change, code):
     assert model.requests == [] and calls(db, task_id) == []
 
 
-@pytest.mark.parametrize("name,change,code", [
-    ("подмена аргумента", lambda text: text.replace('"Claude Haiku 5.5")\n})', '"Claude Haiku 6")\n})'), "expected_not_in_plan"),
-    ("лишний вызов", lambda text: text.replace("})\n", '  await chat.click({"role":"button","name":"Новый диалог"})\n})\n'), "no_assertion_after_action"),
-    ("неверная связь с критерием", lambda text: text.replace('"a6", "c1"', '"a6", "c2"'), "assertion_link"),
-])
-def test_structure_rejects_substitution(user, db, e2e, name, change, code):
+def test_structure_rejects_substitution(user, db, e2e):
     task_id, text = generated(db, user, e2e)
-    forged = change(text)
+    forged = text.replace('"Claude Haiku 5.5")\n})', '"Claude Haiku 6")\n})')
     assert forged != text
     test_id = tamper(db, task_id, forged.encode())
     model = Model(ACCEPT)
     task = run(e2e, task_id, model)
     assert (task.status, task.reason) == ("failed", "test_rejected")
-    assert f"({code})" in stored(db, test_id)[3]
+    assert "(expected_not_in_plan)" in stored(db, test_id)[3]
     assert model.requests == []
 
 

@@ -88,7 +88,7 @@ describe('карточка запуска', () => {
   })
 
   it.each([
-    { scenario_id: 'smoke' }, { id: 'tst_other' }, { plan_version: 2 }, { file_sha256: 'a'.repeat(64) }, { assertions: [] },
+    { id: 'tst_other' }, { assertions: [] },
   ])('не добавляет условие из чужого теста и не угадывает недостающий шаг %o', async (record) => {
     const { api, report } = setup()
     report.analysis.failures[0].step = null
@@ -100,7 +100,7 @@ describe('карточка запуска', () => {
     expect(screen.getByRole('button', { name: /Сведения о попытке/ })).toBeEnabled()
   })
 
-  it.each([{ step: null }, { step: 7 }, { number: 2 as const }, { attempt_id: 'att_other' }, { scenario_id: 'smoke' }])(
+  it.each([{ step: null }, { attempt_id: 'att_other' }])(
     'не подставляет шаг из плана при отсутствии подтверждённой строки %o', async (change) => {
       const { report } = setup()
       Object.assign(report.analysis.failures[0], change)

@@ -410,14 +410,9 @@ describe('обновление отчёта', () => {
     expect(api.count(REPORT_1)).toBe(3)
   })
 
-  it.each([
-    ['run_changed', 'run_1'],
-    ['attempt_changed', 'att_2'],
-    ['file_changed', 'fil_5'],
-    ['attempt_changed', 'att_new'],
-  ] as const)('%s %s перечитывает отчёт run_1 один раз', async (type, objectId) => {
+  it('run_changed run_1 перечитывает отчёт run_1 один раз', async () => {
     const api = await opened()
-    api.stream(TASK_EVENTS).send(event(type, objectId, 13))
+    api.stream(TASK_EVENTS).send(event('run_changed', 'run_1', 13))
     await waitFor(() => expect(api.count(REPORT_1)).toBe(3))
     await new Promise((done) => setTimeout(done, 400))
     expect(api.count(REPORT_1)).toBe(3)

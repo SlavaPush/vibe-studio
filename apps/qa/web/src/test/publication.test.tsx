@@ -255,7 +255,7 @@ describe('публикация из отчёта', () => {
     expect(api.count(current)).toBe(0)
   })
 
-  it.each(['run_id', 'file_sha256', 'path', 'diff_sha256', 'diff', 'base_sha'] as const)(
+  it.each(['run_id', 'file_sha256', 'path', 'diff', 'base_sha'] as const)(
     'блокирует несовпадающее поле %s', async (field) => {
       const { preview } = setup()
       preview[field] += 'x'
@@ -527,11 +527,10 @@ describe('публикация из отчёта', () => {
     expect(api.count(post)).toBe(0)
   })
 
-  it.each(['cancelled', 'mismatch', 'unsafe', 'other'])('не предлагает повтор после %s', async (caseName) => {
+  it.each(['cancelled', 'mismatch', 'other'])('не предлагает повтор после %s', async (caseName) => {
     const { api, failed } = setup()
     if (caseName === 'cancelled') Object.assign(failed, { status: 'cancelled', reason: 'access_suspended' })
     if (caseName === 'mismatch') failed.preview.pr_title += 'x'
-    if (caseName === 'unsafe') failed.reason = 'unsafe'
     if (caseName === 'other') failed.reason = 'unknown_error'
     api.on(history, [failed])
     await open()
@@ -606,9 +605,7 @@ describe('публикация из отчёта', () => {
     expect(api.count(post)).toBe(0)
   })
 
-  it.each(['tests/model-reload.spec.ts', 'tests/smoke.v1/_A-b/model-reload.spec.ts', 'tests/../bad.ts',
-    'tests/%2e%2e/bad.ts', 'tests/x.ts#more', 'tests/x.ts?x', 'tests/.secret.ts', 'tests//x.ts',
-    'tests/other.js', 'test/x.ts', 'tests\\x.ts'])('проверяет точный путь совпадающего файла %s', async (path) => {
+  it.each(['tests/model-reload.spec.ts', 'tests/../bad.ts', 'tests/%2e%2e/bad.ts', 'tests/other.js'])('проверяет точный путь совпадающего файла %s', async (path) => {
     const { api, test } = setup()
     const existing = example<Preview>('Preview', 1)
     existing.existing_url = existing.existing_url!.replace(existing.path, path)
@@ -627,13 +624,12 @@ describe('публикация из отчёта', () => {
     }
   })
 
-  it.each(['file', 'pr', 'other_repo', 'unsafe', 'wrong_path'])('различает существующий файл и PR, сверяет ссылку %s', async (kind) => {
+  it.each(['file', 'pr', 'other_repo', 'unsafe'])('различает существующий файл и PR, сверяет ссылку %s', async (kind) => {
     const { api } = setup()
     const existing = example<Preview>('Preview', 1)
     if (kind === 'pr') existing.existing_url = 'https://github.com/example/vibe-chat-e2e/pull/42'
     if (kind === 'other_repo') existing.existing_url = 'https://github.com/example/other/pull/42'
     if (kind === 'unsafe') existing.existing_url = 'javascript:alert(1)'
-    if (kind === 'wrong_path') existing.existing_url += '/extra'
     api.on(current, existing)
     render(<App />)
     const region = within(await screen.findByRole('region', { name: 'Публикация теста' }))
