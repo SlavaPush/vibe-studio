@@ -289,7 +289,8 @@ class Preparation(RegistryCase):
 
 
 CHAT = {"chat_stage", "chat_demo_a"}
-READERS = CHAT | {"factory", "qa_api"}
+PANELS = {"factory", "qa_api"}
+READERS = CHAT | PANELS
 ADMIN = {"registry_admin"}
 INTERNAL = {
     "access.caller(text[])",
@@ -309,6 +310,17 @@ def permission_calls():
         "access.account_status(uuid)": (
             "SELECT * FROM access.account_status(%s)", (uuid.uuid4(),), READERS | {"qa_runner"},
         ),
+        "access.session_open(bytea,uuid,integer,bytea)": (
+            "SELECT access.session_open(%s, %s, 1, NULL)", (secrets.token_bytes(32), uuid.uuid4()), PANELS,
+        ),
+        "access.session_status(bytea)": (
+            "SELECT * FROM access.session_status(%s)", (secrets.token_bytes(32),), PANELS,
+        ),
+        "access.session_close(bytea)": ("SELECT access.session_close(%s)", (secrets.token_bytes(32),), PANELS),
+        "access.login_begin(bytea,bytea)": (
+            "SELECT * FROM access.login_begin(%s, %s)", (secrets.token_bytes(32), secrets.token_bytes(32)), PANELS,
+        ),
+        "access.login_end(uuid,text)": ("SELECT access.login_end(%s, 'denied')", (uuid.uuid4(),), PANELS),
         "access.paid_operations_allowed()": ("SELECT access.paid_operations_allowed()", None, set(APP_ROLES)),
         "access.create_test_user(text,integer,text)": (
             "SELECT * FROM access.create_test_user('stage', 1, %s)", (HASH,), {"qa_runner"},
@@ -417,6 +429,8 @@ class Permissions(RegistryCase):
                 ("access", "accounts"),
                 ("access", "applications"),
                 ("access", "events"),
+                ("access", "login_attempts"),
+                ("access", "sessions"),
                 ("access", "settings"),
                 ("access", "migrations"),
                 ("environments", "versions"),
@@ -487,6 +501,131 @@ class Visibility(RegistryCase):
         self.assertEqual(rows, [("expired",)])
         self.assertEqual(run("chat_stage", "SELECT access_version FROM access.login_lookup(%s)", (login,)), [(1,)])
         self.assertDenied("chat_stage", (account_id, 1, True), account_id, "expired")
+
+
+class PanelSessions(RegistryCase):
+    def open(self, role, account_id, version=1, previous=None):
+        token = secrets.token_bytes(32)
+        expires_at = run(role, "SELECT access.session_open(%s, %s, %s, %s)", (token, account_id, version, previous))[0][0]
+        return token, expires_at
+
+    def status(self, role, token):
+        rows = run(
+            role, "SELECT account_id, state, session_version, access_version FROM access.session_status(%s)", (token,)
+        )
+        return rows[0] if rows else None
+
+    def test_session_is_shared_by_panels(self):
+        _, account_id = create_participant()
+        for opener, closer in (("factory", "qa_api"), ("qa_api", "factory")):
+            with self.subTest(opener):
+                token, expires_at = self.open(opener, account_id)
+                self.assertIsNotNone(expires_at)
+                for role in PANELS:
+                    self.assertEqual(self.status(role, token), (account_id, "active", 1, 1))
+                self.assertEqual(run(closer, "SELECT access.session_close(%s)", (token,)), [(account_id,)])
+                self.assertEqual(run(opener, "SELECT access.session_close(%s)", (token,)), [(None,)])
+                for role in PANELS:
+                    self.assertIsNone(self.status(role, token))
+
+    def test_state_changes_are_visible_and_block_opening(self):
+        login, account_id = create_participant()
+        token, _ = self.open("factory", account_id)
+        reset(login)
+        self.assertEqual(self.status("qa_api", token), (account_id, "active", 1, 2))
+        self.assertIsNone(self.open("qa_api", account_id)[1])
+        set_state(login, "suspend")
+        self.assertEqual(self.status("qa_api", token), (account_id, "suspended", 1, 3))
+        self.assertIsNone(self.open("qa_api", account_id, 3)[1])
+        set_state(login, "resume")
+        token, _ = self.open("factory", account_id, 3)
+        set_state(login, "revoke")
+        self.assertEqual(self.status("qa_api", token), (account_id, "revoked", 3, 4))
+        self.assertIsNone(self.open("qa_api", account_id, 4)[1])
+
+    def test_test_record_has_no_session(self):
+        _, account_id = create_test_record("stage")
+        for role in PANELS:
+            token, expires_at = self.open(role, account_id)
+            self.assertIsNone(expires_at)
+            self.assertIsNone(self.status(role, token))
+
+    def test_opening_removes_previous_and_own_expired_sessions(self):
+        _, account_id = create_participant()
+        _, other_id = create_participant()
+        expired, _ = self.open("factory", account_id)
+        foreign, _ = self.open("factory", other_id)
+        run("registry_owner", "UPDATE access.sessions SET expires_at = now() WHERE token_hash IN (%s, %s)", (expired, foreign))
+        self.assertIsNone(self.status("qa_api", expired))
+        kept, _ = self.open("factory", account_id)
+        previous, _ = self.open("factory", account_id)
+        current, _ = self.open("qa_api", account_id, previous=previous)
+        rows = run("registry_owner", "SELECT token_hash FROM access.sessions WHERE account_id IN (%s, %s)", (account_id, other_id))
+        self.assertEqual({row[0] for row in rows}, {foreign, kept, current})
+
+
+class LoginAttempts(RegistryCase):
+    def setUp(self):
+        self.source = secrets.token_bytes(32)
+        self.pair = secrets.token_bytes(32)
+
+    def begin(self, role, pair=None):
+        return run(role, "SELECT * FROM access.login_begin(%s, %s)", (self.source, pair or self.pair))[0]
+
+    def end(self, role, attempt_id, outcome):
+        run(role, "SELECT access.login_end(%s, %s)", (attempt_id, outcome))
+
+    def deny(self, role, pair=None):
+        attempt_id, retry_after = self.begin(role, pair)
+        self.assertIsNone(retry_after)
+        self.end(role, attempt_id, "denied")
+
+    def assertLimited(self, pair=None):
+        for role in PANELS:
+            attempt_id, retry_after = self.begin(role, pair)
+            self.assertIsNone(attempt_id)
+            self.assertTrue(1 <= retry_after <= 900)
+
+    def test_panels_share_pair_limit(self):
+        for role in ("factory", "qa_api", "factory", "factory", "qa_api"):
+            self.deny(role)
+        self.assertLimited()
+        self.assertIsNotNone(self.begin("qa_api", secrets.token_bytes(32))[0])
+        run("registry_owner", "UPDATE access.login_attempts SET at = at - interval '15 minutes' WHERE pair_hash = %s",
+            (self.pair,))
+        self.assertIsNotNone(self.begin("factory")[0])
+
+    def test_panels_share_source_limit(self):
+        for index in range(30):
+            self.deny(("factory", "qa_api")[index % 2], secrets.token_bytes(32))
+        self.assertLimited(secrets.token_bytes(32))
+
+    def test_success_clears_pair_but_not_source(self):
+        for _ in range(4):
+            self.deny("factory")
+        self.end("qa_api", self.begin("qa_api")[0], "ok")
+        for _ in range(5):
+            self.deny("factory")
+        self.assertLimited()
+        for _ in range(21):
+            self.deny("qa_api", secrets.token_bytes(32))
+        self.assertLimited(secrets.token_bytes(32))
+
+    def test_success_keeps_failures_of_other_login(self):
+        for _ in range(4):
+            self.deny("factory")
+        self.end("qa_api", self.begin("qa_api", secrets.token_bytes(32))[0], "ok")
+        self.deny("factory")
+        self.assertLimited()
+
+    def test_simultaneous_attempts_take_places(self):
+        with ThreadPoolExecutor(8) as workers:
+            rows = list(workers.map(self.begin, ["factory", "qa_api"] * 4))
+        held = [row[0] for row in rows if row[0]]
+        self.assertEqual(len(held), 5)
+        self.assertEqual([row[1] for row in rows if not row[0]], [1] * 3)
+        self.end("factory", held[0], "released")
+        self.assertIsNotNone(self.begin("qa_api")[0])
 
 
 class TestUsers(RegistryCase):
@@ -1332,7 +1471,8 @@ class Upgrade(RegistryCase):
         old = docker(
             "exec", STAND["id"], "sh", "-c",
             "rm -rf /tmp/v6 && mkdir /tmp/v6 && cp /migrations/000[1-6]_*.sql /tmp/v6/"
-            " && sed '/0007_stage_factory/,/endif/d' /migrations/migrate.sql > /tmp/v6/migrate.sql"
+            " && sed -e '/0007_stage_factory/,/endif/d' -e '/0008_panel_sessions/,/endif/d'"
+            " /migrations/migrate.sql > /tmp/v6/migrate.sql"
             " && sed 's#/migrations/migrate.sql#/tmp/v6/migrate.sql#' /prepare-db.sql > /tmp/v6/prepare-db.sql"
             " && ls /tmp/v6 && grep -c 0007 /tmp/v6/migrate.sql /tmp/v6/prepare-db.sql || true",
         )
@@ -1372,8 +1512,8 @@ class Upgrade(RegistryCase):
             prepare(dbname=self.DB)
         finally:
             grant_logins()
-        self.assertEqual(self.migrations()[-1], "0007_stage_factory")
-        self.assertEqual(len(self.migrations()), 7)
+        self.assertEqual(self.migrations()[-2:], ["0007_stage_factory", "0008_panel_sessions"])
+        self.assertEqual(len(self.migrations()), 8)
         self.assertEqual(self.data(), before)
         self.assertEqual(self.catalog(self.DB), self.catalog("vibe"))
         dump = self.dump()

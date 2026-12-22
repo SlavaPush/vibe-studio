@@ -144,19 +144,6 @@ export function confirmedSha(release: ReleaseCandidate): string | null {
   return verifiedSha(release.verify, release.commit_sha)
 }
 
-export function qaBuildUrl(qa: string | null, sha: string): string | null {
-  if (!qa || !/^[0-9a-f]{40}$/.test(sha)) return null
-  const url = new URL(qa)
-  url.hash = `/?sha=${sha}`
-  return url.href
-}
-
-export function qaUrl(value: string | undefined): string | null {
-  if (!value || /[\\\s]/.test(value) || !/^https?:\/\/[^/?#]/i.test(value)) return null
-  try {
-    const url = new URL(value)
-    return url.username || url.password ? null : url.href
-  } catch {
-    return null
-  }
+export function qaBuildUrl(sha: string): string | null {
+  return /^[0-9a-f]{40}$/.test(sha) ? `/qa/#/?sha=${sha}` : null
 }

@@ -296,7 +296,6 @@ def test_no_access_record_or_registry_error(control, user, clients, db):
         assert read(observer, run)["status"] == "queued" and read(observer, run)["cancel"] is None
     finally:
         db.execute("GRANT EXECUTE ON FUNCTION access.account_status(uuid) TO qa_runner")
-    db.execute("DELETE FROM qa.sessions WHERE account_id IN (SELECT account_id FROM qa.profiles WHERE id = %s)", (user.me["id"],))
     db.execute("UPDATE qa.profiles SET account_id = gen_random_uuid() WHERE id = %s", (user.me["id"],))
     assert queue.claim(control) is None
     assert read(observer, run)["reasons"] == ["access_revoked"]

@@ -73,11 +73,13 @@ export async function toError(response: Response): Promise<ApiRequestError> {
   )
 }
 
+export const apiUrl = (path: string) => import.meta.env.BASE_URL + path.slice(1)
+
 export async function request(path: string, init: RequestInit = {}, guarded = true): Promise<Response> {
   const session = unauthorizedHandler
   let response: Response
   try {
-    response = await fetch(path, { ...init, credentials: 'same-origin' })
+    response = await fetch(apiUrl(path), { ...init, credentials: 'same-origin' })
   } catch (error) {
     if (init.signal?.aborted) throw error
     throw networkError()

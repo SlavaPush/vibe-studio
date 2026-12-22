@@ -289,6 +289,7 @@ describe('шапка', () => {
     render(<App />)
     await user.click(await screen.findByRole('button', { name: /Участник 1. Профиль/ }))
     await user.click(screen.getByRole('button', { name: 'Выйти' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Выйти из панели?' })).getByRole('button', { name: 'Выйти' }))
     expect(await screen.findByLabelText('Логин')).toBeVisible()
     expect(api.count('DELETE /api/session')).toBe(1)
     expect(screen.queryByText('Показано 1 из 1')).toBeNull()

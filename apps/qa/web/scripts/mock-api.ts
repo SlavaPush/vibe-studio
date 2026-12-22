@@ -171,7 +171,7 @@ export function mockApi(): Plugin {
   }
 
   const participantOf = (req: IncomingMessage) => {
-    const match = /(?:^|;\s*)qa_session=([^;]+)/.exec(req.headers.cookie ?? '')
+    const match = /(?:^|;\s*)vibe_session=([^;]+)/.exec(req.headers.cookie ?? '')
     return match ? (sessions.get(match[1]) ?? null) : null
   }
 
@@ -219,10 +219,10 @@ export function mockApi(): Plugin {
       if (!who || body.password !== PASSWORD) return apiError(res, 401, 'invalid_credentials', 'Неверный логин или пароль.')
       const token = crypto.randomUUID()
       sessions.set(token, who)
-      return send(res, 200, { ...who, expires_at: '2026-12-25T09:59:00Z' }, { 'Set-Cookie': `qa_session=${token}; HttpOnly; SameSite=Lax; Path=/` })
+      return send(res, 200, { ...who, expires_at: '2026-12-25T09:59:00Z' }, { 'Set-Cookie': `vibe_session=${token}; HttpOnly; SameSite=Lax; Path=/` })
     }
     if (route === 'DELETE /api/session') {
-      return send(res, 204, null, { 'Set-Cookie': 'qa_session=; Max-Age=0; Path=/' })
+      return send(res, 204, null, { 'Set-Cookie': 'vibe_session=; Max-Age=0; Path=/' })
     }
 
     const who = participantOf(req)
@@ -340,8 +340,9 @@ export function mockApi(): Plugin {
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        const path = req.url ?? ''
+        const path = (req.url ?? '').replace(/^\/qa(?=\/api\/)/, '')
         if (!path.startsWith('/api/') && !path.startsWith('/__mock/')) return next()
+        req.url = path
         handle(req, res).catch(() => apiError(res, 500, 'internal_error', 'Внутренняя ошибка.'))
       })
     },

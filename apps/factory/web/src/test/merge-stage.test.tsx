@@ -26,7 +26,6 @@ const published = releases.find((release) => release.is_published) as ReleaseCan
 const pending = releases.find((release) => release.status === 'pending') as ReleaseCandidate
 const freeQueue: ReleaseQueueState = { ...releaseQueue, release_blocked_by: null, blocked_reason: null }
 const direct: Run = (operation) => operation()
-const QA = 'https://qa.example/'
 const NOW = '2026-12-21T12:00:00Z'
 const FULL = published.commit_sha
 
@@ -94,7 +93,7 @@ describe('очередь слияний', () => {
   })
 })
 
-function renderReleases(list: ReleaseCandidate[], qa: string | null = QA) {
+function renderReleases(list: ReleaseCandidate[]) {
   const onOpenTask = vi.fn()
   render(
     <ReleaseQueue
@@ -105,7 +104,6 @@ function renderReleases(list: ReleaseCandidate[], qa: string | null = QA) {
       run={direct}
       onRefresh={vi.fn()}
       onOpenTask={onOpenTask}
-      qa={qa}
     />,
   )
   return { onOpenTask }
@@ -136,17 +134,15 @@ const qaCell = (id: string) => within(item(id)).getByText('Проверки в Q
 
 describe('ссылки в QA Studio по SHA', () => {
   it('формирует ссылку только для полного SHA', () => {
-    expect(qaBuildUrl(QA, FULL)).toBe(`https://qa.example/#/?sha=${FULL}`)
-    expect(qaBuildUrl('https://qa.example/app?x=1#/old', FULL)).toBe(`https://qa.example/app?x=1#/?sha=${FULL}`)
-    expect(qaBuildUrl(QA, FULL.slice(0, 7))).toBeNull()
-    expect(qaBuildUrl(QA, FULL.toUpperCase())).toBeNull()
-    expect(qaBuildUrl(null, FULL)).toBeNull()
+    expect(qaBuildUrl(FULL)).toBe(`/qa/#/?sha=${FULL}`)
+    expect(qaBuildUrl(FULL.slice(0, 7))).toBeNull()
+    expect(qaBuildUrl(FULL.toUpperCase())).toBeNull()
   })
 
   it('выпуск с подтверждённой проверкой ведёт к проверкам этой сборки', () => {
     renderReleases([published])
     const link = within(qaCell(published.id)).getByRole('link', { name: 'Проверки этой сборки a1b2c3d' })
-    expect(link).toHaveAttribute('href', `https://qa.example/#/?sha=${FULL}`)
+    expect(link).toHaveAttribute('href', `/qa/#/?sha=${FULL}`)
     expect(link).toHaveAttribute('title', FULL)
   })
 
@@ -163,12 +159,6 @@ describe('ссылки в QA Studio по SHA', () => {
     const cell = qaCell(release.id)
     expect(within(cell).queryByRole('link')).not.toBeInTheDocument()
     expect(cell).toHaveTextContent(text)
-  })
-
-  it('без адреса QA Studio называет причину вместо ссылки', () => {
-    renderReleases([published], null)
-    expect(within(qaCell(published.id)).queryByRole('link')).not.toBeInTheDocument()
-    expect(qaCell(published.id)).toHaveTextContent('Адрес QA Studio не настроен.')
   })
 
   it('после проверенного автоматического отката ведёт к восстановленной версии', () => {
@@ -189,15 +179,15 @@ describe('ссылки в QA Studio по SHA', () => {
     const cell = qaCell('rel_9')
     expect(cell).toHaveTextContent('Ссылки нет. Проверка после деплоя не подтвердила эту версию.')
     expect(within(cell).getByRole('link', { name: `Версия после отката ${target.slice(0, 7)}` }))
-      .toHaveAttribute('href', `https://qa.example/#/?sha=${target}`)
+      .toHaveAttribute('href', `/qa/#/?sha=${target}`)
   })
 
   it('сводка очереди выпусков ведёт к проверкам опубликованной версии только при подтверждении', () => {
-    const view = render(<ReleaseSummary releases={[published]} tasks={tasks} queue={freeQueue} updatedAt={NOW} qa={QA} />)
+    const view = render(<ReleaseSummary releases={[published]} tasks={tasks} queue={freeQueue} updatedAt={NOW} />)
     const aside = screen.getByRole('complementary', { name: 'Очередь выпусков' })
-    expect(within(aside).getByRole('link', { name: 'Проверки в QA Studio a1b2c3d' })).toHaveAttribute('href', `https://qa.example/#/?sha=${FULL}`)
+    expect(within(aside).getByRole('link', { name: 'Проверки в QA Studio a1b2c3d' })).toHaveAttribute('href', `/qa/#/?sha=${FULL}`)
     const unconfirmed = { ...published, verify: { ...published.verify!, expected_sha: pending.commit_sha } }
-    view.rerender(<ReleaseSummary releases={[unconfirmed]} tasks={tasks} queue={freeQueue} updatedAt={NOW} qa={QA} />)
+    view.rerender(<ReleaseSummary releases={[unconfirmed]} tasks={tasks} queue={freeQueue} updatedAt={NOW} />)
     expect(within(aside).queryByRole('link', { name: /Проверки в QA Studio/ })).not.toBeInTheDocument()
     expect(within(aside).getByText('Опубликовано сейчас', { exact: false })).toBeInTheDocument()
   })

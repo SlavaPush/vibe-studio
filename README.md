@@ -66,7 +66,7 @@ uv run --no-project --python 3.12 python -B -m unittest apps.qa.changes.tests.te
 uv run --directory infra/local --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' python -B -m unittest test_build_tests test_run_attempt
 ```
 
-Тест Caddy стенда `infra/local/test_caddy.py` в CI не входит. Caddyfile передаёт запросы `/api` на `host.docker.internal`: это имя задаёт Docker Desktop, а Docker на Linux-раннере GitHub его не знает. Тест запускает собственный контейнер с образом Caddy из `infra/local/compose.yaml` и не загружает образ. Все тесты стенда на Mac:
+Тест Caddy стенда `infra/local/test_caddy.py` в CI не входит. Caddyfile передаёт запросы `/qa/api/…` и `/factory/…` на `host.docker.internal`: это имя задаёт Docker Desktop, а Docker на Linux-раннере GitHub его не знает. Тест запускает собственный контейнер с образом Caddy из `infra/local/compose.yaml` и не загружает образ. Все тесты стенда на Mac:
 
 ```bash
 uv run --directory infra/local --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' python -B -m unittest

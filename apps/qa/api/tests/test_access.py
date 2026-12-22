@@ -12,8 +12,6 @@ import pytest
 
 from access import passwords
 from access.tests import test_registry as registry
-from app.auth import Counter
-from app.errors import Error
 from test_contract import OPERATIONS
 
 
@@ -26,7 +24,7 @@ def test_all_routes_guarded(clients):
             client.request(method, path, status=401, error="unauthorized")
         client.request(method, path, Host="stage.test", status=403, error="forbidden_origin")
         if method != "GET":
-            for origin in (None, "null", "https://stage.test", "http://qa.test", "https://qa.test:8443"):
+            for origin in (None, "null", "https://stage.test", "http://vibe.test", "https://vibe.test:8443"):
                 client.request(method, path, Origin=origin, status=403, error="forbidden_origin")
 
 
@@ -35,26 +33,19 @@ def test_unsupported_method(user):
     user.request("PUT", "/api/tasks", Origin=None, status=403, error="forbidden_origin")
 
 
-def test_login_removes_only_own_expired_sessions(clients, db):
+def test_session_of_other_panel_opens_qa(clients, db):
     client = clients()
-    active = copy(client)
-    client.login()
-    other = clients().login()
-    db.execute("UPDATE qa.sessions SET expires_at = now()")
-    client.cookie = None
-    db.execute("REVOKE INSERT ON qa.sessions FROM qa_api")
-    try:
-        client.request("POST", "/api/session", client.credentials, status=503, error="access_unavailable")
-        assert db.execute("SELECT count(*) FROM qa.sessions").fetchone() == (2,)
-    finally:
-        db.execute("GRANT INSERT ON qa.sessions TO qa_api")
-    active.login()
-    client.login()
-    assert active.request("GET", "/api/me") == active.me
-    assert client.request("GET", "/api/me") == client.me
-    assert db.execute("""
-        SELECT p.id FROM qa.sessions s JOIN qa.profiles p USING (account_id) WHERE s.expires_at <= now()
-    """).fetchall() == [(other.me["id"],)]
+    account_id = db.execute(
+        "SELECT id FROM access.accounts WHERE login = %s", (client.credentials["login"],)
+    ).fetchone()[0]
+    digest = hashlib.sha256(b"from-factory").digest()
+    registry.run("factory", "SELECT access.session_open(%s, %s, 1, NULL)", (digest, account_id))
+    client.cookie = "__Host-vibe_session=from-factory"
+    me = client.request("GET", "/api/me")
+    assert me["display_name"] == client.credentials["login"]
+    assert client.request("GET", "/api/me") == me
+    client.request("DELETE", "/api/session", status=204)
+    assert registry.run("factory", "SELECT * FROM access.session_status(%s)", (digest,)) == []
 
 
 def test_login_and_logout(clients, db):
@@ -65,14 +56,14 @@ def test_login_and_logout(clients, db):
     assert first.me["id"] == second.me["id"]
     assert first.cookie != second.cookie
     assert db.execute("SELECT count(*) FROM qa.profiles").fetchone() == (1,)
-    assert db.execute("SELECT count(*) FROM qa.sessions").fetchone() == (2,)
+    assert db.execute("SELECT count(*) FROM access.sessions").fetchone() == (2,)
     digest = hashlib.sha256(first.cookie.split("=")[1].encode()).digest()
-    assert db.execute("SELECT count(*) FROM qa.sessions WHERE token_hash = %s", (digest,)).fetchone() == (1,)
+    assert db.execute("SELECT count(*) FROM access.sessions WHERE token_hash = %s", (digest,)).fetchone() == (1,)
     assert first.request("GET", "/api/me") == first.me
     with first.connect("POST", "/api/session", first.credentials) as response:
         assert response.status == 200
         header = response.getheader("Set-Cookie")
-        assert header.startswith("__Host-qa_session=") and "Domain=" not in header
+        assert header.startswith("__Host-vibe_session=") and "Domain=" not in header
         for flag in ("HttpOnly", "Secure", "Path=/", "SameSite=lax", "Max-Age=604800"):
             assert flag in header
     first.request("GET", "/api/me", status=401, error="unauthorized")
@@ -130,18 +121,53 @@ def test_denials_and_login_limits(clients, password, db, monkeypatch):
     client.request("POST", "/api/session", client.credentials, **{"X-Forwarded-For": "192.0.2.1"})
 
 
-def test_counter_window():
-    counter = Counter(pending=30)
-    with pytest.raises(Error) as busy:
-        counter.check(30, 0)
-    assert busy.value.retry_after == 1
-    counter.pending = 0
-    counter.failures.extend(range(30))
-    with pytest.raises(Error) as limited:
-        counter.check(30, 30.1)
-    assert limited.value.retry_after == 870
-    counter.check(30, 900)
-    assert len(counter.failures) == 29
+def test_failures_in_factory_spend_qa_limit(clients):
+    def begin_in_factory(client, login):
+        keys = [hashlib.sha256(value.encode()).digest() for value in (client.address, f"{client.address}\n{login}")]
+        return registry.run("factory", "SELECT * FROM access.login_begin(%s, %s)", keys)[0]
+
+    def fail_in_factory(client, login):
+        registry.run("factory", "SELECT access.login_end(%s, 'denied')", (begin_in_factory(client, login)[0],))
+
+    client = clients()
+    login = client.credentials["login"]
+    for _ in range(4):
+        fail_in_factory(client, login)
+    wrong = {"login": login, "password": passwords.generate_password()}
+    client.request("POST", "/api/session", wrong, status=401, error="invalid_credentials")
+    client.request("POST", "/api/session", client.credentials, status=429, error="rate_limited")
+    assert begin_in_factory(client, login)[0] is None
+    other = clients()
+    for _ in range(30):
+        fail_in_factory(other, registry.new_login())
+    other.request("POST", "/api/session", other.credentials, status=429, error="rate_limited")
+
+
+def test_successful_login_restores_limit(clients):
+    client = clients()
+    wrong = client.credentials | {"password": passwords.generate_password()}
+    for _ in range(2):
+        for _ in range(4):
+            client.request("POST", "/api/session", wrong, status=401, error="invalid_credentials")
+        client.login()
+
+
+def test_untrusted_proxy_header_is_ignored(server, clients, monkeypatch):
+    monkeypatch.setattr(server[0].state.limiter, "trust_proxy", False)
+    client = clients()
+    wrong = client.credentials | {"password": passwords.generate_password()}
+    for index in range(5):
+        client.request("POST", "/api/session", wrong, status=401, **{"X-Forwarded-For": f"192.0.2.{index}"})
+    client.request("POST", "/api/session", client.credentials, status=429, **{"X-Forwarded-For": "192.0.2.9"})
+
+
+def test_login_is_refused_without_attempt_registry(clients, db):
+    client = clients()
+    db.execute("REVOKE EXECUTE ON FUNCTION access.login_begin(bytea, bytea) FROM qa_api")
+    try:
+        client.request("POST", "/api/session", client.credentials, status=503, error="access_unavailable")
+    finally:
+        db.execute("GRANT EXECUTE ON FUNCTION access.login_begin(bytea, bytea) TO qa_api")
 
 
 def test_login_validation(clients):
@@ -152,55 +178,57 @@ def test_login_validation(clients):
 
 def test_access_changes_close_streams(clients):
     with ExitStack() as stack:
-        users = [clients().login() for _ in range(3)]
+        users = [clients().login() for _ in range(4)]
         streams = [stack.enter_context(u.connect("GET", "/api/events")) for u in users]
         assert all(s.status == 200 for s in streams)
         start = time.monotonic()
         for user, action in zip(users, ["suspend", "suspend", "revoke"]):
             registry.set_state(user.credentials["login"], action)
         registry.set_state(users[1].credentials["login"], "resume")
+        registry.reset(users[3].credentials["login"])
         for stream in streams:
             assert stream.read() == b""
         assert time.monotonic() - start < 7
         for user in users:
             user.request("GET", "/api/me", status=401, error="unauthorized")
             user.request("GET", "/api/events", status=401, error="unauthorized")
-        for user in (users[0], users[2]):
+        for user in (users[0], users[2], users[3]):
             user.request("POST", "/api/session", user.credentials, status=401, error="invalid_credentials")
         users[1].login()
         assert users[1].request("GET", "/api/me") == users[1].me
 
 
 def test_registry_unavailable(user, db):
-    db.execute("REVOKE EXECUTE ON FUNCTION access.account_status(uuid), access.login_lookup(text), access.record_logout(uuid) FROM qa_api")
-    try:
-        with user.connect("GET", "/api/events") as stream:
-            assert stream.status == 200
-            assert user.request("GET", "/api/me") == user.me
+    functions = "access.session_status(bytea), access.login_lookup(text), access.record_logout(uuid)"
+    with user.connect("GET", "/api/events") as stream:
+        assert stream.status == 200
+        db.execute(f"REVOKE EXECUTE ON FUNCTION {functions} FROM qa_api")
+        try:
             user.request("POST", "/api/session", user.credentials, status=503, error="access_unavailable")
             assert stream.read() == b""
-        for path in ("/api/events", "/api/me"):
-            err = user.request("GET", path, status=503, error="access_unavailable")
-            assert err["retryable"]
-        user.request("DELETE", "/api/session", status=204)
-        user.request("GET", "/api/me", status=401, error="unauthorized")
-    finally:
-        db.execute("GRANT EXECUTE ON FUNCTION access.account_status(uuid), access.login_lookup(text), access.record_logout(uuid) TO qa_api")
+            for path in ("/api/events", "/api/me"):
+                err = user.request("GET", path, status=503, error="access_unavailable")
+                assert err["retryable"]
+            user.request("DELETE", "/api/session", status=204)
+        finally:
+            db.execute(f"GRANT EXECUTE ON FUNCTION {functions} TO qa_api")
+    user.request("GET", "/api/me", status=401, error="unauthorized")
 
 
 def test_session_storage_failure(user, db):
-    db.execute("REVOKE DELETE ON qa.sessions FROM qa_api")
+    functions = "access.session_open(bytea, uuid, integer, bytea), access.session_close(bytea)"
+    db.execute(f"REVOKE EXECUTE ON FUNCTION {functions} FROM qa_api")
     try:
         user.request("DELETE", "/api/session", status=503, error="access_unavailable")
         user.request("POST", "/api/session", user.credentials, status=503, error="access_unavailable")
         assert user.request("GET", "/api/me") == user.me
         assert db.execute("SELECT count(*) FROM access.events WHERE event='login'").fetchone() == (2,)
     finally:
-        db.execute("GRANT DELETE ON qa.sessions TO qa_api")
+        db.execute(f"GRANT EXECUTE ON FUNCTION {functions} TO qa_api")
 
 
 def test_expiry_and_registry_timeout(user, db):
-    db.execute("UPDATE qa.sessions SET expires_at = now()")
+    db.execute("UPDATE access.sessions SET expires_at = now()")
     user.request("GET", "/api/me", status=401, error="unauthorized")
     with db.transaction():
         db.execute("LOCK TABLE access.accounts IN ACCESS EXCLUSIVE MODE")
@@ -227,7 +255,8 @@ def test_permissions_and_migration(db):
     for role in ("qa_api", "qa_runner"):
         with registry.connect(role) as conn:
             for table in (
-                "access.accounts", "access.events", "access.settings", "access.applications", "access.migrations",
+                "access.accounts", "access.events", "access.sessions", "access.settings", "access.applications",
+                "access.migrations", "access.login_attempts",
                 "environments.versions", "environments.stage_requests", "chat_stage.private", "chat_demo_a.private",
             ):
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):

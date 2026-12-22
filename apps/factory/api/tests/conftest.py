@@ -7,6 +7,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +24,7 @@ from fastapi.testclient import TestClient
 
 from app.branch_check import run_git
 from app.config import REPO_ROOT, Settings
+from app.db import utcnow
 from app.main import create_app
 from app.models_gateway import ModelCall, ModelsGateway, ProviderReply
 from app.registry import StageRefused, access_unavailable
@@ -479,6 +481,8 @@ class FakeRegistry:
 
     def __init__(self) -> None:
         self.accounts: dict[str, dict[str, Any]] = {}
+        self.sessions: dict[bytes, dict[str, Any]] = {}
+        self.attempts: dict[str, dict[str, Any]] = {}
         self.journal: list[dict[str, Any]] = []
         self.calls: list[str] = []
         self.lock = threading.Lock()
@@ -613,6 +617,30 @@ class FakeRegistry:
     def events(self, account_id: str | None = None) -> list[dict[str, Any]]:
         return [event for event in self.journal if account_id is None or event["account_id"] == account_id]
 
+    def login_begin(self, source_hash: bytes, pair_hash: bytes) -> dict[str, Any]:
+        self._enter("login_begin")
+        with self.lock:
+            now = utcnow()
+            for key, value, limit in (("source", source_hash, 30), ("pair", pair_hash, 5)):
+                rows = [row for row in self.attempts.values() if row[key] == value and row["at"] > now - timedelta(minutes=15)]
+                if len(rows) >= limit:
+                    ends = [row["at"] + timedelta(minutes=15) - now for row in rows if not row["pending"]]
+                    return {"attempt_id": None, "retry_after": int(min(ends).total_seconds()) + 1 if ends else 1}
+            attempt_id = str(uuid.uuid4())
+            self.attempts[attempt_id] = {"source": source_hash, "pair": pair_hash, "pending": True, "at": now}
+            return {"attempt_id": attempt_id, "retry_after": None}
+
+    def login_end(self, attempt_id: str, outcome: str) -> None:
+        self._enter("login_end")
+        with self.lock:
+            if outcome == "denied":
+                self.attempts[attempt_id].update(pending=False, at=utcnow())
+                return
+            pair = self.attempts.pop(attempt_id)["pair"]
+            for row in self.attempts.values():
+                if outcome == "ok" and row["pair"] == pair and not row["pending"]:
+                    row["pair"] = None
+
     def lookup(self, login: str) -> dict[str, Any] | None:
         self._enter("lookup")
         with self.lock:
@@ -652,11 +680,40 @@ class FakeRegistry:
             "suspension_seq": account["suspension_seq"], "is_test": False,
         }
 
-    def status(self, account_id: str) -> dict[str, Any] | None:
-        self._enter("status")
+    def session_open(
+        self, token_hash: bytes, account_id: str, access_version: int, previous_hash: bytes | None
+    ) -> datetime | None:
+        self._enter("session_open")
         with self.lock:
             account = self._visible(account_id)
-            return None if account is None else self._status(account)
+            if account is None or account["state"] != "active" or account["access_version"] != access_version:
+                return None
+            self.sessions.pop(previous_hash, None)
+            expires_at = utcnow() + timedelta(days=7)
+            self.sessions[token_hash] = {
+                "account_id": account_id, "session_version": access_version, "expires_at": expires_at,
+            }
+            return expires_at
+
+    def session_status(self, token_hash: bytes) -> dict[str, Any] | None:
+        self._enter("session_status")
+        with self.lock:
+            session = self.sessions.get(token_hash)
+            if session is None or session["expires_at"] <= utcnow():
+                return None
+            account = self.accounts[session["account_id"]]
+            return self._status(account) | session | {"display_name": account["display_name"]}
+
+    def session_close(self, token_hash: bytes) -> str | None:
+        self._enter("session_close")
+        with self.lock:
+            return self.sessions.pop(token_hash, {}).get("account_id")
+
+    def expire_sessions(self, account_id: str) -> None:
+        with self.lock:
+            for session in self.sessions.values():
+                if session["account_id"] == account_id:
+                    session["expires_at"] = utcnow()
 
     def record_logout(self, account_id: str) -> None:
         self._enter("record_logout")
@@ -768,7 +825,7 @@ class Factory:
             return None
         if isinstance(self.registry, FakeRegistry):
             return self.registry.seq(row["account_id"])
-        status = self.registry.status(row["account_id"])
+        _, status = self.registry.work_status(row["account_id"])
         return None if status is None else status["suspension_seq"]
 
     def queued_task(self, owner_id: str, text: str = UI_TASK) -> str:
@@ -1266,6 +1323,7 @@ def database_url(request: pytest.FixtureRequest, tmp_path: Path):
 class PgAdmin:
     def __init__(self, stand: Any) -> None:
         self.stand = stand
+        stand.run("registry_owner", "DELETE FROM access.login_attempts")
 
     def create(
         self, login: str | None = None, display_name: str | None = None, password_hash: str = TEST_HASH

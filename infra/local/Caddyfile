@@ -18,13 +18,23 @@ https://demo-a.test, https://demo-a.test:8444 {
 	reverse_proxy demo-a:10000
 }
 
-https://qa.test {
-	tls /certs/qa.test.pem /certs/qa.test-key.pem
-	handle /api/* {
-		reverse_proxy host.docker.internal:{$QA_API_PORT:8003}
+https://vibe.test {
+	tls /certs/vibe.test.pem /certs/vibe.test-key.pem
+	redir /qa /qa/
+	redir /factory /factory/
+	handle_path /qa/* {
+		handle /api/* {
+			reverse_proxy host.docker.internal:{$QA_API_PORT:8003}
+		}
+		handle {
+			root * /srv/qa
+			file_server
+		}
+	}
+	handle_path /factory/* {
+		reverse_proxy host.docker.internal:{$FACTORY_API_PORT:8001}
 	}
 	handle {
-		root * /srv/qa
-		file_server
+		respond 404
 	}
 }

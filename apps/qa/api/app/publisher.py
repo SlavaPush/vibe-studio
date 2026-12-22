@@ -182,7 +182,7 @@ def copied(sources, known, published):
 
 
 def texts(item, title, publishing):
-    report_url = f"{publishing.origin}/#/tasks/{item['task_id']}/runs/{item['run_id']}"
+    report_url = f"{publishing.origin}/qa/#/tasks/{item['task_id']}/runs/{item['run_id']}"
     subject = f"QA {item['task_id']}: {' '.join(title.split())[:TITLE_LENGTH]}"
     message = "\n".join([subject, "", f"Сценарий: {item['scenario_id']}", f"Файл: {item['path']}",
                          f"SHA-256 файла: {item['file_sha256']}", ""])
