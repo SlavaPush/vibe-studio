@@ -116,10 +116,10 @@ def db(postgres):
         conn.execute("UPDATE access.settings SET paid_allowed = true")
         registry.register("registry_admin", "stage", "https://stage.test", STAGE_SHA)
         registry.register("registry_admin", "stage", "https://stage.test", STAGE_SHA)
-        registry.register("registry_admin", "demo-a", "https://demo-a.test", DEMO_SHA, STAGE_SHA)
+        registry.register("registry_admin", "prod", "https://prod.test", DEMO_SHA, STAGE_SHA)
         conn.execute("""
             INSERT INTO qa.measurements (environment, version_no, commit_sha, instance)
-            VALUES ('stage', 2, %s, 'process-1'), ('demo-a', 1, %s, 'process-2')
+            VALUES ('stage', 2, %s, 'process-1'), ('prod', 1, %s, 'process-2')
         """, (STAGE_SHA, DEMO_SHA))
         add_scenario(conn)
         yield conn

@@ -13,9 +13,9 @@ https://stage.test, https://stage.test:8443 {
 	reverse_proxy stage:10000
 }
 
-https://demo-a.test, https://demo-a.test:8444 {
-	tls /certs/demo-a.test.pem /certs/demo-a.test-key.pem
-	reverse_proxy demo-a:10000
+https://prod.test, https://prod.test:8444 {
+	tls /certs/prod.test.pem /certs/prod.test-key.pem
+	reverse_proxy prod:10000
 }
 
 https://vibe.test {

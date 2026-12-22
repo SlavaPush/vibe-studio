@@ -91,7 +91,7 @@ async def runs(conn, task_id, commit_sha):
 ENVIRONMENTS = """
     SELECT e.environment, v.version_no, v.commit_sha, v.base_sha, v.release_ref,
            m.commit_sha AS commit, m.instance, m.checked_at
-    FROM (VALUES ('stage'), ('demo-a')) AS e(environment)
+    FROM (VALUES ('stage'), ('prod')) AS e(environment)
     LEFT JOIN environments.current() v USING (environment)
     LEFT JOIN qa.measurements m ON m.environment = e.environment AND m.version_no = v.version_no
 """
@@ -142,8 +142,8 @@ COVERAGE = """
     )) FROM qa.catalog c LIMIT 1
 """
 EXAMPLES = [
-    {"text": "Проверь сохранение модели", "environment": "demo-a"},
-    {"text": "После обновления вкладки должна остаться выбранная текстовая модель.", "environment": "demo-a"},
+    {"text": "Проверь сохранение модели", "environment": "prod"},
+    {"text": "После обновления вкладки должна остаться выбранная текстовая модель.", "environment": "prod"},
     {"text": "Неотправленный текст в поле «Сообщение» должен остаться после обновления вкладки.", "environment": "stage"},
     {"text": "Проверь, что чат правильно отвечает на вопросы", "environment": "stage"},
 ]
@@ -170,7 +170,7 @@ async def overview(conn, participant_id):
                    (SELECT jsonb_build_object('left_run_id', a.id, 'right_run_id', b.id)
                     FROM qa.runs b JOIN qa.runs a ON a.id = b.source_run_id
                     WHERE b.id = %s AND a.status = 'finished' AND b.status = 'finished'
-                      AND a.target->>'environment' = 'demo-a' AND b.target->>'environment' = 'stage') AS comparison,
+                      AND a.target->>'environment' <> b.target->>'environment') AS comparison,
                    ARRAY(SELECT to_jsonb(v) FROM versions v ORDER BY environment DESC) AS environments,
                    CASE WHEN heartbeat IS NULL OR heartbeat < statement_timestamp() - interval '10 seconds'
                           THEN 'offline'

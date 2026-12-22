@@ -30,7 +30,7 @@ class Environment:
 
 ENVIRONMENTS = {
     "stage": Environment("stage.test", 8443),
-    "demo-a": Environment("demo-a.test", 8444),
+    "prod": Environment("prod.test", 8444),
 }
 
 

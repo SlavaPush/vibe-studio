@@ -15,7 +15,7 @@ const MODELS = [
 
 const PAGE = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>vibe-chat</title></head><body>
 <main id="app" aria-busy="true"><p role="status">Загрузка…</p></main>
-<img src="https://demo-a.test/pixel.png" alt=""><img src="https://example.com/pixel.png" alt="">
+<img src="https://prod.test/pixel.png" alt=""><img src="https://example.com/pixel.png" alt="">
 <script>
 const app = document.getElementById('app')
 let model = 'Авто'
@@ -135,7 +135,7 @@ function read(req) {
   })
 }
 
-for (const [name, port] of [['stage', 8443], ['demo-a', 8444]]) {
+for (const [name, port] of [['stage', 8443], ['prod', 8444]]) {
   const tls = { cert: readFileSync('/cert.pem'), key: readFileSync('/key.pem') }
   createServer(tls, async (req, res) => {
     const host = name + '.test'
@@ -156,7 +156,7 @@ for (const [name, port] of [['stage', 8443], ['demo-a', 8444]]) {
         `window.labelSuffix = ${JSON.stringify(mode.labelSuffix ?? '')}\n`
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE.replace('<script>\n', '<script>\n' + settings))
     } else if (path === '/redirect') {
-      res.writeHead(302, { location: 'https://demo-a.test/' }).end()
+      res.writeHead(302, { location: 'https://prod.test/' }).end()
     } else if (path === '/api/version') {
       send(res, 200, { version: name, instance: name, commit: process.env.CHAT_SHA })
     } else if (path === '/api/session' && req.method === 'POST' && req.headers.origin === 'https://' + host) {

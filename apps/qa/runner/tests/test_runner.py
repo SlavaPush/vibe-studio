@@ -112,7 +112,7 @@ class Inputs(unittest.TestCase):
             self.assertEqual((approved[key]["test_file"], approved[key]["status"]), (None, "no_test"))
 
     def test_research_container(self):
-        args = sandbox.research_args("rsh_id", IMAGE, sandbox.ENVIRONMENTS["demo-a"])
+        args = sandbox.research_args("rsh_id", IMAGE, sandbox.ENVIRONMENTS["prod"])
         for flag, expected in (
             ("--network", "qa-rsh_id"), ("--cap-drop", "ALL"), ("--user", "1001:1001"), ("--pull", "never"),
             ("--memory", "2g"), ("--pids-limit", "512"), ("--log-driver", "none"), ("--label", f"{sandbox.LABEL}=rsh_id"),
@@ -123,7 +123,7 @@ class Inputs(unittest.TestCase):
         self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--mount"],
                          [f"type=bind,source={sandbox.ROOT_CA},target=/rootCA.pem,readonly"])
         self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--env"], [
-            "HOME=/tmp", "TMPDIR=/tmp", "BASE_URL=https://demo-a.test", "PROXY_SERVER=http://proxy:3128",
+            "HOME=/tmp", "TMPDIR=/tmp", "BASE_URL=https://prod.test", "PROXY_SERVER=http://proxy:3128",
             "NODE_EXTRA_CA_CERTS=/rootCA.pem",
         ])
         self.assertEqual(args[args.index(IMAGE) + 1:], ["research"])
@@ -194,7 +194,7 @@ class Inputs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, patch.object(attempt, "ATTEMPTS", Path(root)), \
                 patch.object(sandbox, "cleanup", return_value=[]), patch.object(attempt, "read_version") as read:
             for row, expected in (((TARGET | {"version_no": 2}, "https://stage.test"), "stale"),
-                                  ((TARGET, "https://demo-a.test"), "blocked")):
+                                  ((TARGET, "https://prod.test"), "blocked")):
                 with patch.object(registry, "current", return_value=row):
                     self.assertEqual(attempt.run_attempt(conn, **REQUEST)[0]["result"], expected)
                 read.assert_not_called()

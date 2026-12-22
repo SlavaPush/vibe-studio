@@ -116,7 +116,7 @@ class Fixture(unittest.TestCase):
 
     def target(self, **changes):
         return {
-            "environment": "demo-a", "version_no": 1, "commit_sha": self.commit,
+            "environment": "prod", "version_no": 1, "commit_sha": self.commit,
             "base_sha": self.base, "release_ref": None,
         } | changes
 
@@ -193,7 +193,7 @@ class Changes(Fixture):
 
     def test_invalid_target(self):
         for changes in (
-            {"environment": "prod"}, {"version_no": 0}, {"version_no": True}, {"release_ref": "x"},
+            {"environment": "production"}, {"version_no": 0}, {"version_no": True}, {"release_ref": "x"},
             {"base_sha": None, "commit_sha": None}, {"base_sha": self.commit},
         ):
             with self.subTest(changes):

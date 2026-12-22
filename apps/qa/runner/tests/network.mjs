@@ -13,7 +13,7 @@ assert.equal(results.bsize * results.blocks, 64 * 1024 * 1024)
 assert.equal(results.type, 0x01021994)
 assert.equal(statfsSync('/tmp').type, 0x01021994)
 const origin = process.env.BASE_URL
-const other = origin === 'https://stage.test' ? 'demo-a.test' : 'stage.test'
+const other = origin === 'https://stage.test' ? 'prod.test' : 'stage.test'
 const destinations = [
   other, 'example.com', 'host.docker.internal', 'postgres:5432', 'factory.test', 'qa.test',
   '169.254.169.254', ...process.argv.slice(2),

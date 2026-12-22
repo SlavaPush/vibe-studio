@@ -57,7 +57,7 @@ def test_errors():
 
 def test_empty_overview_example(user, db):
     db.execute("TRUNCATE qa.measurements, qa.saved_scenarios")
-    db.execute("DELETE FROM environments.versions WHERE environment = 'demo-a'")
+    db.execute("DELETE FROM environments.versions WHERE environment = 'prod'")
     example, = [json.loads(raw) for name, raw in EXAMPLES if name == "Overview" and '"offline"' in raw]
     overview = user.request("GET", "/api/overview")
     assert overview["limits"]["paid_allowed"] is True

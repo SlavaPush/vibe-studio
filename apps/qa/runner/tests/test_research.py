@@ -218,7 +218,7 @@ class Operations(ResearchCase):
         self.assertGreaterEqual(done["result"]["denied_requests"], 2)
         after = self.control()
         self.assertEqual(after["runs"], before["runs"])
-        self.assertEqual(after["hosts"].get("demo-a"), before["hosts"].get("demo-a"))
+        self.assertEqual(after["hosts"].get("prod"), before["hosts"].get("prod"))
         self.assertEqual([v["phase"] for v in done["result"]["versions"]][0], "before")
         self.assertEqual(done["result"]["versions"][-1]["phase"], "after")
 
@@ -312,7 +312,7 @@ class Operations(ResearchCase):
         done = self.explore([OPEN, op("click", "link", "Уйти"), op("visible", "button", "Новый диалог")])
         self.assertEqual(done["outcome"], "blocked")
         self.assertGreaterEqual(done["result"]["denied_requests"], 2)
-        self.assertEqual(self.control()["hosts"].get("demo-a"), before["hosts"].get("demo-a"))
+        self.assertEqual(self.control()["hosts"].get("prod"), before["hosts"].get("prod"))
 
 
 RENAME = [
@@ -329,7 +329,7 @@ class Refusals(ResearchCase):
             ([OPEN, op("click", "button", "Отправить")], "send_forbidden"),
             ([OPEN, op("press", "textbox", "Сообщение", key="Enter")], "invalid_target"),
             ([OPEN, {"action": "evaluate", "code": "1"}], "unknown_action"),
-            ([{"action": "open", "url": "https://demo-a.test"}], "unknown_field"),
+            ([{"action": "open", "url": "https://prod.test"}], "unknown_field"),
             ([OPEN, op("fill", "textbox", "Сообщение", value="не из плана")], "not_in_plan"),
             ([OPEN, op("text", "combobox", "Модель", expected="Модель Б")], "not_in_plan"),
             ([OPEN, op("visible", "button", "Новый диалог") | {"criterion": "c9"}], "unknown_criterion"),
@@ -384,7 +384,7 @@ class Refusals(ResearchCase):
             ([b'{"type":"operation","id":1,"op":{"action":"evaluate","code":"document.cookie"}}',
               b'{"type":"operation","id":2,"op":{"action":"click","target":{"role":"button","name":"\\u041e\\u0442\\u043f'
               b'\\u0440\\u0430\\u0432\\u0438\\u0442\\u044c"}}}',
-              b'{"type":"operation","id":3,"op":{"action":"open","url":"https://demo-a.test"}}',
+              b'{"type":"operation","id":3,"op":{"action":"open","url":"https://prod.test"}}',
               b'{"type":"operation","id":4,"op":{"action":"open"}}', b"not json"],
              ["unknown_action", "send_forbidden", "unknown_field", None, "invalid_message"]),
             ([b"x" * (protocol.LIMITS["inputLine"] + 10)], ["too_large"]),
@@ -419,7 +419,7 @@ class Refusals(ResearchCase):
                     self.assertEqual(registry.revoke_users(self.conn, directory / "users.json"), [])
         self.assert_clean()
         after = self.control()
-        self.assertEqual((after["runs"], after["hosts"].get("demo-a")), (before["runs"], before["hosts"].get("demo-a")))
+        self.assertEqual((after["runs"], after["hosts"].get("prod")), (before["runs"], before["hosts"].get("prod")))
 
 
 class Access(ResearchCase):
@@ -457,7 +457,7 @@ class Access(ResearchCase):
         self.assertEqual(self.research_of(task)[1:], ("waiting", True))
         with db.connect("qa_runner") as other:
             self.assertTrue(other.execute("SELECT pg_try_advisory_lock(hashtext('qa.browser'))").fetchone()[0])
-        done = self.explore([OPEN], environment="demo-a", lock=lambda: worker.exclusive(self.conn))
+        done = self.explore([OPEN], environment="prod", lock=lambda: worker.exclusive(self.conn))
         self.assertEqual(done["outcome"], "done", done["reasons"])
         self.assertIsNone(self.row(done["id"])[3])
         self.assertEqual(self.research_of(task)[1], "waiting")
@@ -589,7 +589,7 @@ class Commit(ResearchCase):
                 for _ in range(2):
                     self.assertEqual(research.recover(self.conn), [])
                     self.assertEqual(self.row(done["id"])[:2], ("finished", "interrupted"))
-        for environment in ("stage", "demo-a"):
+        for environment in ("stage", "prod"):
             with self.subTest(environment):
                 task, done = self.run_with(lambda task, item: None, environment)
                 self.assertEqual((done["outcome"], done["written"]), ("done", True))
@@ -822,7 +822,7 @@ class Recovery(ResearchCase):
                 owner.execute("UPDATE qa.researches SET status = 'running' WHERE id = %s", (item.id,))
         live = self.task()
         db.run("postgres", "INSERT INTO qa.researches (id, task_id, plan_version, environment, target, status) "
-                           "SELECT 'rsh_' || left(md5(%s), 24), id, 1, 'demo-a', target, 'waiting' FROM qa.tasks "
+                           "SELECT 'rsh_' || left(md5(%s), 24), id, 1, 'prod', target, 'waiting' FROM qa.tasks "
                            "WHERE id = %s", (live, live))
         live_id = self.conn.execute("SELECT id FROM qa.researches WHERE task_id = %s", (live,)).fetchone()[0]
         process = self.launch("queue")
@@ -843,7 +843,7 @@ class Recovery(ResearchCase):
         self.assert_clean()
 
     def test_cli(self):
-        task = self.task("demo-a")
+        task = self.task("prod")
         path = self.root / "cli.json"
         script = {"operations": [OPEN, op("click", "button", "Повторить")],
                   "clarifications": [[op("click", "button", "Повторить", [{"role": "region", "name": "Вторая область"}])]]}
@@ -856,7 +856,7 @@ class Recovery(ResearchCase):
         self.assert_clean()
         for content in ("[]", '{"operations": [{"action": "evaluate"}]}', '{"operations": [], "extra": 1}'):
             path.write_text(content)
-            process = self.launch("research", "--task", self.task("demo-a"), "--operations", str(path))
+            process = self.launch("research", "--task", self.task("prod"), "--operations", str(path))
             output = self.output(process, 60)
             self.assertEqual(process.returncode, 1, output)
             self.assertIn("файл операций", output)

@@ -17,7 +17,7 @@ const request = (kind: StageRequest['kind'], object_id: string, initiator: strin
 const queue = () => [...screen.getByRole('complementary', { name: 'Очередь' }).querySelectorAll<HTMLElement>('.queue > li')]
 const TITLE = 'После обновления вкладки должна остаться выбранная текстовая модель.'
 
-function researchOn(environment: 'stage' | 'demo-a'): Task {
+function researchOn(environment: 'stage' | 'prod'): Task {
   const target = example<Overview>('Overview').environments.find((item) => item.environment === environment)!.target!
   return { ...example<Task>('Task', 3), id: 'tsk_3', status: 'generating', step: 'research', target }
 }
@@ -142,8 +142,8 @@ describe('причина ожидания', () => {
     expect(screen.queryByText('Ожидание')).toBeNull()
   })
 
-  it('не приписывает исследованию на demo-a ожидание stage', async () => {
-    const research = researchOn('demo-a')
+  it('не приписывает исследованию на prod ожидание stage', async () => {
+    const research = researchOn('prod')
     const overview = overviewWith((value) => {
       value.stage_holder = request('release', 'rel_7', 'Участник 3')
       value.queue = [request('research', research.id, 'Участник 1', 'stage')]
@@ -162,7 +162,7 @@ describe('доступность среды', () => {
   it.each([
     [0, '0 обращений'], [1, '1 обращение'], [2, '2 обращения'], [5, '5 обращений'],
     [11, '11 обращений'], [21, '21 обращение'], [22, '22 обращения'],
-  ])('при занятом stage и %i ожидающих называет держателя и размер очереди, demo-a остаётся доступной', async (count, size) => {
+  ])('при занятом stage и %i ожидающих называет держателя и размер очереди, prod остаётся доступной', async (count, size) => {
     dashboard(overviewWith((overview) => {
       overview.stage_holder = request('release', 'rel_83', 'Участник 3')
       overview.queue = Array.from({ length: count }, (_, index) => request('rollback', `rel_${100 + index}`, 'Участник 1', 'stage'))
@@ -176,7 +176,7 @@ describe('доступность среды', () => {
     expect(tile('stage')).toHaveTextContent('Занят')
     expect(tile('stage')).not.toHaveTextContent('Можно запускать')
     expect(tile('stage').querySelector('.signal')).toHaveClass('warn')
-    expect(tile('demo-a')).toHaveTextContent('Можно запускать')
+    expect(tile('prod')).toHaveTextContent('Можно запускать')
   })
 
   it('при свободном stage показывает готовность', async () => {
@@ -191,7 +191,7 @@ describe('доступность среды', () => {
     dashboard(overviewWith((overview) => { overview.runner = 'offline'; overview.stage_holder = null }))
     render(<App />)
     await screen.findByRole('region', { name: 'Среды' })
-    for (const name of ['stage', 'demo-a']) {
+    for (const name of ['stage', 'prod']) {
       expect(tile(name)).toHaveTextContent('Данные устарели')
       expect(tile(name)).toHaveTextContent('Исполнитель не подключён, замеры среды не обновляются.')
       expect(tile(name)).not.toHaveTextContent('Можно запускать')
@@ -203,13 +203,13 @@ describe('доступность среды', () => {
     const api = dashboard(overviewWith((overview) => { overview.stage_holder = null }))
     render(<App />)
     await screen.findByRole('region', { name: 'Среды' })
-    expect(tile('demo-a')).toHaveTextContent('Можно запускать')
+    expect(tile('prod')).toHaveTextContent('Можно запускать')
     const release = await reconnect(api)
-    expect(tile('demo-a')).toHaveTextContent('Данные устарели')
-    expect(tile('demo-a')).not.toHaveTextContent('Нет связи с сервером')
+    expect(tile('prod')).toHaveTextContent('Данные устарели')
+    expect(tile('prod')).not.toHaveTextContent('Нет связи с сервером')
     expect(screen.getAllByText(/Данные могут устареть/)).toHaveLength(1)
     release()
-    await waitFor(() => expect(tile('demo-a')).toHaveTextContent('Можно запускать'))
+    await waitFor(() => expect(tile('prod')).toHaveTextContent('Можно запускать'))
   })
 
   it('в форме новой проверки предупреждает об очереди на занятом stage', async () => {
@@ -222,7 +222,7 @@ describe('доступность среды', () => {
     expect(select).toHaveAccessibleDescription(
       'stage занят: Выпуск Factory rel_83, Участник 3. В очереди 1 обращение. Новая проверка встанет в очередь.',
     )
-    await user.selectOptions(select, 'demo-a')
+    await user.selectOptions(select, 'prod')
     expect(select).toHaveAccessibleDescription('Можно запускать')
   })
 

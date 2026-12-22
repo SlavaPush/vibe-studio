@@ -62,7 +62,7 @@ REGISTRY_ADMIN_URL=postgresql://registry_admin.<PROJECT-REF>:<пароль>@<а�
 
 | Команда | Что делает |
 |---|---|
-| `list` | Таблица участников: логин, имя, состояние, дата создания, последний вход в `chat stage`, `chat demo-a`, `factory`, `qa`. Тестовые записи не показываются |
+| `list` | Таблица участников: логин, имя, состояние, дата создания, последний вход в `chat stage`, `chat prod`, `factory`, `qa`. Тестовые записи не показываются |
 | `create LOGIN [--name ИМЯ] [--allow-redirect]` | Создаёт участника и один раз показывает пароль. Имя по умолчанию равно логину |
 | `reset LOGIN [--allow-redirect]` | Заменяет пароль, закрывает прежние сеансы и один раз показывает новый пароль |
 | `suspend LOGIN` | Приостанавливает доступ |
@@ -101,12 +101,12 @@ REGISTRY_ADMIN_URL=postgresql://registry_admin.<PROJECT-REF>:<пароль>@<а�
 
 ## Команда `env`
 
-1. Аргументы проверяются без сети. Среда `stage` или `demo-a`. Адрес имеет вид `https://имя` или `https://имя:порт` без пути. SHA и `--base` состоят из 40 символов `0-9a-f`, `--base` не равен SHA. Для `demo-a` нужен `--base`: это SHA сборки `B`.
+1. Аргументы проверяются без сети. Среда `stage` или `prod`. Адрес имеет вид `https://имя` или `https://имя:порт` без пути. SHA и `--base` состоят из 40 символов `0-9a-f`, `--base` не равен SHA. Без `--base` базой становится SHA предыдущей версии среды. У первой версии база неизвестна.
 2. Программа запрашивает `GET <URL>/api/version` с проверкой сертификата и имени. Предел ожидания 10 секунд. Прокси из окружения не используются. Перенаправления не выполняются: ответ `3xx` считается неподтверждённой версией.
 3. Поле `commit` ответа сравнивается с SHA.
 4. Только при совпадении программа вызывает `environments.register` и выводит номер версии.
 
-Если фабрика ожидает или удерживает доступ к `stage`, регистрация `stage` завершается с кодом 4 без записи. Дождитесь завершения выпуска или отката и проверьте текущую версию командой `env` без аргументов. Доступ к `demo-a` не меняется.
+Если фабрика ожидает или удерживает доступ к `stage`, регистрация `stage` завершается с кодом 4 без записи. Дождитесь завершения выпуска или отката и проверьте текущую версию командой `env` без аргументов. Доступ к `prod` не меняется.
 
 При расхождении SHA, `commit: null`, недоступном адресе, ошибке TLS, ответе не `200` и ответе не в JSON запись не создаётся, код выхода 7.
 
@@ -120,7 +120,7 @@ REGISTRY_ADMIN_URL=postgresql://registry_admin.<PROJECT-REF>:<пароль>@<а�
 |---|---|
 | 0 | Команда выполнена |
 | 1 | Непредвиденная ошибка |
-| 2 | Неверные аргументы: формат логина, SHA или адреса, `demo-a` без `--base`, имя вне границ, неверный `--limit` |
+| 2 | Неверные аргументы: формат логина, SHA или адреса, имя вне границ, неверный `--limit` |
 | 3 | Участник не найден. Тестовые записи админка не меняет |
 | 4 | Действие недопустимо в текущем состоянии, в том числе регистрация `stage` при обращении фабрики |
 | 5 | Логин занят |
@@ -202,28 +202,24 @@ uv run --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' -m unittest di
 
    В stderr `Версия подтверждена: commit совпадает.` В stdout `stage: версия N`. На новом стенде `N` равно 1.
 
-4. Зарегистрировать `demo-a`. На стенде сборки `A` ещё нет, поэтому базой служит любой другой SHA из истории `vibe-chat-app`. Вторая команда должна вывести `разные`. Если она ничего не вывела, SHA совпадают: возьмите предыдущий commit командой `set base_sha (git -C ../vibe-chat-app rev-parse HEAD~1)`.
+4. Зарегистрировать `prod` с тем же SHA.
 
    ```fish
-   set base_sha (git -C ../vibe-chat-app rev-parse HEAD)
-   test $base_sha != $chat_sha; and echo разные
-   ./access/admin/admin.py env demo-a https://demo-a.test $chat_sha --base $base_sha --ca-file infra/local/certs/rootCA.pem
+   ./access/admin/admin.py env prod https://prod.test $chat_sha --ca-file infra/local/certs/rootCA.pem
    ```
 
-   В stdout `demo-a: версия N`.
+   В stdout `prod: версия N`.
 
-5. Проверить отказы `env`. Первая команда передаёт SHA, которого нет на `stage`. Вторая не передаёт `--ca-file`. Третья не передаёт `--base` для `demo-a`.
+5. Проверить отказы `env`. Первая команда передаёт SHA, которого нет на `stage`. Вторая не передаёт `--ca-file`.
 
    ```fish
-   ./access/admin/admin.py env stage https://stage.test $base_sha --ca-file infra/local/certs/rootCA.pem
+   ./access/admin/admin.py env stage https://stage.test (string repeat -n 40 0) --ca-file infra/local/certs/rootCA.pem
    echo $status
    ./access/admin/admin.py env stage https://stage.test $chat_sha
    echo $status
-   ./access/admin/admin.py env demo-a https://demo-a.test $chat_sha
-   echo $status
    ```
 
-   Первая команда сообщает `среда сообщает commit …, ожидался …`, код 7. Вторая сообщает об ошибке TLS, код 7. Третья сообщает `Для demo-a нужен --base`, код 2. Новых версий нет.
+   Первая команда сообщает `среда сообщает commit …, ожидался …`, код 7. Вторая сообщает об ошибке TLS, код 7. Новых версий нет.
 
 6. Показать текущие версии.
 
@@ -231,7 +227,7 @@ uv run --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' -m unittest di
    ./access/admin/admin.py env
    ```
 
-   Две строки: `demo-a` и `stage` с номерами из шагов 3 и 4 и SHA `$chat_sha`. У `demo-a` в столбце `база` значение `$base_sha`.
+   Две строки: `prod` и `stage` с номерами из шагов 3 и 4 и SHA `$chat_sha`.
 
 7. Создать участника.
 

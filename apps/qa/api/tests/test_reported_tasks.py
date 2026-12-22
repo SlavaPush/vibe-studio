@@ -141,7 +141,7 @@ def research_task(db, user, repos, number, data):
     task_id = "tsk_" + secrets.token_hex(16)
     target = registry.run("qa_runner", """
         SELECT to_jsonb(c) FROM (SELECT environment, version_no, commit_sha, base_sha, release_ref
-                                 FROM environments.current() WHERE environment = 'demo-a') c
+                                 FROM environments.current() WHERE environment = 'prod') c
     """)[0][0]
     seq = registry.run("qa_runner", """
         SELECT s.suspension_seq FROM qa.profiles p, access.account_status(p.account_id) s WHERE p.id = %s
@@ -372,7 +372,7 @@ def running_clarification(db, task_id, index, number=1):
     research_id = "rsh_" + secrets.token_hex(12)
     db.execute("""
         INSERT INTO qa.researches (id, task_id, plan_version, environment, target, status, proposal_id)
-        SELECT %s, id, plan_version, 'demo-a', target, 'running', (SELECT id FROM qa.proposals WHERE task_id = %s)
+        SELECT %s, id, plan_version, 'prod', target, 'running', (SELECT id FROM qa.proposals WHERE task_id = %s)
         FROM qa.tasks WHERE id = %s
     """, (research_id, task_id, task_id))
     request = {"index": index, "operation": STEPS[index - 1], "reason": "ambiguous", "candidates": [], "elements": [],

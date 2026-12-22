@@ -269,7 +269,7 @@ class ProxyTest(ServerTest):
 
     def test_connect_denied(self):
         host, port = self.target.split(":")
-        for address in (("demo-a.test", 443), ("stage.test", 80), ("example.com", 443), (host, int(port))):
+        for address in (("prod.test", 443), ("stage.test", 80), ("example.com", 443), (host, int(port))):
             with self.subTest(address):
                 connection = self.connect()
                 connection.set_tunnel(*address)

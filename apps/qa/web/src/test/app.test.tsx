@@ -193,7 +193,7 @@ describe('обзор', () => {
     dashboard(api)
     render(<App />)
     const environments = await screen.findByRole('region', { name: 'Среды' })
-    expect(within(environments).getByRole('button', { name: /^demo-a/ })).toHaveTextContent('Можно запускать')
+    expect(within(environments).getByRole('button', { name: /^prod/ })).toHaveTextContent('Можно запускать')
     expect(within(environments).getByRole('button', { name: /^stage/ })).toHaveTextContent('Занят')
     expect(within(environments).getAllByText('bbbbbbb').length).toBeGreaterThan(0)
     expect(screen.getByText('Исполнитель свободен')).toBeInTheDocument()
@@ -223,7 +223,7 @@ describe('обзор', () => {
     const stage = screen.getAllByRole('option', { name: /^stage:/ }) as HTMLOptionElement[]
     expect(stage).toHaveLength(2)
     for (const option of stage) expect(option.disabled).toBe(true)
-    for (const option of screen.getAllByRole('option', { name: /^demo-a:/ })) expect(option).toBeEnabled()
+    for (const option of screen.getAllByRole('option', { name: /^prod:/ })) expect(option).toBeEnabled()
   })
 
   it('ставит сохранённый сценарий с клавиатуры и открывает карточку', async () => {

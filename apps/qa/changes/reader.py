@@ -268,7 +268,7 @@ def _full_sha(value, label: str) -> str:
 def _validate_target(target) -> dict:
     if not isinstance(target, dict) or set(target) != {"environment", "version_no", "commit_sha", "base_sha", "release_ref"}:
         raise ChangesError("invalid_target", "неверные поля записи среды")
-    if target["environment"] not in ("stage", "demo-a") or type(target["version_no"]) is not int or target["version_no"] < 1:
+    if target["environment"] not in ("stage", "prod") or type(target["version_no"]) is not int or target["version_no"] < 1:
         raise ChangesError("invalid_target", "неверная запись среды")
     release_ref = target["release_ref"]
     if release_ref is not None and (not isinstance(release_ref, str) or not RELEASE_REF.fullmatch(release_ref)):

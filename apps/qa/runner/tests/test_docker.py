@@ -147,24 +147,24 @@ ENV TEST_SHA={sha}
                 time.sleep(0.2)
         db.prepare()
         cls.disabled = db.run("postgres", "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_runner'")[0][0]
-        options = [part for role in ("chat_stage", "chat_demo_a", "registry_admin", "qa_runner")
+        options = [part for role in ("chat_stage", "chat_prod", "registry_admin", "qa_runner")
                    for part in ("-e", f"{role.upper()}_PASSWORD={db.PASSWORDS[role]}")]
         db.docker("exec", *options, pg, "psql", "-X", "-q", "-U", "postgres", "-d", "vibe",
                   "-f", "/prepare-db.sql", "-f", "/prepare-qa.sql")
         cls.conn = cls.enterClassContext(db.connect("qa_runner"))
         db.register("registry_admin", "stage", "https://stage.test", CHAT_SHA)
-        db.register("registry_admin", "demo-a", "https://demo-a.test", CHAT_SHA, db.sha())
+        db.register("registry_admin", "prod", "https://prod.test", CHAT_SHA, db.sha())
 
     @classmethod
     def start_servers(cls):
         key = cls.root / "key.pem"
         subprocess.run([
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=stage.test",
-            "-addext", "subjectAltName=DNS:stage.test,DNS:demo-a.test,IP:127.0.0.1",
+            "-addext", "subjectAltName=DNS:stage.test,DNS:prod.test,IP:127.0.0.1",
             "-keyout", key, "-out", sandbox.ROOT_CA,
         ], check=True, capture_output=True)
         cls.server = cls.start(
-            "--network-alias", "stage.test", "--network-alias", "demo-a.test",
+            "--network-alias", "stage.test", "--network-alias", "prod.test",
             "-p", "127.0.0.1::8443", "-p", "127.0.0.1::8444",
             "-v", f"{key}:/key.pem:ro", "-v", f"{sandbox.ROOT_CA}:/cert.pem:ro",
             "-v", f"{TESTS}/{cls.server_script}:/server.mjs:ro",
@@ -303,7 +303,7 @@ class Containers(DockerCase):
 
                 sockets = []
                 with patch.object(sandbox, "run_test", inspect):
-                    result, path = self.run_one("login", count, "demo-a")
+                    result, path = self.run_one("login", count, "prod")
                 self.assertEqual(result["result"], "passed", result["reasons"])
                 self.assertEqual(sockets, ["tmpfs"])
                 self.assertTrue(seen)
@@ -399,7 +399,7 @@ class Containers(DockerCase):
         ident = secrets.token_hex(12)
         path = attempt.ATTEMPTS / ident
         path.mkdir(parents=True)
-        registry.create_users(self.conn, path, "demo-a", 2)
+        registry.create_users(self.conn, path, "prod", 2)
         sandbox.start_proxy(ident, self.image, sandbox.ENVIRONMENTS["stage"])
         for _ in range(2):
             self.assertEqual(attempt.recover(self.conn), [])
