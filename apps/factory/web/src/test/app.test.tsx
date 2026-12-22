@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { NETWORK_MESSAGE } from '@/api/client'
 import type { Participant, Task } from '@/api/types'
 import App from '@/App'
@@ -412,6 +412,8 @@ describe('выход', () => {
     await confirmLogout()
     expect(await screen.findByRole('alert')).toHaveTextContent(text)
     expect(screen.getByRole('button', { name: 'Выйти' })).toBeEnabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Выйти' })).toHaveFocus())
+    expect(screen.getByRole('button', { name: 'Выйти' })).toHaveAccessibleDescription(text)
     expect(source.closed).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
@@ -949,6 +951,7 @@ describe('постановка и решения в панели', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Поставить задачу' }))
     expect(await screen.findByRole('heading', { level: 1, name: created.title })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: created.title })).toHaveFocus())
     expect(window.location.hash).toBe('#/tasks/tsk_200')
     expect(screen.getByText('Задача принята и ждёт свободного слота.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('link', { name: 'Все задачи' }))
@@ -1319,9 +1322,11 @@ describe('обзор Factory', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Отменить задачу' }))
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
     act(() => source.fail())
-    expect(await screen.findByRole('alert')).toHaveTextContent('Данные могут устареть')
+    expect(await screen.findByText(/Данные могут устареть/)).toHaveAttribute('role', 'alert')
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     await waitFor(() => expect(document.getElementById('task-decision')).toHaveFocus())
+    expect(within(document.getElementById('task-decision') as HTMLElement).getByRole('alert'))
+      .toHaveTextContent('Подтверждение устарело, решение не отправлено. Связь с Factory потеряна.')
     expect(screen.queryByRole('button', { name: 'Отменить задачу' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Утвердить требования' })).not.toBeInTheDocument()
     await waitFor(() => expect(FakeEventSource.all(STREAM)).toHaveLength(2), SLOW)
@@ -1331,19 +1336,43 @@ describe('обзор Factory', () => {
     expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
   })
 
-  it('изменение версии по SSE закрывает старое подтверждение отмены без отправки решения', async () => {
+  it('новая версия по SSE без смены доступности оставляет подтверждение отмены открытым', async () => {
     const api = backend()
     api.on('GET /api/tasks/' + developing.id, { ...developing, version: developing.version + 1 })
+    api.on('POST /api/tasks/tsk_101/decisions', () =>
+      apiError(409, 'version_mismatch', 'Задача изменилась. Обновите карточку и примите решение заново.'),
+    )
+    render(<App />)
+    await ready()
+    const source = openStream()
+    fireEvent.click(within(stack()).getByRole('link', { name: developing.title }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Отменить задачу' }))
+    const dialog = await screen.findByRole('alertdialog')
+    const before = api.count('GET /api/tasks/' + developing.id)
+    act(() => source.emit(taskEvent(developing.id, 'role_started')))
+    await waitFor(() => expect(api.count('GET /api/tasks/' + developing.id)).toBe(before + 1), SLOW)
+    await waitFor(() => expect(screen.getByText('Версия задачи').nextElementSibling).toHaveTextContent(String(developing.version + 1)))
+    expect(screen.getByRole('alertdialog')).toBe(dialog)
+    expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отменить задачу' }))
+    await waitFor(() => expect(api.count('POST /api/tasks/tsk_101/decisions')).toBe(1))
+    expect(api.bodies('POST /api/tasks/tsk_101/decisions')[0]).toMatchObject({ decision: 'cancel', expected_version: developing.version + 1 })
+  })
+
+  it('смена этапа по SSE закрывает подтверждение отмены, называет причину и не отправляет решение', async () => {
+    const api = backend()
+    api.on('GET /api/tasks/' + developing.id, { ...developing, status: 'awaiting_release', version: developing.version + 1 })
     render(<App />)
     await ready()
     const source = openStream()
     fireEvent.click(within(stack()).getByRole('link', { name: developing.title }))
     fireEvent.click(await screen.findByRole('button', { name: 'Отменить задачу' }))
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
-    act(() => source.emit(taskEvent(developing.id, 'role_started')))
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
-    await waitFor(() => expect(document.getElementById('task-decision')).toHaveFocus())
-    expect(screen.getByRole('button', { name: 'Отменить задачу' })).toBeEnabled()
+    act(() => source.emit(taskEvent(developing.id, 'status_changed')))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument(), SLOW)
+    const decision = document.getElementById('task-decision') as HTMLElement
+    await waitFor(() => expect(decision).toHaveFocus())
+    expect(within(decision).getByRole('alert')).toHaveTextContent(/^Подтверждение устарело, решение не отправлено\. /)
     expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
   })
 
@@ -1355,5 +1384,42 @@ describe('обзор Factory', () => {
       'https://user@qa.example', 'https://user:pass@qa.example', 'ftp://qa.example',
       'https://qa.example:65536', 'https://qa.example\\other', 'javascript:alert(1)',
     ]) expect(qaUrl(value)).toBeNull()
+  })
+})
+
+describe('переходы внутри обзора', () => {
+  it('повторное «История» при адресе #releases снова ведёт к заголовку выпусков с видимым фокусом', async () => {
+    backend()
+    window.history.replaceState(null, '', '#releases')
+    render(<App />)
+    await ready()
+    await connect()
+    const heading = screen.getByRole('heading', { name: 'Выпуски vibe-chat' })
+    const link = screen.getByRole('link', { name: 'История' })
+    link.focus()
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    expect(fireEvent.click(link)).toBe(false)
+    expect(heading).toHaveFocus()
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true, focusVisible: true })
+    expect(window.location.hash).toBe('#releases')
+    focus.mockRestore()
+  })
+
+  it('после входа заголовок обзора получает фокус без видимой рамки', async () => {
+    const api = backend(null)
+    let session = false
+    api.on('GET /api/me', () => (session ? json(200, maria) : unauthorized()))
+    api.on('POST /api/factory-session', () => {
+      session = true
+      return json(200, maria)
+    })
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+    render(<App />)
+    await login()
+    await ready()
+    const heading = screen.getByRole('heading', { name: 'Задачи и выпуски' })
+    expect(heading).toHaveFocus()
+    expect(focus.mock.calls[focus.mock.contexts.lastIndexOf(heading)]).toEqual([{ preventScroll: true, focusVisible: false }])
+    focus.mockRestore()
   })
 })

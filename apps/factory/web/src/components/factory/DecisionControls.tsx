@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -47,6 +47,27 @@ export function DecisionMessage<D extends string>({ notice, pending, onRetry, re
   )
 }
 
+export function useConfirmation(available: boolean, reason: string, focusId: string) {
+  const [open, setOpen] = useState(false)
+  const [stale, setStale] = useState<string | null>(null)
+  if (open && !available) {
+    setOpen(false)
+    setStale(`Подтверждение устарело, решение не отправлено. ${reason}`)
+  }
+  useEffect(() => {
+    if (stale) focusSection(focusId)
+  }, [stale, focusId])
+  const onOpenChange = (value: boolean) => {
+    setOpen(value)
+    if (value) setStale(null)
+  }
+  return { open, onOpenChange, stale }
+}
+
+export function StaleConfirmation({ text }: { text: string | null }) {
+  return text && <p role="alert" className="text-sm text-destructive">{text}</p>
+}
+
 interface ConfirmButtonProps {
   label: string
   title: string
@@ -54,6 +75,8 @@ interface ConfirmButtonProps {
   disabled?: boolean
   describedBy?: string
   focusOnConfirm?: string
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   onConfirm: () => void
 }
 
@@ -64,11 +87,13 @@ export function ConfirmButton({
   disabled,
   describedBy,
   focusOnConfirm,
+  open,
+  onOpenChange,
   onConfirm,
 }: ConfirmButtonProps) {
   const confirmed = useRef(false)
   return (
-    <AlertDialog>
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogTrigger asChild>
         <Button ref={focusWhenUnavailable(focusOnConfirm)} type="button" variant="outline" disabled={disabled} aria-describedby={describedBy}>
           {label}

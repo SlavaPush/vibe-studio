@@ -75,7 +75,9 @@ export function TaskForm({ run, onCreated, readOnly = false }: TaskFormProps) {
       <DialogContent
         aria-describedby="task-text-hint"
         onCloseAutoFocus={(event) => {
-          if (window.location.hash.startsWith('#/tasks/')) event.preventDefault()
+          if (!window.location.hash.startsWith('#/tasks/')) return
+          event.preventDefault()
+          document.getElementById('task-heading')?.focus({ preventScroll: true })
         }}
       >
         <DialogTitle>Новая задача</DialogTitle>

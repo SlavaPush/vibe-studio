@@ -9,7 +9,7 @@ export function ChangesSummary({ task, onOpen }: { task: Task; onOpen: () => voi
   return (
     <section className="panel pad">
       <div className="sectionhead">
-        <h2>Изменения</h2>
+        <h2 id="task-changes-heading" tabIndex={-1}>Изменения</h2>
         <button id="open-diff" type="button" className="textlink" onClick={onOpen}>Открыть diff<Icon name="arrow" /></button>
       </div>
       <p>{summary || task.text}</p>

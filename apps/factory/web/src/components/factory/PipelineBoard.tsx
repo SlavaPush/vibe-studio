@@ -312,6 +312,7 @@ export function EventFeed({ events, decisions }: EventFeedProps) {
     if (!node) return
     if (typeof node.scrollTo === 'function') node.scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' })
     else node.scrollTop = 0
+    node.focus({ preventScroll: true, focusVisible: true })
     setUnseen(0)
   }
 
@@ -339,7 +340,7 @@ export function EventFeed({ events, decisions }: EventFeedProps) {
           onScroll={(event) => {
             if (unseen > 0 && event.currentTarget.scrollTop <= AT_TOP) setUnseen(0)
           }}
-          className="relative max-h-[60vh] overflow-y-auto overscroll-contain rounded-md [overflow-anchor:none] desk:max-h-96"
+          className="relative max-h-[60vh] overflow-y-auto overscroll-contain rounded-md outline-none [overflow-anchor:none] focus-visible:ring-[3px] focus-visible:ring-ring/50 desk:max-h-96"
         >
           <EventList ref={list} events={ordered} decisions={decisions} />
         </div>

@@ -22,7 +22,7 @@ import {
   type TaskEvent,
   type TaskStatus,
 } from '@/api/types'
-import { ConfirmButton, DecisionMessage } from '@/components/factory/DecisionControls'
+import { ConfirmButton, DecisionMessage, StaleConfirmation, useConfirmation } from '@/components/factory/DecisionControls'
 import { TaskHistoryDialog } from '@/components/factory/DecisionHistory'
 import { EventFeed, NowLine, PipelineBoard } from '@/components/factory/PipelineBoard'
 import { ChangesSummary, ChecksSummary, Versions } from '@/components/factory/TaskSummary'
@@ -152,6 +152,11 @@ export function TaskCard({
   const retry = canAct(participant, task, 'retry')
   const roleCanRetry = participant.id === task.owner_id || retry.allowed
   const showCancel = !readOnly && task.owner_id === participant.id && TASK_DECISION_STATUSES.cancel.includes(task.status)
+  const cancelConfirm = useConfirmation(
+    showCancel && cancel.allowed,
+    readOnly ? 'Связь с Factory потеряна.' : cancel.allowed ? '' : cancel.reason,
+    'task-decision',
+  )
   const changes = task.changed_files.length > 0 || task.branch || task.head_sha || task.merge_sha
   const checks = task.head_sha || task.merge_sha || task.checks || task.pr_review
   const activeRelease = releases.find((item) => item.id === queue?.active_release_id)
@@ -174,20 +179,21 @@ export function TaskCard({
     focusSection('task-tabs-heading')
   }
 
-  const diffFocus = useRef(false)
-  const diffHeading = (node: HTMLHeadingElement | null) => {
-    if (!node || !diffFocus.current) return
-    diffFocus.current = false
-    focusSection('task-diff-heading')
+  const pendingFocus = useRef<string | null>(null)
+  const tabHeading = (node: HTMLHeadingElement | null) => {
+    if (!node || pendingFocus.current !== node.id) return
+    pendingFocus.current = null
+    focusSection(node.id)
   }
-  const openDiff = () => {
-    if (tab === 'diff') {
-      focusSection('task-diff-heading')
+  const openSection = (value: string, heading: string) => {
+    if (tab === value) {
+      focusSection(heading)
       return
     }
-    diffFocus.current = true
-    changeTab('diff')
+    pendingFocus.current = heading
+    changeTab(value)
   }
+  const openDiff = () => openSection('diff', 'task-diff-heading')
 
   return (
     <>
@@ -288,6 +294,7 @@ export function TaskCard({
               </>
             )}
             {(task.rework_count > 0 || task.rework_reason) && <ReworkPanel task={task} />}
+            <StaleConfirmation text={cancelConfirm.stale} />
             <DecisionMessage
               notice={decision.notice}
               pending={decision.pending}
@@ -296,7 +303,7 @@ export function TaskCard({
             />
           </section>
           {changes && <ChangesSummary task={task} onOpen={openDiff} />}
-          {checks && <ChecksSummary task={task} onOpen={() => showTab('checks')} />}
+          {checks && <ChecksSummary task={task} onOpen={() => openSection('checks', 'task-report-heading')} />}
           <section className="panel pad" id="task-tabs">
             <div className="sectionhead mb-3">
               <h2 id="task-tabs-heading" tabIndex={-1}>{tab === 'spec' ? 'Требования' : 'Подробности задачи'}</h2>
@@ -364,7 +371,7 @@ export function TaskCard({
 
               <TabsContent value="diff" className={`grid gap-3 ${panelClass}`}>
                 <section aria-labelledby="task-diff-heading" className="grid gap-3">
-                  <h3 id="task-diff-heading" ref={diffHeading} tabIndex={-1}>Diff рабочей копии</h3>
+                  <h3 id="task-diff-heading" ref={tabHeading} tabIndex={-1}>Diff рабочей копии</h3>
                   <p className="muted">
                     Источник: рабочая копия задачи в Factory относительно{' '}
                     {task.base_sha ? <code title={task.base_sha}>{task.base_sha.slice(0, 7)}</code> : 'исходной версии'}, включая изменения после последнего commit.
@@ -372,9 +379,9 @@ export function TaskCard({
                       ? <> Версия в PR может отличаться: <a className="underline" href={task.pr_url} target="_blank" rel="noopener noreferrer">PR{task.pr_number && ` №${task.pr_number}`} на GitHub</a>.</>
                       : ' PR ещё не открыт.'}
                   </p>
-                  <DiffView key={task.version} task={task} run={run} />
+                  <DiffView key={task.base_sha} task={task} run={run} />
                   {changes && (
-                    <button type="button" className="textlink justify-self-start" onClick={() => document.getElementById('open-diff')?.focus()}>
+                    <button type="button" className="textlink justify-self-start" onClick={() => focusSection('task-changes-heading')}>
                       К сводке изменений<Icon name="next" />
                     </button>
                   )}
@@ -382,7 +389,8 @@ export function TaskCard({
               </TabsContent>
 
               <TabsContent value="checks" className={`grid gap-3 ${panelClass}`}>
-                <ReportView key={task.version} task={task} run={run} />
+                <h3 id="task-report-heading" ref={tabHeading} tabIndex={-1}>Локальные проверки и артефакты</h3>
+                <ReportView key={`${task.merge_sha || task.head_sha}:${task.spec?.spec_hash}`} task={task} run={run} />
               </TabsContent>
 
               <TabsContent value="usage" className={panelClass}>
@@ -458,7 +466,8 @@ export function TaskCard({
           {showCancel && (
             <div className="cancel">
               <ConfirmButton
-                key={task.version}
+                open={cancelConfirm.open}
+                onOpenChange={cancelConfirm.onOpenChange}
                 label={DECISION_LABELS.cancel}
                 title="Отменить задачу?"
                 description={
@@ -709,7 +718,7 @@ function DiffView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
     return () => {
       active = false
     }
-  }, [task.id, run])
+  }, [task.id, task.version, run])
   const files = task.changed_files.length
   if (diff.state === 'loading') return <p role="status" className="text-sm text-muted-foreground">Загружаем diff…</p>
   if (diff.state === 'error') {
@@ -741,8 +750,15 @@ function DiffView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
 
 function DiffText({ text }: { text: string }) {
   const [full, setFull] = useState(false)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const collapsed = useRef(false)
   const id = useId()
   const lines = text.replace(/\n$/, '').split('\n').length
+  useLayoutEffect(() => {
+    if (!collapsed.current) return
+    collapsed.current = false
+    toggle.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [full])
   return (
     <>
       <p className="text-sm text-muted-foreground">Строк в diff: {lines}.</p>
@@ -754,7 +770,10 @@ function DiffText({ text }: { text: string }) {
       >
         {text}
       </pre>
-      <button type="button" className="textlink justify-self-start" aria-controls={id} aria-expanded={full} onClick={() => setFull(!full)}>
+      <button ref={toggle} type="button" className="textlink justify-self-start" aria-controls={id} aria-expanded={full} onClick={() => {
+        collapsed.current = full
+        setFull(!full)
+      }}>
         {full ? 'Свернуть diff' : 'Показать diff полностью'}
       </button>
     </>
@@ -775,7 +794,7 @@ function ReportView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
     return () => {
       active = false
     }
-  }, [task.id, run])
+  }, [task.id, task.version, run])
   if (report.state === 'loading') return <p className="text-sm text-muted-foreground">{LOADING}</p>
   if (report.state === 'error') {
     return (
@@ -792,7 +811,6 @@ function ReportView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
   }
   return (
     <>
-      <h3>Локальные проверки и артефакты</h3>
       {!commit || !value.commit_sha ? <p className="muted">Версия отчёта не подтверждена.</p>
         : commit !== value.commit_sha && (
           <p className="note warn">Отчёт относится к другой редакции. Текущая версия <code>{commit.slice(0, 7)}</code>.</p>
