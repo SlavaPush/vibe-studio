@@ -16,8 +16,16 @@ export function showAfter(find: Find, change: () => void, focus: Find = find) {
   focus()?.focus({ focusVisible: true, preventScroll: kept })
 }
 
+function focusedHeading() {
+  const node = document.activeElement
+  if (!node?.matches('h2')) return null
+  const { top } = node.getBoundingClientRect()
+  return top >= 0 && top < window.innerHeight ? node : null
+}
+
 function reading(root: HTMLElement) {
-  const found = document.elementFromPoint?.(window.innerWidth * 0.3, window.innerHeight / 2)?.closest('h2, h3, tr, li, .panel')
+  const found = focusedHeading()
+    ?? document.elementFromPoint?.(window.innerWidth * 0.3, window.innerHeight / 2)?.closest('h2, h3, tr, li, .panel')
   const node = found && root.contains(found) ? found : null
   return { node, top: node?.getBoundingClientRect().top ?? 0, y: window.scrollY }
 }
