@@ -14,7 +14,7 @@ export function TaskHistoryDialog({ task, releases }: { task: Task; releases: Re
   return (
     <Dialog>
       <DialogTrigger className="textlink">История решений<Icon name="next" /></DialogTrigger>
-      <DialogContent className="max-h-[85svh] overflow-y-auto sm:max-w-2xl max-sm:max-w-full max-sm:rounded-none">
+      <DialogContent className="max-h-[85svh] grid-rows-[auto_auto_minmax(0,1fr)_auto] sm:max-w-2xl max-sm:max-w-full max-sm:rounded-none">
         <DialogTitle>История решений</DialogTitle>
         <DialogDescription>
           Задача «{task.title}». Постановка задачи и решения участников по времени, сначала ранние.
@@ -68,7 +68,11 @@ export function TaskHistory({ task, releases }: { task: Task; releases: ReleaseC
     .filter((item) => item.origin === 'manual_rollback' || item.origin === 'resume' || item.origin_decision_id)
     .map((item) => ({ item, origin: originDecision(item, releases) }))
   return (
-    <section aria-label="История решений" className="grid gap-3 text-sm">
+    <section
+      aria-label="История решений"
+      tabIndex={0}
+      className="grid min-h-0 content-start gap-3 overflow-y-auto rounded-md text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+    >
       <div>Задача поставлена · заказчик <AuthorTime name={task.owner_name} at={task.created_at} /></div>
       {entries.length ? (
         <ol className="grid gap-2">
