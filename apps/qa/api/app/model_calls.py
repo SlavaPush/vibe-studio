@@ -19,11 +19,16 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 
 
+def masked(message):
+    text = " ".join(CONTROL.sub(" ", message).split())
+    return queries.REDACTED if queries.unsafe(text) or EMAIL.search(text) or protocol.LOGIN.search(text) else text
+
+
 def rejection(code, message):
     if not message:
         return None
-    text = " ".join(CONTROL.sub(" ", f"{code}: {message}").split())
-    if queries.unsafe(text) or EMAIL.search(text) or protocol.LOGIN.search(text):
+    text = masked(f"{code}: {message}")
+    if text == queries.REDACTED:
         return f"{code}: {queries.REDACTED}"
     return text if len(text) <= DETAIL_LIMIT else text[:DETAIL_LIMIT - 1] + "…"
 

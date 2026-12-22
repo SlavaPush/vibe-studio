@@ -423,20 +423,30 @@ def check_reply(steps):
         raise Rejected("own_message_checked", "после send проверяется не ответ, а собственное сообщение или страница")
 
 
-def structure(steps: list[dict], plan: dict, stored: list[dict], scenario: str, observations=()) -> None:
+def violations(steps: list[dict], plan: dict, stored: list[dict], scenario: str, observations=()):
     observed = {item["step"]: item.get("observed") for item in observations
                 if isinstance(item, dict) and type(item.get("step")) is int}
     if not steps or steps[0]["action"] != "open":
-        raise Rejected("not_opened", "тест не открывает чат первым шагом")
+        yield Rejected("not_opened", "тест не открывает чат первым шагом")
+        return
     if not any(op["action"] in ASSERTIONS for op in steps):
-        raise Rejected("no_assertions", "в тесте нет утверждений")
-    check_links(steps, plan, stored)
-    check_data(steps, plan)
-    check_after_action(steps, plan)
+        yield Rejected("no_assertions", "в тесте нет утверждений")
+        return
     found = kinds(steps, plan, scenario)
+    checks = [(check_links, steps, plan, stored), (check_data, steps, plan), (check_after_action, steps, plan)]
     if "reply" in found:
-        check_reply(steps)
+        checks.append((check_reply, steps))
     if "catalog" in found:
-        check_catalog(steps)
+        checks.append((check_catalog, steps))
     if "persist" in found:
-        check_persist(steps, plan, observed)
+        checks.append((check_persist, steps, plan, observed))
+    for check, *args in checks:
+        try:
+            check(*args)
+        except Rejected as error:
+            yield error
+
+
+def structure(steps: list[dict], plan: dict, stored: list[dict], scenario: str, observations=()) -> None:
+    for error in violations(steps, plan, stored, scenario, observations):
+        raise error

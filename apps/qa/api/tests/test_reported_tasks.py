@@ -5,6 +5,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 from access.tests import test_registry as registry
+from apps.qa.changes.reader import ChangesError
 from apps.qa.runner import protocol
 from app import generator, model_calls, queries
 from test_flow import advance, flow_repos, nullable
@@ -68,7 +69,13 @@ CRITERIA = {
                  "Тестовый пользователь вошёл в чат, в списке «Модель» выбрано «Авто», в списке есть пункт "
                  "«Claude Haiku 5.5»", "Выбрать в списке «Модель» пункт «Claude Haiku 5.5» и обновить вкладку",
                  "После обновления вкладки текст списка «Модель» равен «Claude Haiku 5.5»", "Список «Модель», та же вкладка"),
+    7: criterion("model-persists-reload", "text", "Выбранная модель сохраняется после обновления вкладки.",
+                 "Тестовый пользователь вошёл в чат",
+                 "Выбрать в списке «Модель» текстовую модель с подписью model_label и перезагрузить ту же вкладку.",
+                 "После восстановления сеанса и загрузки каталога в списке «Модель» выбрана модель с подписью "
+                 "model_label.", "Список «Модель», та же вкладка"),
 }
+TEXTS[7] = GENERAL
 DATA = {"model_label": HAIKU, "initial_model_label": "Авто"}
 CID = "model-reload-haiku"
 
@@ -85,7 +92,9 @@ GENERAL_FIRST = [op("open"), op("visible", MODEL, criterion="model-reload-keeps-
                  op("optionsEqualCatalog", MODEL, criterion="model-reload-keeps-selection")]
 GENERAL_EXECUTED = [*GENERAL_FIRST[:2], op("open"), op("click", MODEL),
                     op("optionsEqualCatalog", MODEL, criterion="model-reload-keeps-selection")]
-INVALID_ROLE = "операция 2 отклонена: invalid_role: value допускает роль target textbox, получена combobox"
+INVALID_ROLE = "операции 2, 4, 6 отклонены: invalid_role: value допускает роль target textbox, получена combobox"
+EXTRA_FIELD = "лишнее поле criterion в операции select"
+NOT_CHECKED = "последовательность не проверяет критерий (not_checked_before_reload): шаг 4: значение не проверено до reload"
 ACCEPT = {"accepted": True, "reason": "Тест проверяет выбранную модель до и после обновления вкладки.",
           "criteria": [{"id": CID, "checked": True, "reason": "Значение проверено после reload."}]}
 
@@ -245,7 +254,8 @@ def test_value_on_combobox_is_rejected_with_saved_reason(user, db, flow_repos, n
     model = Model(answer(TRACE), answer(TRACE))
     assert advance(flow_repos, task_id, model)[:3] == ("failed", "research", "invalid_response")
     first, second = model.requests
-    assert "value: значение поля ввода равно expected из data. Роль target: textbox." in first["data"]["operations"]
+    assert ("value: значение поля ввода равно expected из data. Поля: target, expected, criterion. Роль target: "
+            "textbox.") in first["data"]["operations"]
     assert f"Предыдущий ответ отклонён (invalid_response: {INVALID_ROLE})" in second["instructions"]
     assert details(db, task_id) == [("research", "failed", "invalid_response", "invalid_response: " + INVALID_ROLE)] * 2
     stored = " ".join(row[3] for row in details(db, task_id))
@@ -269,6 +279,46 @@ def test_answer_corrected_after_saved_reason_gives_test(user, db, flow_repos, nu
     assert test[0] == "verified"
     assert calls(db, task_id) == [
         ("research", "failed", "invalid_response"), ("research", "ok", None), ("verify", "ok", None)]
+    run = user.request("GET", f"/api/runs/{task['first_run_id']}")
+    user.request("POST", f"/api/runs/{run['id']}/cancel", {
+        "expected_version": run["version"], "idempotency_key": secrets.token_hex(8)})
+
+
+def recheck(cid, extra=False):
+    select = op("select", MODEL, option=HAIKU, **({"criterion": cid} if extra else {}))
+    return [op("open"), select, op("reload"), op("text", MODEL, expected=HAIKU, criterion=cid)]
+
+
+def test_recheck_answers_name_every_violation_in_one_retry(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 7, {"model_label": HAIKU})
+    model = Model(answer(recheck("model-persists-reload", True)), answer(recheck("model-persists-reload")))
+    assert advance(flow_repos, task_id, model)[:3] == ("failed", "research", "invalid_response")
+    assert len(model.requests) == 2
+    assert details(db, task_id) == [
+        ("research", "failed", "invalid_response", f"invalid_response: {EXTRA_FIELD}; {NOT_CHECKED}"),
+        ("research", "failed", "invalid_response", f"invalid_response: {NOT_CHECKED}")]
+    assert f"Предыдущий ответ отклонён (invalid_response: {EXTRA_FIELD}; {NOT_CHECKED})" in model.requests[1]["instructions"]
+
+
+def test_extra_fields_and_sequence_are_named_together(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 3, DATA)
+    both = [op("open"), op("select", MODEL, option=HAIKU, criterion=CID), checked("text", HAIKU) | {"option": HAIKU}]
+    model = Model(answer(both), answer(both))
+    assert advance(flow_repos, task_id, model)[:3] == ("failed", "research", "invalid_response")
+    reason = ("лишнее поле criterion в операции select; лишнее поле option в операции text; последовательность не "
+              "проверяет критерий (reload_missing): для сохранения состояния нужен reload после установки значения")
+    assert details(db, task_id)[0] == ("research", "failed", "invalid_response", "invalid_response: " + reason)
+    assert f"Предыдущий ответ отклонён (invalid_response: {reason})" in model.requests[1]["instructions"]
+
+
+def test_recheck_answer_corrected_after_retry_gives_test(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 3, DATA)
+    model = Model(answer(recheck(CID, True)), answer(STEPS))
+    task, test = generated(db, user, flow_repos, task_id, model)
+    assert test[0] == "verified"
+    assert calls(db, task_id) == [
+        ("research", "failed", "invalid_response"), ("research", "ok", None), ("verify", "ok", None)]
+    assert f"(invalid_response: {EXTRA_FIELD}; {NOT_CHECKED})" in model.requests[1]["instructions"]
     run = user.request("GET", f"/api/runs/{task['first_run_id']}")
     user.request("POST", f"/api/runs/{run['id']}/cancel", {
         "expected_version": run["version"], "idempotency_key": secrets.token_hex(8)})
@@ -354,6 +404,53 @@ def test_operation_list_follows_protocol_roles():
         if roles:
             assert line.endswith(f" Роль target: {', '.join(roles)}.")
     assert "combobox" not in protocol.ACTIONS["value"][1] and "combobox" in protocol.ACTIONS["text"][1]
+
+
+def test_operation_list_follows_protocol_fields():
+    assert set(generator.FIELDS) == set(generator.OPERATION["properties"]) - {"action"}
+    for action, (fields, _) in protocol.ACTIONS.items():
+        line, = [item for item in generator.OPERATIONS if item.startswith(action + ":")]
+        assert f" Поля: {', '.join(fields) or 'нет'}." in line
+        assert ("criterion" in fields) == (action in protocol.ASSERTIONS)
+    rule, = [item for item in generator.OPERATIONS if item.startswith("Утверждения:")]
+    assert rule.startswith(f"Утверждения: {', '.join(protocol.ASSERTIONS)}.")
+    assert all(action in rule for action in protocol.ACTIONS)
+
+
+def test_persist_rule_uses_validator_words():
+    rule, = [item for item in generator.OPERATIONS if item.startswith("Сохранение состояния")]
+    for words in ("исходное значение до изменения", "значение до reload", "установленное значение после reload",
+                  "После reload значение не устанавливается заново"):
+        assert words in rule
+    order = [rule.index(words) for words in ("исходное значение", "изменить", "значение до reload", ", reload,",
+                                             "после reload")]
+    assert order == sorted(order)
+
+
+def check_of(number):
+    plan = {"criteria": [CRITERIA[number]], "data": DATA, "checks": [
+        {"scenario_id": "model-reload", "selection": "required", "reason": "Сценарий задачи.", "has_test": False}]}
+    return generator.operations_check(plan, "tsk_" + "0" * 32)[1]
+
+
+def test_several_violations_are_masked_per_part():
+    forged = [op("open"), op("select", MODEL, option=HAIKU, criterion=CID),
+              op("value", {"role": "owner@example.com", "name": "Модель"}, expected="Авто", criterion=CID)]
+    with pytest.raises(ChangesError) as error:
+        check_of(3)(answer(forged))
+    text = model_calls.rejection("invalid_response", str(error.value))
+    assert text == f"invalid_response: {EXTRA_FIELD}; {queries.REDACTED}"
+    assert "owner@example.com" not in text
+
+
+def test_several_violations_keep_detail_limit():
+    noisy = {"value": HAIKU, "option": HAIKU, "key": "Enter", "expected": HAIKU, "criterion": CID}
+    steps = [op("open"), op("click", MODEL, **noisy), op("reload", **noisy)]
+    with pytest.raises(ChangesError) as error:
+        check_of(3)(answer(steps))
+    assert str(error.value).count("лишнее поле") == 10
+    text = model_calls.rejection("invalid_response", str(error.value))
+    assert len(text) == model_calls.DETAIL_LIMIT and text.endswith("…")
 
 
 @pytest.mark.parametrize("message", [
