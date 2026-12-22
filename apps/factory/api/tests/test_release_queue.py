@@ -14,7 +14,7 @@ from app.github import github_client
 from app.operations import OperationLog, OpStatus
 from app.release import ReleaseWorker, task_carrier
 from app.render import RenderClient
-from app.service_check import MIN_TIMEOUT, SERVICE_TIMEOUT
+from app.service_check import MIN_TIMEOUT, SERVICE_TIMEOUT, ServiceCheck
 from app.required_checks import load_required_checks
 from app.schemas import (
     CheckReport,
@@ -135,6 +135,18 @@ class Clock:
 
     def __call__(self):
         return utcnow() + self.offset
+
+
+def test_version_check_requires_expected_page_version(q):
+    def stale_page(request):
+        if request.url.path == "/":
+            return httpx.Response(200, text='<meta name="app-version" content="aaaaaaa" />')
+        return q.service.handler(request)
+
+    service = ServiceCheck(httpx.Client(transport=httpx.MockTransport(stale_page)), q.settings.service_url)
+    result = release_queue.check_version(service, q.settings, q.clock, lambda seconds: True, q.base)
+    assert (result.ok, result.health, result.version) == (False, True, q.base[:7])
+    assert result.error == f"meta app-version — aaaaaaa вместо {q.base[:7]}"
 
 
 def deploy_ids(q, release_id):

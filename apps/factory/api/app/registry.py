@@ -127,6 +127,17 @@ class Registry:
             (url, commit_sha, change, release_id), STAGE_REFUSALS,
         )["version_no"]
 
+    def current(self, environment: str) -> dict[str, Any] | None:
+        return self._one(
+            "SELECT url, commit_sha FROM environments.current() WHERE environment = %s", (environment,)
+        )
+
+    def register_prod(self, url: str, commit_sha: str, change: str, release_id: str) -> int:
+        return self._one(
+            "SELECT environments.register('prod', %s, %s, NULL, %s, %s) AS version_no",
+            (url, commit_sha, change, release_id), STAGE_REFUSALS,
+        )["version_no"]
+
     def login_begin(self, source_hash: bytes, pair_hash: bytes) -> dict[str, Any]:
         return self._one(
             "SELECT attempt_id::text AS attempt_id, retry_after FROM access.login_begin(%s::bytea, %s::bytea)",

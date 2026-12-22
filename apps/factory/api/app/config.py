@@ -79,6 +79,8 @@ class Settings:
     service_url: str = ""
     render_api_key: str | None = None
     render_service_id: str = ""
+    prod_service_url: str = ""
+    render_prod_service_id: str = ""
     render_api_url: str = "https://api.render.com"
     verify_seconds: float = 120.0
     verify_fault: bool = False
@@ -147,6 +149,8 @@ class Settings:
             service_url=env.get("FACTORY_SERVICE_URL") or cls.service_url,
             render_api_key=env.get("RENDER_API_KEY") or None,
             render_service_id=env.get("RENDER_SERVICE_ID", ""),
+            prod_service_url=env.get("FACTORY_PROD_SERVICE_URL", ""),
+            render_prod_service_id=env.get("RENDER_PROD_SERVICE_ID", ""),
             verify_seconds=float(env.get("FACTORY_VERIFY_SECONDS") or cls.verify_seconds),
             verify_fault=env.get("FACTORY_VERIFY_FAULT") == "1",
             external_deploy_wait_minutes=float(

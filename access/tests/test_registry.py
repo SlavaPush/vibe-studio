@@ -20,6 +20,7 @@ OTHER_HASH = EXAMPLES["verify"][1]["hash"]
 APP_ROLES = ("chat_stage", "chat_prod", "factory", "qa_api", "qa_runner", "registry_admin")
 PASSWORDS = {role: secrets.token_hex(16) for role in ("postgres", "registry_owner", *APP_ROLES)}
 RESTRICT_KEY = secrets.token_hex(16)
+PROD = "prod"
 APP_OF = {
     "chat_stage": ("chat", "stage"),
     "chat_prod": ("chat", "prod"),
@@ -1061,6 +1062,25 @@ class Environments(RegistryCase):
         self.assertEqual(current, [("prod", 1, prod_url, a, None), ("stage", 8, other_url, a, c)])
 
 
+class ProdRegistration(RegistryCase):
+    def test_factory_registers_prod(self):
+        query = "SELECT environments.register(%s, %s, %s, NULL, %s, %s)"
+        url, commit = "https://prod-factory.test", sha()
+        first = register("registry_admin", PROD, url, sha(), sha())
+        release = (PROD, url, commit, "release", "rel_prod")
+        self.assertSqlstate("22023", "factory", query, (PROD, "https://other.test", commit, "release", "rel_prod"))
+        self.assertEqual(run("factory", query, release)[0][0], first + 1)
+        self.assertEqual(run("factory", query, release)[0][0], first + 1)
+        self.assertSqlstate("22023", "factory", query, (PROD, url, sha(), "release", "rel_prod"))
+        self.assertEqual(run("factory", query, (PROD, url, sha(), "rollback", "rel_prodback"))[0][0], first + 2)
+        self.assertSqlstate("55006", "factory", query, ("stage", *self.stage(), "release", "rel_nostage"))
+
+    def stage(self):
+        url = "https://stage.test"
+        register("registry_admin", "stage", url, sha())
+        return url, sha()
+
+
 class StageResearch(RegistryCase):
     def call(self, query, params=None):
         return run("qa_runner", query, params)[0][0]
@@ -1523,7 +1543,10 @@ class Upgrade(RegistryCase):
             prepare(dbname=self.DB)
         finally:
             grant_logins()
-        self.assertEqual(self.migrations()[-3:], ["0007_stage_factory", "0008_panel_sessions", "0009_prod_rename"])
+        self.assertEqual(
+            self.migrations()[-4:],
+            ["0007_stage_factory", "0008_panel_sessions", "0009_prod_rename", "0010_prod_factory"],
+        )
         self.assertEqual(self.migrations(), self.migrations("vibe"))
         self.assertEqual(self.data(), before)
         self.assertEqual(self.catalog(self.DB), self.catalog("vibe"))

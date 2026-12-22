@@ -114,6 +114,40 @@ def fixed_targets(revert: RevertResult, sha: str) -> list[RevertTarget]:
     ]
 
 
+def time_left(clock: Callable[[], datetime], deadline: datetime) -> float:
+    return max(min(SERVICE_TIMEOUT, (deadline - clock()).total_seconds()), 0.0)
+
+
+def check_version(
+    service: ServiceCheck, settings: Settings, clock: Callable[[], datetime], pause: Callable[[float], bool],
+    expected: str,
+) -> VerifyResult | None:
+    deadline = clock() + timedelta(seconds=settings.verify_seconds)
+    attempts = 0
+    while True:
+        attempts += 1
+        health = service.health(time_left(clock, deadline))
+        try:
+            version = service.version(time_left(clock, deadline))
+        except BaseUnavailable:
+            version = None
+        page = service.page_version(time_left(clock, deadline))
+        problems = []
+        if not health:
+            problems.append("/healthz не ответил status ok")
+        if version is None or not expected.startswith(version):
+            problems.append(f"/api/version — {version or 'нет ответа'} вместо {expected[:7]}")
+        if page is None or not expected.startswith(page):
+            problems.append(f"meta app-version — {page or 'нет'} вместо {expected[:7]}")
+        if not problems or clock() >= deadline:
+            return VerifyResult(
+                expected_sha=expected, ok=not problems, fault=False, attempts=attempts, health=health,
+                version=version, page_version=page, error="; ".join(problems) or None, checked_at=clock(),
+            )
+        if not pause(min(VERIFY_INTERVAL, time_left(clock, deadline))):
+            return None
+
+
 class ReleaseQueue:
     def __init__(
         self,
@@ -178,7 +212,7 @@ class ReleaseQueue:
         return full
 
     def _left(self, deadline: datetime) -> float:
-        return max(min(SERVICE_TIMEOUT, (deadline - self.clock()).total_seconds()), 0.0)
+        return time_left(self.clock, deadline)
 
     def published_version(self) -> str:
         deadline = self.clock() + timedelta(seconds=self.settings.verify_seconds)
@@ -530,30 +564,7 @@ class ReleaseQueue:
         return True
 
     def _check(self, expected: str) -> VerifyResult | None:
-        deadline = self.clock() + timedelta(seconds=self.settings.verify_seconds)
-        attempts = 0
-        while True:
-            attempts += 1
-            health = self.service.health(self._left(deadline))
-            try:
-                version = self.service.version(self._left(deadline))
-            except BaseUnavailable:
-                version = None
-            page = self.service.page_version(self._left(deadline))
-            problems = []
-            if not health:
-                problems.append("/healthz не ответил status ok")
-            if version is None or not expected.startswith(version):
-                problems.append(f"/api/version — {version or 'нет ответа'} вместо {expected[:7]}")
-            if page is None or not expected.startswith(page):
-                problems.append(f"meta app-version — {page or 'нет'} вместо {expected[:7]}")
-            if not problems or self.clock() >= deadline:
-                return VerifyResult(
-                    expected_sha=expected, ok=not problems, fault=False, attempts=attempts, health=health,
-                    version=version, page_version=page, error="; ".join(problems) or None, checked_at=self.clock(),
-                )
-            if not self.pause(min(VERIFY_INTERVAL, self._left(deadline))):
-                return None
+        return check_version(self.service, self.settings, self.clock, self.pause, expected)
 
     def _verify(self, candidate: ReleaseCandidate) -> bool:
         if self.settings.verify_fault and candidate.kind == ReleaseKind.release and candidate.origin == ReleaseOrigin.task:

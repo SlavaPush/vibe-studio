@@ -71,7 +71,7 @@
 | `Role` | `participant`, `admin` |
 | `TaskStatus` | `rejected`, `queued`, `awaiting_spec_approval`, `developing`, `reviewing`, `awaiting_integration`, `awaiting_release`, `deploying`, `released`, `failed`, `cancelled`, `needs_attention` |
 | `AgentRole` | `supervisor`, `researcher`, `developer`, `qa`, `critic`, `pr_reviewer` |
-| `TaskEventType` | `task_created`, `task_rejected`, `status_changed`, `role_started`, `role_finished`, `tool_called`, `artifact_ready`, `decision_required`, `decision_recorded`, `check_result`, `release_candidate`, `deploy_status`, `pr_opened`, `checks_status`, `pr_closed`, `operation_unknown`, `pr_review`, `merge_started`, `pr_merged`, `rollback_status`, `release_blocked`, `release_unblocked`, `external_publish`, `rework_started`, `owner_review_requested`, `owner_review` |
+| `TaskEventType` | `task_created`, `task_rejected`, `status_changed`, `role_started`, `role_finished`, `tool_called`, `artifact_ready`, `decision_required`, `decision_recorded`, `check_result`, `release_candidate`, `deploy_status`, `pr_opened`, `checks_status`, `pr_closed`, `operation_unknown`, `pr_review`, `merge_started`, `pr_merged`, `rollback_status`, `release_blocked`, `release_unblocked`, `external_publish`, `rework_started`, `owner_review_requested`, `owner_review`, `prod_status` |
 | `FailureKind` | `checks_failed`, `pr_rejected`, `deploy_failed`, `verify_failed`, `rolled_back`, `owner_rejected` |
 | `ChangeClass` | `frontend_ui`, `backend_api` |
 | `Contour` | `ui`, `server` |
@@ -80,6 +80,7 @@
 | `ReleaseKind` | `release`, `rollback` |
 | `ReleaseStatus` | `pending`, `deploying`, `verifying`, `rolling_back`, `released`, `failed`, `superseded`, `revoked`, `rolled_back` |
 | `ReleaseOrigin` | `task`, `auto_revert`, `resume`, `manual_rollback` |
+| `ProdReleaseStatus` | `deploying`, `verifying`, `rolling_back`, `released`, `failed`, `stopped` |
 
 Порядок статусов задачи фиксирован:
 
@@ -131,7 +132,8 @@
   "external_publish",
   "rework_started",
   "owner_review_requested",
-  "owner_review"
+  "owner_review",
+  "prod_status"
 ]
 ```
 
@@ -206,6 +208,7 @@
 | `approve_spec`, `cancel` чужой задачи; `retry` чужой задачи до начала интеграции | нет, `403 forbidden_not_owner` |
 | `retry` чужой задачи в `needs_attention` с `integration_started = true` | да |
 | `rollback`, `resume_releases`, в том числе для выпуска чужой задачи | да |
+| Выпустить версию `stage` на `prod`, в том числе с изменениями чужой задачи | да |
 
 Решения по задаче доступны в статусах:
 
@@ -350,6 +353,7 @@
 | `rework_started` | `reason`, `attempt` (номер доработки), `limit`, `source` (`verify_failed`, `rolled_back`, `checks_failed`), `release_id` (выпуск, слияние которого отменено), `materials` — источники материалов разработчику (`reason`, `deploy_events`, `render_logs`, `actions_log`, `source_diff`) |
 | `owner_review_requested` | `pr_number`, `head_sha`, `pr_url`, `login` — агент ревью PR одобрил PR серверного контура, фабрика добавила запрос решения в описание PR один раз для `head_sha` и ждёт отзыв владельца `login` на GitHub |
 | `owner_review` | `pr_number`, `head_sha`, `state` (`approved`, `changes_requested`), `login` — фабрика прочитала отзыв владельца для текущего head; при `approved` следует слияние, при `changes_requested` PR закрывается и задача получает `failed` с `failure_kind = owner_rejected` |
+| `prod_status` | `release_id` — кандидат `stage`, `prod_release_id` — выпуск на `prod`, `commit_sha`, `status` (`ProdReleaseStatus`), `reason` (string или `null`) — выпуск на `prod` создан или изменился. Событие пишется в задачу кандидата `stage`, статус задачи не меняется |
 
 При исчерпанном лимите доработки вместо `rework_started` пишется `role_finished` с `step = rework`, `outcome = error` и `summary`, начинающимся с «Лимит доработки исчерпан».
 
@@ -480,6 +484,81 @@ Revert изменения со схемой БД: после `git revert` фаб
 Поля отражают последнее состояние, которое записала фабрика. Действующего держателя `stage` показывает реестр сред. Фабрика не может отличить по своим данным устаревшее значение от действующего: при потерянном ответе реестра она не знает, выполнен ли шаг.
 
 Значение может устареть в таком случае. У кандидата `stage_state` равно `requesting` или `waiting`, а `stage_wait` содержит шаг «освобождение доступа». Значит, фабрика снимает обращение кандидата, который не продолжается, и очередь не ждёт этого обращения. Если ответ реестра на освобождение потерян, реестр может уже показывать обращение как `released`. Если в том же проходе доступ получил другой кандидат, значения прежнего кандидата сохраняются до первого прохода очереди после результата этого выпуска, когда `active_release_id` равно `null` и открытых операций деплоя и отката нет. Так же сохраняется `held` с шагом «освобождение доступа» у кандидата с установленным результатом. Пока исход деплоя или отката не установлен, освобождение не повторяется.
+
+### `ProdReleaseState`
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `configured` | boolean | Выпуск на `prod` настроен. От него не зависит работа очереди `stage` |
+| `configuration_error` | string или `null` | Почему выпуск на `prod` не настроен; `null`, если `configured = true` |
+| `stage_sha` | string или `null` | Версия, которую фабрика считает опубликованной на `stage`; `null`, если фабрика её ещё не знает |
+| `stage_release_id` | string или `null` | Кандидат `ReleaseCandidate`, который опубликовал `stage_sha`; `null`, если версию опубликовали вне фабрики |
+| `prod_sha` | string или `null` | Текущая версия `prod` по реестру сред. `null`, если выпуск не настроен, версия не зарегистрирована, адрес в реестре другой или реестр недоступен |
+| `can_release` | boolean | Можно выпустить `stage_sha` на `prod` сейчас |
+| `unavailable_reason` | string или `null` | Почему выпуск недоступен; `null`, если `can_release = true` |
+| `releases` | `ProdRelease[]` | История выпусков на `prod`, новые первыми |
+
+Причины `unavailable_reason` в порядке проверки, панель показывает первую найденную:
+
+| Условие | Текст |
+| --- | --- |
+| Выпуск не настроен | «Выпуск на prod не настроен. » и текст `configuration_error` |
+| Реестр не ответил | «Реестр сред недоступен.» |
+| В реестре нет версии `prod` | «Версия prod не зарегистрирована в реестре сред. Первую версию регистрирует владелец.» |
+| Адрес в реестре не равен `FACTORY_PROD_SERVICE_URL` | «Адрес prod в реестре сред не совпадает с FACTORY_PROD_SERVICE_URL.» |
+| Предыдущий выпуск на `prod` ещё выполняется | «Выпуск на prod уже выполняется.» |
+| На `stage` идёт выпуск или откат, ручной откат ждёт очереди | «Выпуск или откат stage ещё не завершён.» |
+| Выпуск `stage` заблокирован (`release_blocked_by`) | «Выпуск stage заблокирован до исправления.» |
+| Последний завершённый выпуск `stage` закончился ошибкой, не прошёл проверку или версию опубликовали вне фабрики | «Последний выпуск stage не подтверждён проверкой фабрики.» |
+| Render не ответил | «Render недоступен: состояние prod не проверено.» |
+| В Render идёт деплой `prod` | «В Render выполняется деплой prod dep-7 (build_in_progress). Повторите позже.» |
+| Среди последних деплоев Render нет работающего | «Рабочий деплой prod не найден в Render.» |
+| На `prod` работает версия, которой нет в реестре | «На prod работает версия c3d4e5f, а в реестре сред записана 5e0c1a7. Владелец регистрирует рабочую версию в реестре или возвращает прежнюю в Render.» |
+| Эта версия записана в реестре и работает на `prod` | «Версия stage уже работает на prod.» |
+| Среди последних деплоев Render нет версии из реестра | «Деплой текущей версии prod 5e0c1a7 не найден в Render: откат был бы невозможен.» |
+
+Текст причины не нужно разбирать: для логики панели достаточно `can_release`.
+
+Последние шесть причин фабрика определяет запросом к Render при каждом чтении. Остальные причины она проверяет раньше, без обращения к Render. Если Render не отвечает, `GET` ждёт до 30 секунд.
+
+Если на `prod` работает версия, которой нет в реестре, выпуск закрыт. Фабрика её не заменяет. Продолжить можно двумя способами:
+
+1. Владелец регистрирует рабочую версию командой `env` админки. Следующий выпуск при неудачной проверке вернёт `prod` к ней.
+2. Владелец возвращает в Render версию из реестра.
+
+Исключение: на `prod` работает деплой или откат выпуска со статусом `stopped`, и его ID сохранён в `deploy` или `rollback` этого выпуска. Эту версию опубликовала фабрика, поэтому новый выпуск доступен. Целью отката остаётся версия из реестра.
+
+Если исход запроса деплоя неизвестен, ID в выпуске нет. Например, ответ Render потерян, а в списке деплоев новой записи ещё нет. Выпуск получает `stopped`, повторного запроса нет. Если этот деплой появится позже и станет рабочим, фабрика не узнает в нём свой: исключение не действует, выпуск закрыт. Продолжить можно теми же двумя способами. Если владелец зарегистрирует рабочую версию, повторно выпускать её не нужно.
+
+### `ProdRelease`
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `id` | string | Идентификатор выпуска на `prod` с префиксом `rel_`. Это не кандидат: в `GET /api/releases` его нет |
+| `stage_release_id` | string | Кандидат `stage`, версию которого выпускают |
+| `task_id` | string | Задача этого кандидата |
+| `status` | `ProdReleaseStatus` | Состояние выпуска |
+| `commit_sha` | string | Выпускаемая версия, полный SHA |
+| `previous_sha` | string или `null` | Версия `prod` до выпуска, к ней выполняется откат; `null`, пока фабрика не начала деплой |
+| `participant_id`, `participant_name` | string | Кто подтвердил выпуск |
+| `created_at` | string (дата-время) | Время подтверждения |
+| `finished_at` | string (дата-время) или `null` | Время перехода в `released`, `failed` или `stopped` |
+| `deploy` | `DeployResult` или `null` | Деплой Render; `null`, пока ответ на запрос не получен |
+| `verify` | `VerifyResult` или `null` | Проверка новой версии |
+| `rollback` | `RollbackResult` или `null` | Автоматический откат; `null`, если его не было |
+| `reason` | string или `null` | Причина `failed` и `stopped`. Пока выпуск выполняется, объясняет ожидание: реестр сред недоступен или «Render не сообщает состояние prod: HTTP 404.» После ответа Render снова `null` |
+
+| `status` | Что происходит | Какая версия на `prod` |
+| --- | --- | --- |
+| `deploying` | Выпуск подтверждён, деплой ждёт запуска или выполняется | Прежняя |
+| `verifying` | Фабрика проверяет новую версию или записывает её в реестр | Новая, ещё не подтверждена |
+| `rolling_back` | Проверка не пройдена, выполняется откат, его проверка или запись в реестр | Меняется на прежнюю |
+| `released` | Проверка пройдена, версия записана в реестр | Новая |
+| `failed`, `rollback = null` | Деплой не начат, отклонён или завершился ошибкой; отката не было | Прежняя |
+| `failed`, `rollback` заполнен | Проверка новой версии не пройдена, откат выполнен и проверен | Прежняя |
+| `stopped` | Исход запроса неизвестен, откат не удался, реестр отклонил запись, в Render появился деплой вне фабрики или Render не сообщал состояние дольше `FACTORY_RECONCILE_TIMEOUT_MINUTES`. Нужно проверить `prod` вручную | Не установлена |
+
+`released`, `failed` и `stopped` окончательные. После `failed` и `stopped` выпуск повторяют новым запросом с новым ключом, в том числе с тем же SHA, если `can_release = true`. Ручного отката `prod` нет. Выпуск на `prod` не открывает revert-PR, не меняет `main`, задачу и очередь `stage`.
 
 ### `MergeQueueState`
 
@@ -1315,6 +1394,23 @@ data: {"event_id":211,"task_id":"tsk_101","seq":11,"type":"check_result", ...}
 ]
 ```
 
+Событие выпуска на `prod`:
+
+<!-- example: TaskEvent -->
+```json
+{
+  "event_id": 353,
+  "task_id": "tsk_091",
+  "seq": 38,
+  "type": "prod_status",
+  "timestamp": "2026-12-23T10:04:42Z",
+  "role": null,
+  "tool": null,
+  "artifact": null,
+  "payload": {"release_id": "rel_7", "prod_release_id": "rel_p2", "commit_sha": "c3d4e5f6a7b8091a2b3c4d5e6f708192a3b4c5d6", "status": "rolling_back", "reason": null}
+}
+```
+
 Событие деплоя предыдущего выпуска:
 
 <!-- example: TaskEvent -->
@@ -1905,6 +2001,182 @@ HTML-отчёт Playwright с этими заголовками не работ�
 ```
 
 Остальные ошибки: `401 unauthorized`; `404 not_found`; `409 decision_not_allowed`; `409 idempotency_conflict`; `422 validation_error`.
+
+### `GET /api/prod-releases`
+
+Возвращает версии `stage` и `prod`, доступность выпуска и историю выпусков на `prod` (модель `ProdReleaseState`). Панель перечитывает ответ по событию `prod_status` и по событиям, после которых она перечитывает `GET /api/releases`. Регистрация версии `prod` владельцем событий не создаёт. Панель не начинает новое чтение, пока не завершено предыдущее: запрос может ждать ответа Render. Если за это время пришло событие, панель читает ответ ещё раз после завершения запроса.
+
+Ответ `200`, выпуск доступен, предыдущий закончился откатом:
+
+<!-- example: ProdReleaseState -->
+```json
+{
+  "configured": true,
+  "configuration_error": null,
+  "stage_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "stage_release_id": "rel_8",
+  "prod_sha": "5e0c1a7b9d2f4e6a8c0b1d3f5a7c9e1b3d5f7a90",
+  "can_release": true,
+  "unavailable_reason": null,
+  "releases": [
+    {
+      "id": "rel_p2",
+      "stage_release_id": "rel_7",
+      "task_id": "tsk_091",
+      "status": "failed",
+      "commit_sha": "c3d4e5f6a7b8091a2b3c4d5e6f708192a3b4c5d6",
+      "previous_sha": "5e0c1a7b9d2f4e6a8c0b1d3f5a7c9e1b3d5f7a90",
+      "participant_id": "prt_2",
+      "participant_name": "Мария",
+      "created_at": "2026-12-23T10:00:00Z",
+      "finished_at": "2026-12-23T10:06:10Z",
+      "deploy": {
+        "render_deploy_id": "dep-p2",
+        "render_status": "live",
+        "started_at": "2026-12-23T10:00:05Z",
+        "finished_at": "2026-12-23T10:02:40Z",
+        "published_sha": null,
+        "error": null
+      },
+      "verify": {
+        "expected_sha": "c3d4e5f6a7b8091a2b3c4d5e6f708192a3b4c5d6",
+        "ok": false,
+        "fault": false,
+        "attempts": 24,
+        "health": false,
+        "version": "c3d4e5f",
+        "page_version": "c3d4e5f",
+        "error": "/healthz не ответил status ok",
+        "checked_at": "2026-12-23T10:04:41Z"
+      },
+      "rollback": {
+        "target_sha": "5e0c1a7b9d2f4e6a8c0b1d3f5a7c9e1b3d5f7a90",
+        "target_deploy_id": "dep-p1",
+        "render_deploy_id": "dep-p3",
+        "render_status": "live",
+        "started_at": "2026-12-23T10:04:42Z",
+        "finished_at": "2026-12-23T10:05:50Z",
+        "verify": {
+          "expected_sha": "5e0c1a7b9d2f4e6a8c0b1d3f5a7c9e1b3d5f7a90",
+          "ok": true,
+          "fault": false,
+          "attempts": 1,
+          "health": true,
+          "version": "5e0c1a7",
+          "page_version": "5e0c1a7",
+          "error": null,
+          "checked_at": "2026-12-23T10:06:09Z"
+        },
+        "error": null
+      },
+      "reason": "Проверка c3d4e5f на prod не пройдена: /healthz не ответил status ok. Выполнен откат к 5e0c1a7."
+    },
+    {
+      "id": "rel_p1",
+      "stage_release_id": "rel_5",
+      "task_id": "tsk_090",
+      "status": "released",
+      "commit_sha": "5e0c1a7b9d2f4e6a8c0b1d3f5a7c9e1b3d5f7a90",
+      "previous_sha": "0f1e2d3c4b5a69788796a5b4c3d2e1f001234567",
+      "participant_id": "prt_1",
+      "participant_name": "Вячеслав",
+      "created_at": "2026-12-22T15:00:00Z",
+      "finished_at": "2026-12-22T15:03:20Z",
+      "deploy": {
+        "render_deploy_id": "dep-p1",
+        "render_status": "live",
+        "started_at": "2026-12-22T15:00:04Z",
+        "finished_at": "2026-12-22T15:03:00Z",
+        "published_sha": "5e0c1a7",
+        "error": null
+      },
+      "verify": {
+        "expected_sha": "5e0c1a7b9d2f4e6a8c0b1d3f5a7c9e1b3d5f7a90",
+        "ok": true,
+        "fault": false,
+        "attempts": 1,
+        "health": true,
+        "version": "5e0c1a7",
+        "page_version": "5e0c1a7",
+        "error": null,
+        "checked_at": "2026-12-22T15:03:19Z"
+      },
+      "rollback": null,
+      "reason": null
+    }
+  ]
+}
+```
+
+Ответ `200`, выпуск на `prod` не настроен:
+
+<!-- example: ProdReleaseState -->
+```json
+{
+  "configured": false,
+  "configuration_error": "Не заданы RENDER_PROD_SERVICE_ID и FACTORY_PROD_SERVICE_URL.",
+  "stage_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "stage_release_id": "rel_8",
+  "prod_sha": null,
+  "can_release": false,
+  "unavailable_reason": "Выпуск на prod не настроен. Не заданы RENDER_PROD_SERVICE_ID и FACTORY_PROD_SERVICE_URL.",
+  "releases": []
+}
+```
+
+Ошибки: `401 unauthorized`.
+
+### `POST /api/prod-releases`
+
+Выпускает на `prod` версию, которая сейчас опубликована на `stage`. Доступно любому участнику. В `commit_sha` передаётся полный SHA, который участник видел и подтвердил (`stage_sha`).
+
+<!-- example: ProdReleaseRequest -->
+```json
+{
+  "commit_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "idempotency_key": "prod-release-0001"
+}
+```
+
+Ответ `200` содержит созданный выпуск. Деплой запускает фоновый исполнитель, дальнейшие изменения приходят событиями `prod_status`:
+
+<!-- example: ProdRelease -->
+```json
+{
+  "id": "rel_p3",
+  "stage_release_id": "rel_8",
+  "task_id": "tsk_092",
+  "status": "deploying",
+  "commit_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "previous_sha": null,
+  "participant_id": "prt_1",
+  "participant_name": "Вячеслав",
+  "created_at": "2026-12-23T11:00:00Z",
+  "finished_at": null,
+  "deploy": null,
+  "verify": null,
+  "rollback": null,
+  "reason": null
+}
+```
+
+Повтор с тем же ключом и SHA возвращает тот же выпуск в текущем состоянии, второй деплой не создаётся.
+
+Ошибка `409`, на `stage` уже другая версия. Панель перечитывает `GET /api/prod-releases`, и участник подтверждает новый SHA:
+
+<!-- example: ApiError -->
+```json
+{
+  "code": "version_mismatch",
+  "message": "На stage теперь версия b2c3d4e, а подтверждена a1b2c3d. Проверьте новую версию и подтвердите выпуск заново.",
+  "retryable": false,
+  "operation_id": "op_prod_1"
+}
+```
+
+`409 decision_not_allowed` возвращается, если выпуск недоступен. Фабрика проверяет условия заново, в `message` приходит причина из таблицы `unavailable_reason`. Перед запросом к Render она проверяет `prod` ещё раз. Если состояние изменилось, выпуск получает `failed` с причиной «Деплой не начат. …», деплоя нет.
+
+Остальные ошибки: `401 unauthorized`; `403 forbidden_role`; `409 idempotency_conflict`; `422 validation_error`.
 
 ### `GET /api/slots`
 

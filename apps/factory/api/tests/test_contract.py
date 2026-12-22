@@ -54,6 +54,7 @@ PLAN_EVENT_TYPES = [
     "rework_started",
     "owner_review_requested",
     "owner_review",
+    "prod_status",
 ]
 
 

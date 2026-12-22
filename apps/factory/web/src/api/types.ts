@@ -67,6 +67,7 @@ export const TASK_EVENT_TYPES = [
   'rework_started',
   'owner_review_requested',
   'owner_review',
+  'prod_status',
 ] as const
 export type TaskEventType = (typeof TASK_EVENT_TYPES)[number]
 

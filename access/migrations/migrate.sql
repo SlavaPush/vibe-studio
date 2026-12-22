@@ -56,3 +56,9 @@ SELECT NOT EXISTS (SELECT FROM access.migrations WHERE name = '0009_prod_rename'
 \ir 0009_prod_rename.sql
 INSERT INTO access.migrations (name) VALUES ('0009_prod_rename');
 \endif
+
+SELECT NOT EXISTS (SELECT FROM access.migrations WHERE name = '0010_prod_factory') AS pending \gset
+\if :pending
+\ir 0010_prod_factory.sql
+INSERT INTO access.migrations (name) VALUES ('0010_prod_factory');
+\endif

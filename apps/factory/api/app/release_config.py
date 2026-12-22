@@ -20,17 +20,41 @@ def service_host(url: object) -> str | None:
     return match.group(1).lower() if match else None
 
 
-def check_service(render: RenderClient, repo: str, host: str) -> None:
+def check_service(
+    render: RenderClient, repo: str, host: str, id_name: str = "RENDER_SERVICE_ID", url_name: str = "FACTORY_SERVICE_URL"
+) -> None:
     service = render.service()
     if not isinstance(service, dict) or service.get("id") != render.service_id:
-        raise ReleaseConfigError("Render не подтвердил идентификатор сервиса RENDER_SERVICE_ID.")
+        raise ReleaseConfigError(f"Render не подтвердил идентификатор сервиса {id_name}.")
     url = service.get("repo")
     if not isinstance(url, str) or product_repo(url) != repo or service.get("branch") != "main":
         raise ReleaseConfigError("Репозиторий или ветка сервиса Render не совпадают с main репозитория продукта.")
     details = service.get("serviceDetails")
     address = service_host(details.get("url")) if isinstance(details, dict) else None
     if not address or (address != host and not render.verified_domain(host)):
-        raise ReleaseConfigError("Render не подтвердил адрес FACTORY_SERVICE_URL для выбранного сервиса.")
+        raise ReleaseConfigError(f"Render не подтвердил адрес {url_name} для выбранного сервиса.")
+
+
+def prepare_prod(settings: Settings) -> RenderClient:
+    service_id, host = settings.render_prod_service_id, service_host(settings.prod_service_url)
+    if not service_id and not settings.prod_service_url:
+        raise ReleaseConfigError("Не заданы RENDER_PROD_SERVICE_ID и FACTORY_PROD_SERVICE_URL.")
+    if not re.fullmatch(r"srv-[a-zA-Z0-9-]+", service_id) or not host:
+        raise ReleaseConfigError("Проверьте RENDER_PROD_SERVICE_ID и HTTPS-адрес в FACTORY_PROD_SERVICE_URL.")
+    if service_id == settings.render_service_id or host == service_host(settings.service_url):
+        raise ReleaseConfigError("Сервисы stage и prod должны быть разными.")
+    render = render_client(settings.render_api_key, service_id, base_url=settings.render_api_url)
+    try:
+        check_service(
+            render, settings.github_repo.lower(), host, "RENDER_PROD_SERVICE_ID", "FACTORY_PROD_SERVICE_URL"
+        )
+    except (RenderError, RenderUnavailable, UnicodeError):
+        render.http.close()
+        raise ReleaseConfigError("Не удалось получить сведения о сервисе prod в Render.") from None
+    except ReleaseConfigError:
+        render.http.close()
+        raise
+    return render
 
 
 def prepare_release(settings: Settings, workspace: Workspace) -> tuple[list[RequiredCheck], RenderClient]:

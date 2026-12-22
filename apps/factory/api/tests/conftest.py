@@ -115,6 +115,11 @@ def release_setup(tmp_path, product_origin, app_key, monkeypatch):
         assert request.method == "GET"
         if request.url.path == "/v1/services/srv-test/custom-domains":
             return httpx.Response(200, json=domains)
+        if request.url.path == "/v1/services/srv-prod/custom-domains":
+            return httpx.Response(200, json=[])
+        if request.url.path == "/v1/services/srv-prod":
+            details = {"url": "https://prod.example.org"}
+            return httpx.Response(200, json=service | {"id": "srv-prod", "serviceDetails": details})
         assert request.url.path == "/v1/services/srv-test"
         return httpx.Response(200, json=service)
 
@@ -492,6 +497,7 @@ class FakeRegistry:
         self.before_finish: Callable[[], None] | None = None
         self.stage: list[dict[str, Any]] = []
         self.versions: list[dict[str, Any]] = []
+        self.prod: list[dict[str, Any]] = []
 
     def _stage_call(self) -> None:
         if self.down:
@@ -557,6 +563,23 @@ class FakeRegistry:
             }
             self.versions.append(version)
             return version["version_no"]
+
+    def current(self, environment: str) -> dict[str, Any] | None:
+        self._stage_call()
+        return self.prod[-1] if environment == "prod" and self.prod else None
+
+    def register_prod(self, url: str, commit_sha: str, change: str, release_id: str) -> int:
+        self._stage_call()
+        version = {"url": url, "commit_sha": commit_sha, "change": change, "release_ref": release_id}
+        for number, known in enumerate(self.prod, 1):
+            if known["release_ref"] == release_id:
+                if known != version:
+                    raise StageRefused("22023", "данные регистрации изменились")
+                return number
+        if not self.prod or self.prod[-1]["url"] != url:
+            raise StageRefused("22023", "нет текущей версии или адрес отличается")
+        self.prod.append(version)
+        return len(self.prod)
 
     def _enter(self, name: str) -> None:
         self.calls.append(name)
