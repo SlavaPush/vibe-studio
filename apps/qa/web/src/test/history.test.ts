@@ -42,7 +42,7 @@ describe('переходы к сборке и сравнению', () => {
   })
 
   it.each([
-    'sha', 'sha=2a3ef62', 'sha=' + 'g'.repeat(40), `sha=${sha}&sha=${sha}`,
+    'sha', 'sha=2a3ef62', 'sha=' + 'g'.repeat(40), 'sha=' + 'F'.repeat(40), `sha=${sha}&sha=${sha}`,
   ])('отличает неверную ссылку от отсутствия фильтра для %s', (query) => {
     expect(buildFromPath('#/?' + query)).toBeNull()
   })

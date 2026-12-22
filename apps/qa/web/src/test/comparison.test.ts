@@ -69,6 +69,7 @@ describe('сравнение двух отчётов', () => {
 
   it.each([
     ['file_sha256', 'файла'], ['test_sha', 'репозитория'], ['image', 'Образ'],
+    ['playwright', 'Playwright'], ['chromium', 'Chromium'],
   ] as const)('объясняет отличие %s и не объявляет исправление', (field, label) => {
     const b = side('B')
     b.run[field] = 'd'.repeat(40)

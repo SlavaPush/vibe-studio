@@ -605,7 +605,8 @@ describe('публикация из отчёта', () => {
     expect(api.count(post)).toBe(0)
   })
 
-  it.each(['tests/model-reload.spec.ts', 'tests/../bad.ts', 'tests/%2e%2e/bad.ts', 'tests/other.js'])('проверяет точный путь совпадающего файла %s', async (path) => {
+  it.each(['tests/model-reload.spec.ts', 'tests/smoke.v1/_A-b/model-reload.spec.ts', 'tests/../bad.ts',
+    'tests/%2e%2e/bad.ts', 'tests/x.ts#more', 'tests/.secret.ts', 'tests/other.js', 'test/x.ts'])('проверяет точный путь совпадающего файла %s', async (path) => {
     const { api, test } = setup()
     const existing = example<Preview>('Preview', 1)
     existing.existing_url = existing.existing_url!.replace(existing.path, path)

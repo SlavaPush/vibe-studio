@@ -102,6 +102,19 @@ describe('смена сеанса при восстановлении событ
     expect(api.calls.every((request) => request.method === 'GET')).toBe(true)
   })
 
+  it('после отмены запуска в отчёте показывает сообщение и ставит фокус на заголовок', async () => {
+    const api = fakeApi()
+    signedIn(api, participant2)
+    const run = { ...runExample('run_2', 'running'), cancel: null }
+    card(api, [run])
+    api.on('POST /api/runs/run_2/cancel', { ...run, version: run.version + 1, cancel: { actor: participant2, at: run.created_at, reason: 'user_cancelled' } })
+    window.location.hash = '#/tasks/tsk_1/runs/run_2'
+    render(<App />)
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Отменить запуск' }))
+    expect(await screen.findByText('Отмена запуска принята.')).toBeVisible()
+    expect(screen.getByRole('heading', { level: 1 })).toHaveFocus()
+  })
+
   it.each([
     participant2,
     { ...example<Participant>('Participant'), expires_at: '2026-12-25T18:00:00Z' },

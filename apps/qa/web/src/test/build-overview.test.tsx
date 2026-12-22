@@ -463,7 +463,7 @@ describe('переходы обзора', () => {
     await waitFor(() => expect(window.location.hash).toBe(runPath(b)))
   })
 
-  it.each(['ссылка в блоке сверки', 'возврат браузера'])('уходит со ссылки по SHA в общий обзор без фильтра сборки: %s', async (way) => {
+  it.each(['ссылка в блоке сверки', 'ссылка в шапке', 'возврат браузера'])('уходит со ссылки по SHA в общий обзор без фильтра сборки: %s', async (way) => {
     setup()
     const user = userEvent.setup()
     window.location.hash = '#/'
@@ -473,7 +473,7 @@ describe('переходы обзора', () => {
     expect(await screen.findByLabelText('Наблюдавшаяся сборка')).toHaveValue('d'.repeat(40))
     await screen.findByText('Сборки нет в текущих записях сред')
     if (way === 'возврат браузера') window.history.back()
-    else await user.click(screen.getByRole('link', { name: 'Открыть общий обзор' }))
+    else await user.click(screen.getByRole('link', { name: way === 'ссылка в шапке' ? 'QA Studio' : 'Открыть общий обзор' }))
     await waitFor(() => expect(screen.getByLabelText('Наблюдавшаяся сборка')).toHaveValue(''))
     expect(window.location.hash).toBe('#/')
     expect(screen.getByLabelText('Период')).toHaveValue('day')

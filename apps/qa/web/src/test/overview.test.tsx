@@ -164,7 +164,7 @@ describe('обзор проверок', () => {
     expect(screen.getByText('Совпадений нет')).toBeVisible()
   })
 
-  it('после перехода в карточку игнорирует поздний ответ GET /api/me со статусом 503 при восстановлении обзора', async () => {
+  it.each([503, 200])('после перехода в карточку игнорирует поздний ответ GET /api/me со статусом %i при восстановлении обзора', async (status) => {
     const api = setup([base])
     const user = userEvent.setup()
     render(<App />)
@@ -173,7 +173,7 @@ describe('обзор проверок', () => {
     const pending = new Promise<void>((done) => { release = done })
     api.on('GET /api/me', async () => {
       await pending
-      return apiError(503, 'access_unavailable', 'Нет доступа.')
+      return status === 200 ? json(200, example('Participant')) : apiError(503, 'access_unavailable', 'Нет доступа.')
     })
     api.stream('/api/events').end()
     await waitFor(() => expect(api.count('GET /api/me')).toBe(2))

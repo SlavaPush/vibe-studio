@@ -100,6 +100,8 @@ describe('вход', () => {
 
   it.each([
     ['', 'test', 'Логин'],
+    ['x'.repeat(65), 'test', 'Логин'],
+    ['demo', '', 'Пароль'],
     ['demo', '🌙'.repeat(129), 'Пароль'],
   ])('пустое или слишком длинное поле получает фокус без отправки (%#)', async (name, password, field) => {
     const api = backend(null)
@@ -651,14 +653,17 @@ describe('обновление через SSE', () => {
     expect(api.count('GET /api/releases')).toBe(before + 1)
   })
 
-  it('событие rollback_status перечитывает выпуски и состояние очереди', async () => {
+  it.each([
+    ['rollback_status', { release_id: 'rel_5' }],
+    ['external_publish', { published_sha: 'd'.repeat(40) }],
+  ] as const)('событие %s перечитывает выпуски и состояние очереди', async (type, payload) => {
     const api = backend()
     render(<App />)
     await ready()
     const source = await connect()
     const before = api.count('GET /api/release-queue')
     api.on('GET /api/release-queue', releaseQueue)
-    act(() => source.emit(taskEvent('tsk_102', 'rollback_status', { release_id: 'rel_5' })))
+    act(() => source.emit(taskEvent('tsk_102', type, payload)))
     expect(await screen.findByText('Выпуск заблокирован после отката rel_5')).toBeInTheDocument()
     expect(api.count('GET /api/release-queue')).toBe(before + 1)
   })
@@ -1275,15 +1280,19 @@ describe('обзор Factory', () => {
     expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
   })
 
-  it('при сбросе фильтров возвращает фокус к этапу', async () => {
+  it.each([
+    ['developing', ''],
+    ['', developing.owner_id],
+    ['developing', developing.owner_id],
+  ])('при сбросе фильтров возвращает фокус к этапу (этап «%s», заказчик «%s»)', async (status, id) => {
     backend()
     render(<App />)
     await ready()
     const filters = screen.getByRole('group', { name: 'Фильтры' })
     const stage = within(filters).getByRole('combobox', { name: 'Этап задачи' })
     const owner = within(filters).getByRole('combobox', { name: 'Заказчик' })
-    fireEvent.change(stage, { target: { value: 'developing' } })
-    fireEvent.change(owner, { target: { value: developing.owner_id } })
+    if (status) fireEvent.change(stage, { target: { value: status } })
+    if (id) fireEvent.change(owner, { target: { value: id } })
     const reset = within(filters).getByRole('button', { name: 'Сбросить фильтры' })
     reset.focus()
     fireEvent.click(reset)

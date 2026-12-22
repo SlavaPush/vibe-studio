@@ -235,6 +235,10 @@ describe('очередь слияний в панели', () => {
 
   it.each([
     ['pr_merged', {}],
+    ['checks_status', {}],
+    ['owner_review', {}],
+    ['release_blocked', { release_id: 'rel_5' }],
+    ['release_unblocked', { release_id: 'rel_5' }],
     ['role_finished', { step: 'merge_queue', outcome: 'ok' }],
   ] as const)('событие %s перечитывает очередь слияний', async (type, payload) => {
     const api = backend()
