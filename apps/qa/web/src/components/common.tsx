@@ -38,13 +38,14 @@ export function LoadProblem({ error, hasData, onRetry }: { error: ApiRequestErro
 
 interface EnvironmentSelectProps {
   environments: EnvironmentState[]
+  busy: string | null
   value: EnvironmentName | ''
   onChange: (value: EnvironmentName | '') => void
   label: string
   disabled?: boolean
 }
 
-export function EnvironmentSelect({ environments, value, onChange, label, disabled }: EnvironmentSelectProps) {
+export function EnvironmentSelect({ environments, busy, value, onChange, label, disabled }: EnvironmentSelectProps) {
   const id = useId()
   const selected = environments.find((item) => item.environment === value)
   const ready = environments.some((item) => item.status === 'ready' && item.target)
@@ -70,7 +71,8 @@ export function EnvironmentSelect({ environments, value, onChange, label, disabl
         ))}
       </select>
       <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-        {selected ? ENVIRONMENT_STATUS[selected.status] : value ? `Нет данных о среде ${value}.` :
+        {selected ? (selected.environment === 'stage' && selected.status === 'ready' && busy
+          ? `stage занят: ${busy}` : ENVIRONMENT_STATUS[selected.status]) : value ? `Нет данных о среде ${value}.` :
           ready ? 'Можно запускать в доступных средах.' : 'Нет доступных сред. Дождитесь обновления данных.'}
       </p>
     </div>

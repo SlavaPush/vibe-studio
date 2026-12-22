@@ -4,6 +4,7 @@ import type { Actor, CancelRun, Overview, RepeatRun, Run } from '@/api/types'
 import { CheckTarget } from '@/components/CheckTarget'
 import { EnvironmentSelect } from '@/components/common'
 import { ActionAlert, Button } from '@/components/ui'
+import { stageBusy } from '@/lib/describe'
 import { canCancelRun, canRepeat, runActive } from '@/lib/permissions'
 import { useAction } from '@/lib/use-action'
 import { useCheckTarget } from '@/lib/use-check-target'
@@ -69,6 +70,7 @@ export function RunRepeat({ run, overview, writable, onDone, onRefresh, compact 
     <form className="grid gap-2" onSubmit={submit} noValidate aria-label={`Повтор запуска ${run.id}`}>
       <EnvironmentSelect
         environments={overview.environments}
+        busy={stageBusy(overview)}
         value={choice.environment}
         onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
         label={compact ? 'Среда для нового запуска' : `Среда для повтора ${run.id}`}

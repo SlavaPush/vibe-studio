@@ -4,12 +4,13 @@ import type { Comparison, CreateSavedTask, CreateTextTask, Overview, Remaining, 
 import { CheckTarget } from '@/components/CheckTarget'
 import { EnvironmentSelect, LoadProblem, StreamStatus } from '@/components/common'
 import { Icon } from '@/components/Icon'
-import { Attention, Environments, Runner } from '@/components/Overview'
+import { Attention, BuildRecord, Environments, Runner } from '@/components/Overview'
 import { Readiness } from '@/components/Readiness'
 import { ChoosePair, RunComparison, Sample, type ComparisonNavigation } from '@/components/RunComparison'
 import { OverviewFilters, RunHistory, TaskHistory, type FilterProps, type HistoryData } from '@/components/RunHistory'
 import { BackLink, Dialog, PageTitle } from '@/components/Workspace'
 import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui'
+import { stageBusy } from '@/lib/describe'
 import { comparisonPath, defaultFilters, runSelection, taskTitle, updatedAt } from '@/lib/history'
 import { formatTime, shortSha } from '@/lib/labels'
 import type { StreamSession, StreamState } from '@/lib/stream'
@@ -126,6 +127,7 @@ function TextForm({ overview, onCreated, onRefresh, writable }: FormProps) {
         )}
         <EnvironmentSelect
           environments={overview.environments}
+          busy={stageBusy(overview)}
           value={choice.environment}
           onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
           label="Среда задачи"
@@ -199,6 +201,7 @@ function SavedForm({ overview, onCreated, onRefresh, writable }: FormProps) {
         <form className="grid gap-3" onSubmit={submit} aria-busy={action.sending} noValidate>
           <EnvironmentSelect
             environments={overview.environments}
+            busy={stageBusy(overview)}
             value={choice.environment}
             onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
             label="Среда сценария"
@@ -267,6 +270,7 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
   const names = new Map(data?.tasks.map((task) => [task.id, taskTitle(task, data.overview)]))
   const name = (run: Run) => names.get(run.task_id) ?? `Проверка в ${run.target.environment} · ${shortSha(run.target.commit_sha)}`
   const writable = stream === 'open' && !live.error
+  const outdated = !!live.error || stream === 'lost' || stream === 'unavailable'
   const selection = data && !comparison && build !== null && runSelection(data.runs, filters, data.now)
   const sample = data?.overview.comparison
 
@@ -302,11 +306,12 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
       ) : selection && (
         <>
           <OverviewFilters data={data} filters={filters} setFilters={setFilters} choose={choose} />
+          {build && <BuildRecord data={data} sha={build} outdated={outdated} />}
           <div className="board">
             <Readiness data={data} selected={selection.selected} filters={filters} setFilters={setFilters} name={name}
-              outdated={!!live.error || stream === 'lost' || stream === 'unavailable'} />
+              outdated={outdated} />
             <div className="column context">
-              <Environments data={data} onFilter={(env) => {
+              <Environments data={data} outdated={outdated} onFilter={(env) => {
                 setFilters({ ...defaultFilters, env })
                 document.querySelector<HTMLSelectElement>('.toolbar select[name="env"]')?.focus()
               }} />

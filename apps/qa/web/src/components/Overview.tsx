@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from 'react'
-import { ENVIRONMENTS, type EnvironmentName, type Overview, type Run, type StageRequest, type Task } from '@/api/types'
-import { Icon } from '@/components/Icon'
+import { ENVIRONMENTS, type EnvironmentName, type EnvironmentState, type Overview, type Run, type StageRequest, type Task } from '@/api/types'
+import { Icon, type IconName } from '@/components/Icon'
 import { BuildLink, type HistoryData } from '@/components/RunHistory'
 import { CopyLine, Dialog } from '@/components/Workspace'
-import { describeRequest, reasonText } from '@/lib/describe'
+import { describeRequest, reasonText, stageBusy } from '@/lib/describe'
 import { runPath, taskPath, taskTitle, utcTime } from '@/lib/history'
 import { CONCLUSION, ENVIRONMENT_STATUS, QUEUE_KIND, RUNNER, RUN_STATUS, TASK_STATUS, formatTime, shortSha } from '@/lib/labels'
 
@@ -80,8 +80,20 @@ export function Attention({ data, name }: OverviewProps) {
   )
 }
 
-export function Environments({ data, onFilter }: { data: HistoryData; onFilter: (name: EnvironmentName) => void }) {
+function availability(item: EnvironmentState, overview: Overview, outdated: boolean): { kind: string; icon: IconName; label: string; reason?: string } {
+  const busy = stageBusy(overview)
+  if (outdated || overview.runner === 'offline') return {
+    kind: 'neutral', icon: 'inbox', label: 'Данные устарели',
+    reason: outdated ? 'Нет связи с сервером. Дождитесь восстановления.' : 'Исполнитель не подключён, замеры среды не обновляются.',
+  }
+  if (item.status !== 'ready') return { kind: 'warn', icon: 'alert', label: ENVIRONMENT_STATUS[item.status] }
+  if (item.environment === 'stage' && busy) return { kind: 'warn', icon: 'pending', label: 'Занят', reason: `Занимает: ${busy}` }
+  return { kind: 'good', icon: 'good', label: ENVIRONMENT_STATUS.ready }
+}
+
+export function Environments({ data, outdated, onFilter }: { data: HistoryData; outdated: boolean; onFilter: (name: EnvironmentName) => void }) {
   const [selected, setSelected] = useState<EnvironmentName>()
+  const state = (item: EnvironmentState) => availability(item, data.overview, outdated)
   const environments = data.overview.environments.toSorted((a, b) => ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment))
   const active = environments.find((env) => env.environment === selected)
   const checked = environments[0]?.checked_at
@@ -106,17 +118,20 @@ export function Environments({ data, onFilter }: { data: HistoryData; onFilter: 
               </span>
             )}
             {!common && <span>{item.checked_at ? `${utcTime(item.checked_at, data.now)} UTC` : 'Нет замера'}</span>}
+            {state(item).reason && <span>{state(item).reason}</span>}
           </span>
-          <span className={`signal ${item.status === 'ready' ? 'good' : 'warn'}`}>
-            <Icon name={item.status === 'ready' ? 'good' : 'alert'} />{ENVIRONMENT_STATUS[item.status]}
+          <span className={`signal ${state(item).kind}`}>
+            <Icon name={state(item).icon} />{state(item).label}
           </span>
           <Icon name="next" />
         </button>
       ))}
       {active && (
         <Dialog title={`Среда ${active.environment}`} open onClose={() => setSelected(undefined)}>
-          <p>{ENVIRONMENT_STATUS[active.status]} · {active.target && `Версия ${active.target.version_no} · `}{formatTime(active.checked_at)}</p>
+          <p>{state(active).label} · {active.target && `Версия ${active.target.version_no} · `}{formatTime(active.checked_at)}</p>
+          {state(active).reason && <p>{state(active).reason}</p>}
           <CopyLine label="Ожидаемый SHA" value={active.target?.commit_sha ?? null} />
+          {active.target?.release_ref && <CopyLine label="ID выпуска" value={active.target.release_ref} />}
           <CopyLine label="Фактический SHA" value={active.commit} />
           {active.commit && <p>Все запуски сборки <BuildLink sha={active.commit} /></p>}
           <CopyLine label="Экземпляр приложения" value={active.instance} />
@@ -132,19 +147,60 @@ export function Environments({ data, onFilter }: { data: HistoryData; onFilter: 
   )
 }
 
-function queueEntry(request: StageRequest, data: HistoryData, name: OverviewProps['name']) {
+export function BuildRecord({ data, sha, outdated }: { data: HistoryData; sha: string; outdated: boolean }) {
+  const environments = data.overview.environments.toSorted((a, b) => ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment))
+  const matched = environments.filter((env) => env.target?.commit_sha === sha)
+  if (outdated) return (
+    <div className="note warn" role="status">
+      <div><strong>Нет актуальных данных о средах</strong>
+        <p>Сборка <code>{sha}</code> будет сверена с реестром после восстановления связи.</p></div>
+    </div>
+  )
+  if (!matched.length) return (
+    <div className="note warn" role="status">
+      <div>
+        <strong>Сборки нет в текущих записях сред</strong>
+        <p>SHA <code>{sha}</code>. Ниже только сохранённые результаты этой сборки.</p>
+        {environments.map((env) => env.target && (
+          <p key={env.environment}>Сейчас в {env.environment}: версия {env.target.version_no} · <BuildLink sha={env.target.commit_sha} /></p>
+        ))}
+      </div>
+      <a className="textlink" href="#/">Открыть общий обзор<Icon name="arrow" /></a>
+    </div>
+  )
+  return matched.map((env) => {
+    const confirmed = env.status === 'ready' && env.commit === sha && env.checked_at
+    return (
+      <div key={env.environment} className={`note ${confirmed ? '' : 'warn'}`} role="status">
+        <div>
+          <strong>{confirmed ? `Текущая сборка ${env.environment}` : `Сборка ${env.environment} не подтверждена`}</strong>
+          <p>
+            Версия {env.target!.version_no} · SHA <code>{sha}</code>
+            {env.target!.release_ref && <> · ID выпуска <code>{env.target!.release_ref}</code></>}
+            {confirmed ? ` · Подтверждена в ${utcTime(env.checked_at!, data.now)} UTC` : ` · ${ENVIRONMENT_STATUS[env.status]}`}
+          </p>
+          {!confirmed && <p>{env.commit ? <>Последний замер <BuildLink sha={env.commit} />. </> : 'Нет замера. '}
+            Результаты ниже не подтверждены текущим замером среды.</p>}
+        </div>
+      </div>
+    )
+  })
+}
+
+function queueEntry(request: StageRequest, data: HistoryData, name: OverviewProps['name'], place?: number | 'holder') {
   const run = request.kind === 'run' && data.runs.find((item) => item.id === request.object_id)
   const task = request.kind === 'research' && data.tasks.find((item) => item.id === request.object_id)
-  const status = request.waiting_for === 'stage' ? 'Ждёт доступа к stage' : request.waiting_for === 'browser' ? 'Ждёт браузер' : 'Занимает stage'
+  const status = request.waiting_for === 'stage' ? 'Ждёт доступа к stage' : request.waiting_for === 'browser' ? 'Ждёт браузер'
+    : place === 'holder' ? 'Занимает stage' : run ? RUN_STATUS[run.status] : 'Выполняется'
   const time = run && (run.started_at ?? run.created_at)
   const path = run ? runPath(run) : task ? taskPath(task.id) : null
-  const label = run ? name(run) : task ? taskTitle(task, data.overview) : QUEUE_KIND[request.kind]
+  const label = run ? name(run) : task ? taskTitle(task, data.overview) : `${QUEUE_KIND[request.kind]} ${request.object_id}`
   return (
     <li key={`${request.kind}-${request.object_id}`}>
       <div className={`track ${request.waiting_for ? '' : 'active'}`}><Icon name={request.waiting_for ? 'pending' : 'run'} /></div>
       <div>
         <div className={`line-meta ${request.waiting_for ? '' : 'running'}`}>
-          {!request.waiting_for && run ? RUN_STATUS[run.status] : status}
+          {typeof place === 'number' && `${place}. `}{status} · {QUEUE_KIND[request.kind]}
         </div>
         {path ? <a href={path} className="rowlink">{label}</a> : <strong>{label}</strong>}
         <div className="muted">
@@ -167,9 +223,9 @@ export function Runner({ data, name, children }: OverviewProps & { children: Rea
         <span className="summary">Исполнитель {runner === 'busy' ? 'занят' : RUNNER[runner].toLowerCase()}</span>
       </div>
       <ol className="queue">
-        {stage_holder && queueEntry(stage_holder, data, name)}
+        {stage_holder && queueEntry(stage_holder, data, name, 'holder')}
         {active.map((run) => queueEntry({ kind: 'run', object_id: run.id, waiting_for: null, initiator: run.initiator.display_name }, data, name))}
-        {queue.map((item) => queueEntry(item, data, name))}
+        {queue.map((item, index) => queueEntry(item, data, name, index + 1))}
       </ol>
       {!queue.length && <p className="muted">Очередь пуста.</p>}
       {!stage_holder && <p className="muted">Среда stage свободна.</p>}
