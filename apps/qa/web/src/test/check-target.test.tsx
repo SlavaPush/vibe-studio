@@ -38,7 +38,7 @@ describe('цель проверки', () => {
     const { api, overview, user, text, saved } = await open()
     await user.selectOptions(text.getByLabelText('Среда задачи'), 'stage')
     await user.type(text.getByLabelText('Текст задачи'), 'Проверить модель')
-    await user.selectOptions(saved.getByLabelText('Среда сценария'), 'demo-a')
+    await user.selectOptions(saved.getByLabelText('Среда сценария'), 'prod')
     await user.selectOptions(saved.getByLabelText('Сценарий'), 'smoke')
     const sent = state === 'запрос без ответа'
     if (sent) {
@@ -59,7 +59,7 @@ describe('цель проверки', () => {
     await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
     expect(screen.getByLabelText('Текст задачи')).toHaveValue('Проверить модель')
     expect(screen.getByLabelText('Среда задачи')).toHaveValue('stage')
-    expect(screen.getByLabelText('Среда сценария')).toHaveValue('demo-a')
+    expect(screen.getByLabelText('Среда сценария')).toHaveValue('prod')
     expect(screen.getByLabelText('Сценарий')).toHaveValue('smoke')
     expect(text.getByText('Сейчас').parentElement).toHaveTextContent('stage · версия 3')
     expect(screen.getByRole('button', { name: 'Поставить задачу' })).toBeDisabled()
@@ -83,7 +83,7 @@ describe('цель проверки', () => {
     const button = text.getByRole('button', { name: 'Поставить задачу' })
     const stage = overview.environments[0]
     await user.selectOptions(text.getByLabelText('Среда задачи'), 'stage')
-    await user.selectOptions(saved.getByLabelText('Среда сценария'), 'demo-a')
+    await user.selectOptions(saved.getByLabelText('Среда сценария'), 'prod')
     await user.selectOptions(saved.getByLabelText('Сценарий'), 'smoke')
     await user.type(field, 'Проверить модель')
     stage.target!.version_no++
@@ -126,11 +126,11 @@ describe('цель проверки', () => {
     overview.saved[0].test_sha = 'c'.repeat(39) + 'b'
     await poll()
     await user.click(text.getByText('Образцы задач'))
-    await user.click(text.getByRole('button', { name: 'Проверь сохранение модели (demo-a)' }))
+    await user.click(text.getByRole('button', { name: 'Проверь сохранение модели (prod)' }))
     expect(field).toHaveValue('stage')
     expect(saved.getByRole('alert')).toHaveTextContent(sha)
     expect(saved.getByRole('alert')).toHaveTextContent(overview.saved[0].test_sha)
-    await user.selectOptions(field, 'demo-a')
+    await user.selectOptions(field, 'prod')
     expect(button).toBeDisabled()
     fireEvent.submit(button.closest('form')!)
     expect(api.count(submit)).toBe(0)
@@ -141,7 +141,7 @@ describe('цель проверки', () => {
     await user.click(saved.getByRole('button', { name: accept }))
     await user.click(button)
     expect(api.bodies(submit)).toEqual([expect.objectContaining({
-      kind: 'saved', environment: 'demo-a', version_no: 1, scenario_id: 'smoke', test_sha: overview.saved[0].test_sha,
+      kind: 'saved', environment: 'prod', version_no: 1, scenario_id: 'smoke', test_sha: overview.saved[0].test_sha,
     })])
   })
 

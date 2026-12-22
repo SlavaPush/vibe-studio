@@ -56,7 +56,7 @@ APPLY_SCHEMA = (
 RESTORE_PATH = "/restore/base.sql"
 RESTORE_ROLES = (
     "CREATE ROLE registry_owner; CREATE ROLE registry_admin; CREATE ROLE factory; CREATE ROLE qa_api; "
-    "CREATE ROLE chat_stage LOGIN PASSWORD 'vibe'; CREATE ROLE chat_demo_a; CREATE ROLE qa_runner;"
+    "CREATE ROLE chat_stage LOGIN PASSWORD 'vibe'; CREATE ROLE chat_prod; CREATE ROLE qa_runner;"
 )
 LOCK_STEP = "lock-python"
 LOCK_COMMAND = "uv lock"

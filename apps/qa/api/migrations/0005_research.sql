@@ -2,7 +2,7 @@ CREATE TABLE qa.researches (
   id text PRIMARY KEY CHECK (id ~ '^rsh_[0-9a-f]{24}$'),
   task_id text NOT NULL REFERENCES qa.tasks,
   plan_version integer NOT NULL,
-  environment text NOT NULL CHECK (environment IN ('stage', 'demo-a')),
+  environment text NOT NULL CHECK (environment IN ('stage', 'prod')),
   target jsonb NOT NULL,
   lease_no bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
   lease_until timestamptz DEFAULT (clock_timestamp() + interval '15 seconds'),

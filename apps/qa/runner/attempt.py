@@ -26,7 +26,7 @@ def validate(target, scenario_id, user_count, test_sha, generated=None):
     if not isinstance(target, dict) or set(target) != {"environment", "version_no", "commit_sha", "base_sha", "release_ref"}:
         raise Blocked("неверные поля записи среды")
     if not (
-        target["environment"] in ("stage", "demo-a")
+        target["environment"] in ("stage", "prod")
         and type(target["version_no"]) is int and target["version_no"] >= 1
         and isinstance(target["commit_sha"], str) and re.fullmatch(SHA, target["commit_sha"])
     ):

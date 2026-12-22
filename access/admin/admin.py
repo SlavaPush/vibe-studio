@@ -186,7 +186,7 @@ def show_password(password, login):
 def command_list(args):
     with connect() as conn:
         rows = call(conn, "list")
-    table(["логин", "имя", "состояние", "создана", "chat stage", "chat demo-a", "factory", "qa"], rows)
+    table(["логин", "имя", "состояние", "создана", "chat stage", "chat prod", "factory", "qa"], rows)
 
 
 def command_create(args):
@@ -298,8 +298,6 @@ def command_env(args):
         raise Fail(2, "Адрес должен иметь вид https://имя или https://имя:порт без пути.")
     if args.base == args.sha:
         raise Fail(2, "--base не может совпадать с SHA.")
-    if args.environment == "demo-a" and args.base is None:
-        raise Fail(2, "Для demo-a нужен --base: SHA сборки B.")
     commit = fetch_commit(args.url, args.ca_file)
     if commit is None:
         raise Fail(7, "Версия не подтверждена: среда сообщает commit: null, сборка не подтверждена.")
@@ -355,10 +353,10 @@ def parser():
     item.add_argument("action", nargs="?", choices=["stop", "allow"], help="stop или allow")
     item.set_defaults(run=command_paid)
     item = commands.add_parser("env", help="показать текущие версии сред или зарегистрировать версию")
-    item.add_argument("environment", nargs="?", choices=["stage", "demo-a"], help="среда")
+    item.add_argument("environment", nargs="?", choices=["stage", "prod"], help="среда")
     item.add_argument("url", nargs="?", help="адрес среды, например https://stage.test")
     item.add_argument("sha", nargs="?", type=full_sha, help="полный SHA сборки чата")
-    item.add_argument("--base", type=full_sha, help="SHA базы, для demo-a обязателен")
+    item.add_argument("--base", type=full_sha, help="SHA базы, по умолчанию предыдущая версия среды")
     item.add_argument("--ca-file", help="дополнительный корневой сертификат, для стенда infra/local/certs/rootCA.pem")
     item.set_defaults(run=command_env)
     return root

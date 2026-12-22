@@ -292,8 +292,8 @@ class RealCopies(unittest.TestCase):
         if not (cls.commit and cls.base and cls.test_sha):
             raise unittest.SkipTest("в копиях нет нужных commit")
 
-    def test_demo_a(self):
-        target = {"environment": "demo-a", "version_no": 4, "commit_sha": self.commit,
+    def test_prod(self):
+        target = {"environment": "prod", "version_no": 4, "commit_sha": self.commit,
                   "base_sha": self.base, "release_ref": None}
         data = read_changes(target, self.test_sha, self.repositories)
         self.assertEqual(data["paths"], ["apps/chat/api/app/executor.py", "apps/chat/api/tests/test_run_access.py"])

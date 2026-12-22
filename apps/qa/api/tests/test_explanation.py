@@ -125,7 +125,7 @@ def run_row(**fields):
     base = {"id": "run_1", "task_id": "tsk_1", "status": "finished", "source_run_id": None, "conclusion": "fail",
             "reasons": ["Тест не пройден."], "observations": CONFIRMED, "recent": True, "kind": "text", "mode": "mock",
             "first_run_id": "run_1", "explanation": "waiting", "explanation_reason": None,
-            "target": {"environment": "demo-a", "version_no": 1, "commit_sha": "a" * 40, "base_sha": None,
+            "target": {"environment": "prod", "version_no": 1, "commit_sha": "a" * 40, "base_sha": None,
                        "release_ref": None},
             "checks": [{"scenario_id": "smoke", "selection": "required", "reason": "", "has_test": True},
                        {"scenario_id": "tsk_1", "selection": "required", "reason": "", "has_test": False}]}
@@ -222,7 +222,7 @@ def test_request_data_contains_only_safe_facts():
     data = explain.request_data(row, attempts, results)
     raw = json.dumps(data, ensure_ascii=False)
     assert set(data) == {"environment", "conclusion", "human_review", "reasons", "failures"}
-    assert (data["environment"], data["conclusion"], data["human_review"]) == ("demo-a", "fail", False)
+    assert (data["environment"], data["conclusion"], data["human_review"]) == ("prod", "fail", False)
     assert data["reasons"] == ["Утверждение a5 нарушено в двух попытках.", "Нет теста: new_test."]
     for value in ("tsk_1", "att_", "run_1", secret, TEST_LOGIN, "\\u0007", "a" * 40, "<img", "Основание вне"):
         assert value not in raw
@@ -903,7 +903,7 @@ def test_migration_from_flow_with_data(postgres):
         rows = psql("-A", "-t", "-c", "SELECT name FROM qa.migrations ORDER BY name DESC LIMIT 1; "
                                       "SELECT count(*) FROM qa.explanations; SELECT count(*) FROM qa.runs; "
                                       "SELECT status, conclusion FROM qa.runs WHERE id = 'run_1'").split()
-        assert rows == ["0012_rejection_detail", "0", "2", "finished|fail"]
+        assert rows == ["0013_prod_rename","0", "2", "finished|fail"]
         privileges = psql("-A", "-t", "-c", """
             SELECT has_table_privilege('qa_api', 'qa.explanations', 'SELECT'),
                    has_table_privilege('qa_api', 'qa.explanations', 'INSERT'),

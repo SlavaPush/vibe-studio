@@ -215,20 +215,20 @@ def test_permissions_and_migration(db):
     assert db.execute("SELECT name FROM qa.migrations ORDER BY name").fetchall() == [
         ("0001_qa",), ("0002_queue",), ("0003_results",), ("0004_model_calls",), ("0005_research",),
         ("0006_planning",), ("0007_tests",), ("0008_flow",), ("0009_explanations",), ("0010_publications",),
-        ("0011_publication_operations",), ("0012_rejection_detail",),
+        ("0011_publication_operations",), ("0012_rejection_detail",), ("0013_prod_rename",),
     ]
     assert db.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_owner'").fetchone() == (False,)
     assert db.execute("""
         SELECT has_table_privilege('qa_api', 'qa.evidence_access', 'SELECT'),
                has_table_privilege('qa_api', 'qa.evidence_access', 'UPDATE')
     """).fetchone() == (True, False)
-    for schema in ("chat_stage", "chat_demo_a"):
+    for schema in ("chat_stage", "chat_prod"):
         db.execute(f"CREATE TABLE IF NOT EXISTS {schema}.private (id int)")
     for role in ("qa_api", "qa_runner"):
         with registry.connect(role) as conn:
             for table in (
                 "access.accounts", "access.events", "access.settings", "access.applications", "access.migrations",
-                "environments.versions", "environments.stage_requests", "chat_stage.private", "chat_demo_a.private",
+                "environments.versions", "environments.stage_requests", "chat_stage.private", "chat_prod.private",
             ):
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     conn.execute(f"SELECT * FROM {table}")
@@ -271,7 +271,7 @@ def test_permissions_and_migration(db):
     ):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             registry.run(role, query)
-    for role in ("factory", "chat_stage", "chat_demo_a", "registry_admin"):
+    for role in ("factory", "chat_stage", "chat_prod", "registry_admin"):
         assert db.execute("""
             SELECT has_any_column_privilege(%s, 'qa.model_calls', 'SELECT,INSERT,UPDATE,REFERENCES')
         """, (role,)).fetchone() == (False,)

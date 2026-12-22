@@ -14,7 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 IMAGE = re.search(r"image: (caddy:\S+)", (HERE / "compose.yaml").read_text())[1]
 LABEL = "codex.qa-2-9"
-NAMES = ("stage.test", "demo-a.test", "qa.test")
+NAMES = ("stage.test", "prod.test", "qa.test")
 PANEL = b"<!doctype html><title>QA Studio</title>"
 
 

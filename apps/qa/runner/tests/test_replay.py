@@ -23,7 +23,7 @@ class Driver(DockerCase):
     def task(self, scenario, test_sha):
         if test_sha:
             catalog.publish_catalog(self.conn, test_sha, sandbox.find_image(test_sha)[1])
-        target = Jsonb(registry.current(self.conn, "demo-a")[0])
+        target = Jsonb(registry.current(self.conn, "prod")[0])
         task, test, run = ("tsk_" + secrets.token_hex(8), "tst_" + secrets.token_hex(8),
                            "run_" + secrets.token_hex(8))
         with db.connect("postgres") as conn, conn.transaction():
@@ -46,7 +46,7 @@ class Driver(DockerCase):
         return test, self.drive(run)
 
     def insert(self, conn, run, test, source=None, image=None, file_sha256=None):
-        target = Jsonb(registry.current(self.conn, "demo-a")[0])
+        target = Jsonb(registry.current(self.conn, "prod")[0])
         conn.execute("""
             INSERT INTO qa.runs (id, task_id, test_id, plan_version, source_run_id, initiator_id, initiator_name,
                                  suspension_seq, target, test_sha, file_sha256, image)

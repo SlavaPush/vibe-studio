@@ -12,7 +12,7 @@ CREATE = {
     "test_sha": TEST_SHA, "version_no": 2, "idempotency_key": "create-smoke",
 }
 CANCEL = {"expected_version": 1, "idempotency_key": "cancel-run"}
-REPEAT = {"expected_version": 3, "idempotency_key": "repeat-run", "environment": "demo-a", "version_no": 1}
+REPEAT = {"expected_version": 3, "idempotency_key": "repeat-run", "environment": "prod", "version_no": 1}
 
 
 def concurrent(request):
@@ -110,7 +110,7 @@ def test_shared_task_and_repeat(user, clients, db):
 
 
 def test_saved_comparison_uses_pinned_repeat(user, clients, db, monkeypatch):
-    left = user.create(environment="demo-a", version_no=1)["first_run_id"]
+    left = user.create(environment="prod", version_no=1)["first_run_id"]
     other = clients().login()
 
     def finish(run_id):
@@ -133,11 +133,54 @@ def test_saved_comparison_uses_pinned_repeat(user, clients, db, monkeypatch):
     newer = user.request("POST", f"/api/runs/{right}/repeat", REPEAT, status=201)["id"]
     finish(newer)
     assert user.request("GET", "/api/overview")["comparison"] == pair
-    for invalid in (newer, left, "run_missing", ""):
+    monkeypatch.setenv("QA_COMPARISON_RUN_ID", newer)
+    assert comparison() == {"left_run_id": right, "right_run_id": newer}
+    same = user.request("POST", f"/api/runs/{newer}/repeat",
+                        REPEAT | {"idempotency_key": "repeat-same"}, status=201)["id"]
+    finish(same)
+    for invalid in (same, left, "run_missing", ""):
         monkeypatch.setenv("QA_COMPARISON_RUN_ID", invalid)
         assert comparison() is None
     monkeypatch.delenv("QA_COMPARISON_RUN_ID")
     assert comparison() is None
+
+
+def test_prod_rename_keeps_previous_runs(user, db):
+    task = user.create(environment="prod", version_no=1)
+    run_path = f"/api/runs/{task['first_run_id']}"
+    db.execute("""
+        UPDATE qa.runs SET status = 'finished', conclusion = 'pass', version = 3,
+                           started_at = now(), finished_at = now() WHERE id = %s
+    """, (task["first_run_id"],))
+    db.execute("INSERT INTO qa.attempt_users VALUES (gen_random_uuid(), 'att_old', 'prod', now(), now())")
+    db.execute("""
+        INSERT INTO qa.researches (id, task_id, plan_version, environment, target, status, outcome, finished_at, lease_until)
+        SELECT 'rsh_' || repeat('a', 24), id, plan_version, 'prod', target, 'finished', 'done', now(), NULL
+        FROM qa.tasks WHERE id = %s
+    """, (task["id"],))
+
+    def stored():
+        return [db.execute(query).fetchall() for query in (
+            "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint"
+            " WHERE connamespace = 'qa'::regnamespace ORDER BY 1, 2",
+            "SELECT * FROM qa.measurements ORDER BY environment DESC", "SELECT * FROM qa.attempt_users",
+            "SELECT * FROM qa.researches", "SELECT id, target FROM qa.tasks", "SELECT task_id, target FROM qa.plans",
+            "SELECT id, target FROM qa.runs",
+        )]
+
+    paths = [run_path, run_path + "/report", f"/api/tasks/{task['id']}", f"/api/tasks/{task['id']}/plans"]
+    before, shown = stored(), [user.request("GET", path) for path in paths]
+    migration = (registry.ROOT / "apps/qa/api/migrations/0013_prod_rename.sql").read_text(encoding="utf-8")
+    db.execute(migration.replace("demo-a", "previous").replace("prod", "demo-a").replace("previous", "prod"))
+    db.execute("DELETE FROM qa.migrations WHERE name = '0013_prod_rename'")
+    for rows in stored():
+        assert "demo-a" in str(rows) and "'prod'" not in str(rows)
+
+    registry.docker("exec", registry.STAND["id"], "psql", "-X", "-q", "-U", "postgres", "-d", "vibe", "-f", "/prepare-qa.sql")
+    assert stored() == before
+    assert [user.request("GET", path) for path in paths] == shown
+    assert shown[0]["target"]["environment"] == "prod"
+    assert user.create(environment="prod", version_no=1)["target"]["environment"] == "prod"
 
 
 def test_concurrent_cancel_and_active_cancel(user, db):
@@ -237,10 +280,10 @@ def test_environment_and_catalog(user, db):
         assert overview["runner"] == "offline"
         return {env["environment"]: env["status"] for env in overview["environments"]}
 
-    assert environments() == {"stage": "ready", "demo-a": "ready"}
-    db.execute("DELETE FROM environments.versions WHERE environment = 'demo-a'")
+    assert environments() == {"stage": "ready", "prod": "ready"}
+    db.execute("DELETE FROM environments.versions WHERE environment = 'prod'")
     db.execute("DELETE FROM qa.measurements WHERE environment = 'stage'")
-    assert environments() == {"stage": "unavailable", "demo-a": "unregistered"}
+    assert environments() == {"stage": "unavailable", "prod": "unregistered"}
     user.request("POST", "/api/tasks", CREATE, status=409, error="environment_unavailable")
     db.execute("INSERT INTO qa.measurements VALUES ('stage', 2, %s, 'instance-3', now())", (DEMO_SHA,))
     assert environments()["stage"] == "mismatch"

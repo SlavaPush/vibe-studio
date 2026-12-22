@@ -1,6 +1,7 @@
 import json
 import secrets
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -16,12 +17,12 @@ ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = json.loads((ROOT / "access" / "contracts" / "password-examples.json").read_text(encoding="utf-8"))
 HASH = EXAMPLES["verify"][0]["hash"]
 OTHER_HASH = EXAMPLES["verify"][1]["hash"]
-APP_ROLES = ("chat_stage", "chat_demo_a", "factory", "qa_api", "qa_runner", "registry_admin")
+APP_ROLES = ("chat_stage", "chat_prod", "factory", "qa_api", "qa_runner", "registry_admin")
 PASSWORDS = {role: secrets.token_hex(16) for role in ("postgres", "registry_owner", *APP_ROLES)}
 RESTRICT_KEY = secrets.token_hex(16)
 APP_OF = {
     "chat_stage": ("chat", "stage"),
-    "chat_demo_a": ("chat", "demo-a"),
+    "chat_prod": ("chat", "prod"),
     "factory": ("factory", None),
     "qa_api": ("qa", None),
 }
@@ -63,12 +64,13 @@ def run(role, query, params=None, dbname="vibe"):
         return cursor.fetchall() if cursor.description else None
 
 
-def prepare(admin_password=None, dbname="vibe", script="/prepare-db.sql"):
+def prepare(admin_password=None, dbname="vibe", script="/prepare-db.sql", factory_password=""):
     env = {
         "PGPASSWORD": PASSWORDS["postgres"],
         "CHAT_STAGE_PASSWORD": PASSWORDS["chat_stage"],
-        "CHAT_DEMO_A_PASSWORD": PASSWORDS["chat_demo_a"],
+        "CHAT_PROD_PASSWORD": PASSWORDS["chat_prod"],
         "REGISTRY_ADMIN_PASSWORD": admin_password or PASSWORDS["registry_admin"],
+        "FACTORY_DB_PASSWORD": factory_password,
     }
     options = [item for name, value in env.items() for item in ("-e", f"{name}={value}")]
     docker(
@@ -229,7 +231,7 @@ class Preparation(RegistryCase):
             prepare()
             login, account_id = create_participant()
             self.assertEqual(len(finish("chat_stage", account_id, 1, True)), 1)
-            register("registry_admin", "demo-a", "https://demo-a.test", sha(), sha())
+            register("registry_admin", "prod", "https://prod.test", sha(), sha())
             before = self.snapshot()
             prepare()
             after = self.snapshot()
@@ -252,7 +254,7 @@ class Preparation(RegistryCase):
                 "registry_owner": False,
                 "registry_admin": True,
                 "chat_stage": True,
-                "chat_demo_a": True,
+                "chat_prod": True,
                 "factory": False,
                 "qa_api": False,
                 "qa_runner": False,
@@ -263,7 +265,7 @@ class Preparation(RegistryCase):
         self.assertEqual(
             run("registry_owner", "SELECT role_name, app, environment FROM access.applications ORDER BY role_name"),
             [
-                ("chat_demo_a", "chat", "demo-a"),
+                ("chat_prod", "chat", "prod"),
                 ("chat_stage", "chat", "stage"),
                 ("factory", "factory", None),
                 ("qa_api", "qa", None),
@@ -276,19 +278,23 @@ class Preparation(RegistryCase):
         new_password = secrets.token_hex(16)
         try:
             prepare()
-            for role in ("chat_stage", "chat_demo_a", "registry_admin"):
+            for role in ("chat_stage", "chat_prod", "registry_admin"):
                 connect(role).close()
             prepare(admin_password=new_password)
             connect("registry_admin", new_password).close()
             with self.assertRaises(psycopg.OperationalError):
                 connect("registry_admin").close()
+            with self.assertRaises(psycopg.OperationalError):
+                connect("factory").close()
+            prepare(factory_password=new_password)
+            connect("factory", new_password).close()
         finally:
             prepare()
             grant_logins()
         connect("registry_admin").close()
 
 
-CHAT = {"chat_stage", "chat_demo_a"}
+CHAT = {"chat_stage", "chat_prod"}
 READERS = CHAT | {"factory", "qa_api"}
 ADMIN = {"registry_admin"}
 INTERNAL = {
@@ -345,7 +351,7 @@ def permission_calls():
         "environments.renew_research(bigint)": ("SELECT environments.renew_research(0)", None, {"qa_runner"}),
         "environments.release_research(bigint)": ("SELECT environments.release_research(0)", None, {"qa_runner"}),
         "environments.register(text,text,text,text,text,text)": (
-            "SELECT environments.register('demo-a', 'https://demo-a.test', %s, %s, 'register', NULL)",
+            "SELECT environments.register('prod', 'https://prod.test', %s, %s, 'register', NULL)",
             (sha(), sha()),
             {"factory", "registry_admin"},
         ),
@@ -450,7 +456,7 @@ class Visibility(RegistryCase):
         )
 
     def test_test_record_of_other_environment(self):
-        login, account_id = create_test_record("demo-a")
+        login, account_id = create_test_record("prod")
         for role in ("chat_stage", "factory", "qa_api"):
             with self.subTest(role):
                 self.assertEqual(run(role, "SELECT * FROM access.login_lookup(%s)", (login,)), [])
@@ -459,23 +465,23 @@ class Visibility(RegistryCase):
                 last = last_event_id()
                 run(role, "SELECT access.record_logout(%s)", (account_id,))
                 self.assertEqual(events_after(last), [])
-        self.assertEqual(run("chat_demo_a", "SELECT * FROM access.login_lookup(%s)", (login,)), [(account_id, HASH, 1)])
-        for role in ("chat_demo_a", "qa_runner"):
+        self.assertEqual(run("chat_prod", "SELECT * FROM access.login_lookup(%s)", (login,)), [(account_id, HASH, 1)])
+        for role in ("chat_prod", "qa_runner"):
             rows = run(role, "SELECT account_id, state, is_test, environment, messages_allowed FROM access.account_status(%s)", (account_id,))
-            self.assertEqual(rows, [(account_id, "active", True, "demo-a", 0)], role)
+            self.assertEqual(rows, [(account_id, "active", True, "prod", 0)], role)
         last = last_event_id()
-        self.assertEqual(len(finish("chat_demo_a", account_id, 1, True)), 1)
-        run("chat_demo_a", "SELECT access.record_logout(%s)", (account_id,))
+        self.assertEqual(len(finish("chat_prod", account_id, 1, True)), 1)
+        run("chat_prod", "SELECT access.record_logout(%s)", (account_id,))
         self.assertEqual(
             events_after(last),
             [
-                ("chat", "demo-a", "login", account_id, "ok", None),
-                ("chat", "demo-a", "logout", account_id, "ok", None),
+                ("chat", "prod", "login", account_id, "ok", None),
+                ("chat", "prod", "logout", account_id, "ok", None),
             ],
         )
 
     def test_invisible_record_not_locked(self):
-        login, account_id = create_test_record("demo-a")
+        login, account_id = create_test_record("prod")
         with connect("chat_stage") as conn, conn.transaction(force_rollback=True):
             self.assertEqual(conn.execute("SELECT * FROM access.login_finish(%s, 1, true)", (account_id,)).fetchall(), [])
             rows = run("registry_owner", "SELECT id FROM access.accounts WHERE id = %s FOR UPDATE NOWAIT", (account_id,))
@@ -522,7 +528,7 @@ class TestUsers(RegistryCase):
 
     def test_invalid_arguments(self):
         last = last_event_id()
-        invalid = [(None, 0, HASH), ("prod", 0, HASH), ("stage", None, HASH), ("stage", -1, HASH),
+        invalid = [(None, 0, HASH), ("production", 0, HASH), ("stage", None, HASH), ("stage", -1, HASH),
                    ("stage", 2, HASH), ("stage", 0, None)]
         invalid.extend(("stage", 0, example["hash"]) for example in EXAMPLES["rejected_hashes"])
         for args in invalid:
@@ -535,7 +541,7 @@ class TestUsers(RegistryCase):
 
         def create(_):
             barrier.wait(timeout=5)
-            return create_test_record("demo-a")
+            return create_test_record("prod")
 
         def revoke(account_id):
             barrier.wait(timeout=5)
@@ -550,8 +556,8 @@ class TestUsers(RegistryCase):
         self.assertEqual(sorted(results), [False] * 7 + [True])
         self.assertEqual(account(account_id), ("revoked", 2, 1))
         self.assertCountEqual(events_after(last), [
-            ("qa_runner", "demo-a", "create", record_id, "ok", None) for _, record_id in records
-        ] + [("qa_runner", "demo-a", "revoke", account_id, "ok", None)])
+            ("qa_runner", "prod", "create", record_id, "ok", None) for _, record_id in records
+        ] + [("qa_runner", "prod", "revoke", account_id, "ok", None)])
 
 
 class Constraints(RegistryCase):
@@ -746,9 +752,9 @@ class LoginFinish(RegistryCase):
         self.assertDenied("chat_stage", (account_id, 1, True), account_id, "changed")
         self.assertEqual(len(finish("chat_stage", account_id, 2, True)), 1)
         reset(login)
-        self.assertDenied("chat_demo_a", (account_id, 2, True), account_id, "changed")
+        self.assertDenied("chat_prod", (account_id, 2, True), account_id, "changed")
         set_state(login, "revoke")
-        self.assertDenied("chat_demo_a", (account_id, 4, True), account_id, "revoked")
+        self.assertDenied("chat_prod", (account_id, 4, True), account_id, "revoked")
 
     def test_revoked_expired_test_record(self):
         login, account_id = create_test_record("stage", expired=True)
@@ -855,7 +861,7 @@ class Environments(RegistryCase):
         self.assertEqual(caught.exception.sqlstate, "22023")
 
     def test_register(self):
-        url, other_url, demo_url = "https://stage.test", "https://stage2.test:8443", "https://demo-a.test"
+        url, other_url, prod_url = "https://stage.test", "https://stage2.test:8443", "https://prod.test"
         a, b, c, d = sha(), sha(), sha(), sha()
         self.assertEqual(self.count("stage"), 0)
         self.assertInvalid("factory", "stage", url, a, change="release", release_ref="rel_first")
@@ -872,14 +878,13 @@ class Environments(RegistryCase):
         self.assertEqual(self.version("stage", 5)[:2], (c, d))
 
         self.assertInvalid("registry_admin", "stage", url, a, a)
-        self.assertInvalid("registry_admin", "demo-a", demo_url, a)
-        self.assertInvalid("registry_admin", "demo-a", demo_url, a, a)
+        self.assertInvalid("registry_admin", "prod", prod_url, a, a)
         self.assertInvalid("registry_admin", "stage", url, a, change="release")
         self.assertInvalid("registry_admin", "stage", url, a, release_ref="rel_x")
         self.assertInvalid("registry_admin", "stage", "http://stage.test", a)
         self.assertInvalid("registry_admin", "stage", url + "/path", a)
         self.assertInvalid("registry_admin", "stage", url, a.upper())
-        self.assertInvalid("registry_admin", "prod", url, a)
+        self.assertInvalid("registry_admin", "production", url, a)
 
         first = request_release("rel_one")
         self.assertTrue(take_release(first))
@@ -892,7 +897,7 @@ class Environments(RegistryCase):
         self.assertInvalid("factory", "stage", url, d, change="rollback", release_ref="rel_one")
 
         self.assertInvalid("factory", "stage", other_url, a, change="release", release_ref="rel_two")
-        self.assertInvalid("factory", "demo-a", demo_url, a, b, change="release", release_ref="rel_two")
+        self.assertInvalid("factory", "prod", prod_url, a, b, change="release", release_ref="rel_two")
         self.assertInvalid("factory", "stage", url, a, b, change="release", release_ref="rel_two")
         self.assertInvalid("factory", "stage", url, a, change="register", release_ref="rel_two")
         self.assertInvalid("factory", "stage", url, a, change="release")
@@ -910,10 +915,11 @@ class Environments(RegistryCase):
         self.assertEqual(register("factory", "stage", url, d, change="release", release_ref="rel_one"), 6)
         self.assertEqual(self.count("stage"), 8)
 
-        demo_version = register("registry_admin", "demo-a", demo_url, a, b)
-        self.assertEqual(self.version("demo-a", demo_version), (a, b, "register", None, "admin"))
+        self.assertEqual(self.count("prod"), 0)
+        self.assertEqual(register("registry_admin", "prod", prod_url, a), 1)
+        self.assertEqual(self.version("prod", 1), (a, None, "register", None, "admin"))
         current = run("qa_api", "SELECT environment, version_no, url, commit_sha, base_sha FROM environments.current() ORDER BY 1")
-        self.assertEqual(current, [("demo-a", demo_version, demo_url, a, b), ("stage", 8, other_url, a, c)])
+        self.assertEqual(current, [("prod", 1, prod_url, a, None), ("stage", 8, other_url, a, c)])
 
 
 class StageResearch(RegistryCase):
@@ -1062,7 +1068,7 @@ class StageFactory(RegistryCase):
         self.assertTrue(take_release(release))
         self.assertSqlstate("55006", "registry_admin", *manual)
         self.assertSqlstate("55006", "factory", publish, (url, commit, "release", "rel_other"))
-        register("registry_admin", "demo-a", "https://demo-a.test", sha(), commit)
+        register("registry_admin", "prod", "https://prod.test", sha(), commit)
         rollback = register("factory", "stage", url, commit, change="rollback", release_ref="rel_auto")
         before = run("registry_owner", "SELECT count(*) FROM environments.versions")
         self.assertSqlstate("22023", "factory", publish, (url, sha(), "release", "rel_auto"))
@@ -1284,7 +1290,7 @@ class Upgrade(RegistryCase):
             "functions": run(
                 "postgres",
                 "SELECT p.oid::regprocedure::text, pg_get_userbyid(p.proowner)::text, p.prosecdef, p.proconfig,"
-                " p.proacl::text, md5(p.prosrc) FROM pg_proc AS p"
+                " p.proacl::text, md5(p.prosrc), pg_get_function_result(p.oid) FROM pg_proc AS p"
                 " WHERE p.pronamespace IN ('access'::regnamespace, 'environments'::regnamespace) ORDER BY 1",
                 dbname=dbname,
             ),
@@ -1293,6 +1299,12 @@ class Upgrade(RegistryCase):
                 "SELECT n.nspname, c.relname, c.relkind, c.relacl::text FROM pg_class AS c"
                 " JOIN pg_namespace AS n ON n.oid = c.relnamespace"
                 " WHERE n.nspname IN ('access', 'environments') ORDER BY 1, 2",
+                dbname=dbname,
+            ),
+            "constraints": run(
+                "postgres",
+                "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint"
+                " WHERE connamespace IN ('access'::regnamespace, 'environments'::regnamespace) ORDER BY 1, 2",
                 dbname=dbname,
             ),
             "triggers": run(
@@ -1313,14 +1325,14 @@ class Upgrade(RegistryCase):
             "requests": "SELECT request_no, kind, object_id, initiator, requested_at, state, lease_until"
                         " FROM environments.stage_requests ORDER BY request_no",
             "versions": "SELECT * FROM environments.versions ORDER BY environment, version_no",
-            "accounts": "SELECT id, login, state, access_version FROM access.accounts ORDER BY login",
+            "accounts": "SELECT id, login, state, access_version, environment FROM access.accounts ORDER BY login",
             "events": "SELECT * FROM access.events ORDER BY id",
             "applications": "SELECT * FROM access.applications ORDER BY role_name",
         }
         return {name: run("registry_owner", query, dbname=self.DB) for name, query in queries.items()}
 
-    def migrations(self):
-        return [row[0] for row in run("registry_owner", "SELECT name FROM access.migrations ORDER BY name", dbname=self.DB)]
+    def migrations(self, dbname=DB):
+        return [row[0] for row in run("registry_owner", "SELECT name FROM access.migrations ORDER BY name", dbname=dbname)]
 
     def dump(self):
         return docker(
@@ -1332,7 +1344,7 @@ class Upgrade(RegistryCase):
         old = docker(
             "exec", STAND["id"], "sh", "-c",
             "rm -rf /tmp/v6 && mkdir /tmp/v6 && cp /migrations/000[1-6]_*.sql /tmp/v6/"
-            " && sed '/0007_stage_factory/,/endif/d' /migrations/migrate.sql > /tmp/v6/migrate.sql"
+            " && sed '/0007_stage_factory/,$d' /migrations/migrate.sql > /tmp/v6/migrate.sql"
             " && sed 's#/migrations/migrate.sql#/tmp/v6/migrate.sql#' /prepare-db.sql > /tmp/v6/prepare-db.sql"
             " && ls /tmp/v6 && grep -c 0007 /tmp/v6/migrate.sql /tmp/v6/prepare-db.sql || true",
         )
@@ -1372,8 +1384,8 @@ class Upgrade(RegistryCase):
             prepare(dbname=self.DB)
         finally:
             grant_logins()
-        self.assertEqual(self.migrations()[-1], "0007_stage_factory")
-        self.assertEqual(len(self.migrations()), 7)
+        self.assertIn("0009_prod_rename", self.migrations())
+        self.assertEqual(self.migrations(), self.migrations("vibe"))
         self.assertEqual(self.data(), before)
         self.assertEqual(self.catalog(self.DB), self.catalog("vibe"))
         dump = self.dump()
@@ -1407,6 +1419,83 @@ class Upgrade(RegistryCase):
             run("factory", "SELECT environments.register('stage', %s, %s, NULL, 'release', 'rel_new')",
                 (url, sha()), dbname=self.DB)[0][0],
             3,
+        )
+
+    def restore_role(self):
+        if run("postgres", "SELECT FROM pg_roles WHERE rolname = 'chat_demo_a'"):
+            run("postgres", "ALTER ROLE chat_demo_a RENAME TO chat_prod")
+
+    def write_previous(self, folder):
+        migrations = ROOT / "access" / "migrations"
+        for path in migrations.glob("*.sql"):
+            text = path.read_text(encoding="utf-8")
+            if path.name.startswith(("0001", "0002", "0003")):
+                text = text.replace("'prod'", "'demo-a'").replace("chat_prod", "chat_demo_a")
+            if path.name.startswith("0002"):
+                for line, extra in (
+                    ("    OR source = 'factory' AND environment = 'stage' AND change IN ('release', 'rollback')"
+                     " AND release_ref IS NOT NULL\n  )",
+                     ",\n  CHECK (environment <> 'demo-a' OR base_sha IS NOT NULL)"),
+                    ("      p_change IS DISTINCT FROM 'register' OR p_release_ref IS NOT NULL",
+                     "\n      OR p_environment = 'demo-a' AND p_base_sha IS NULL"),
+                ):
+                    self.assertEqual(text.count(line), 1)
+                    text = text.replace(line, line + extra)
+            if path.name == "migrate.sql":
+                text = text[:text.index("SELECT NOT EXISTS (SELECT FROM access.migrations WHERE name = '0009_prod_rename')")]
+            (folder / path.name).write_text(text, encoding="utf-8")
+        script = (ROOT / "infra" / "local" / "prepare-db.sql").read_text(encoding="utf-8")
+        (folder / "prepare-db.sql").write_text(
+            script.replace("chat_prod", "chat_demo_a").replace("'prod'", "'demo-a'").replace("/migrations/", "/tmp/v8/"),
+            encoding="utf-8",
+        )
+
+    def test_prod_rename(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.write_previous(Path(folder))
+            docker("cp", folder, f"{STAND['id']}:/tmp/v8")
+        docker("exec", STAND["id"], "chmod", "-R", "a+rX", "/tmp/v8")
+        run("postgres", f"DROP DATABASE IF EXISTS {self.DB} WITH (FORCE)")
+        run("postgres", f"CREATE DATABASE {self.DB}")
+        self.addCleanup(self.restore_role)
+        run("postgres", "ALTER ROLE chat_prod RENAME TO chat_demo_a")
+        try:
+            prepare(dbname=self.DB, script="/tmp/v8/prepare-db.sql")
+        finally:
+            grant_logins()
+
+        login, commit, base = new_login(), sha(), sha()
+        [(account_id,)] = run("registry_admin", "SELECT access.admin_create(%s, NULL, %s)", (login, HASH), dbname=self.DB)
+        run("qa_runner", "SELECT access.create_test_user('demo-a', 0, %s)", (HASH,), dbname=self.DB)
+        register_query = "SELECT environments.register(%s, %s, %s, %s, 'register', NULL)"
+        self.assertSqlstate("22023", "registry_admin", register_query,
+                            ("demo-a", "https://demo-a.test", commit, None), dbname=self.DB)
+        run("registry_admin", register_query, ("demo-a", "https://demo-a.test", commit, base), dbname=self.DB)
+        with connect("chat_demo_a", PASSWORDS["chat_prod"], dbname=self.DB) as conn:
+            conn.execute("SELECT access.login_finish(%s, 1, true)", (account_id,))
+            conn.execute("CREATE TABLE kept AS SELECT 1 AS id")
+        before = self.data()
+        self.assertIn("demo-a", str(before))
+
+        try:
+            prepare(dbname=self.DB)
+        finally:
+            grant_logins()
+        expected = {
+            name: [tuple({"demo-a": "prod", "chat_demo_a": "chat_prod"}.get(value, value) for value in row) for row in rows]
+            for name, rows in before.items()
+        }
+        self.assertEqual(self.data(), expected)
+        self.assertEqual(self.migrations(), self.migrations("vibe"))
+        self.assertEqual(self.catalog(self.DB), self.catalog("vibe"))
+        self.assertEqual(run("chat_prod", "SELECT id FROM kept", dbname=self.DB), [(1,)])
+        self.assertEqual(run("postgres", "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'chat_%' ORDER BY 1",
+                             dbname=self.DB), [("chat_prod",), ("chat_stage",)])
+        [participant] = run("registry_admin", "SELECT last_login_chat_prod IS NOT NULL FROM access.admin_list()",
+                            dbname=self.DB)
+        self.assertEqual(participant, (True,))
+        self.assertEqual(
+            run("registry_admin", register_query, ("prod", "https://prod.test", base, None), dbname=self.DB), [(2,)],
         )
 
 
@@ -1472,7 +1561,7 @@ class Journal(RegistryCase):
         for row in rows:
             app, environment, event, event_account, result, reason = row
             self.assertIn(app, {"chat", "factory", "qa", "qa_runner", "admin"})
-            self.assertIn(environment, {None, "stage", "demo-a"})
+            self.assertIn(environment, {None, "stage", "prod"})
             self.assertIn(result, {"ok", "denied"})
             if reason == "unknown_login":
                 self.assertIsNone(event_account)

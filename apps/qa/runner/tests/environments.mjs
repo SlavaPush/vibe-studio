@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { randomUUID } from 'node:crypto'
 
-for (const [name, port] of [['stage', 8443], ['demo-a', 8444]]) {
+for (const [name, port] of [['stage', 8443], ['prod', 8444]]) {
   const tls = { cert: readFileSync('/cert.pem'), key: readFileSync('/key.pem') }
   createServer(tls, (req, res) => {
     const host = name + '.test'

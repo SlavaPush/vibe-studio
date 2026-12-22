@@ -34,18 +34,18 @@ describe('задача по тексту', () => {
     await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
     expect(await screen.findByText(/Осталось задач по тексту на сутки UTC: у вас 3, всего 12\. Сброс: 19\.12/)).toBeInTheDocument()
     await user.click(screen.getByText('Образцы задач'))
-    await user.click(screen.getByRole('button', { name: 'Проверь сохранение модели (demo-a)' }))
+    await user.click(screen.getByRole('button', { name: 'Проверь сохранение модели (prod)' }))
     const field = screen.getByLabelText('Текст задачи')
     expect(field).toHaveValue('Проверь сохранение модели')
     expect(field).toHaveFocus()
-    expect(screen.getByLabelText('Среда задачи')).toHaveValue('demo-a')
+    expect(screen.getByLabelText('Среда задачи')).toHaveValue('prod')
     await user.type(field, ' после обновления')
     await user.click(screen.getByRole('button', { name: 'Поставить задачу' }))
     expect(await screen.findByRole('heading', { level: 1, name: created.text! })).toBeInTheDocument()
     expect(window.location.hash).toBe(`#/tasks/${created.id}`)
     const [body] = api.bodies('POST /api/tasks') as Record<string, unknown>[]
     expect(body).toEqual({
-      kind: 'text', environment: 'demo-a', version_no: 1, text: 'Проверь сохранение модели после обновления',
+      kind: 'text', environment: 'prod', version_no: 1, text: 'Проверь сохранение модели после обновления',
       idempotency_key: body.idempotency_key,
     })
   })

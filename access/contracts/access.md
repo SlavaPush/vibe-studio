@@ -36,6 +36,7 @@
 | `access/migrations/0001_access.sql` | Схема `access`: таблицы, функции приложений и админки, права |
 | `access/migrations/0002_environments.sql` | Схема `environments`: таблица `versions`, функции `current` и `register`, права |
 | `access/migrations/0003_test_users.sql` | Функции `access.create_test_user` и `access.revoke_test_user`, права роли `qa_runner` |
+| `access/migrations/0009_prod_rename.sql` | Перевод базы, где вторая среда называлась `demo-a`, в `prod`. На новой базе ничего не меняет |
 | `access/admin/admin.py` | Админка: терминальная программа владельца. [Инструкция](../admin/README.md) |
 | `access/admin/admin.py.lock` | Зафиксированные версии зависимостей админки |
 
@@ -129,8 +130,8 @@ def verify(password: str, stored: str) -> bool:
 | `registry_owner` | Никто. Владеет схемами `access` и `environments`, их таблицами и функциями | `NOLOGIN` | нет |
 | `registry_admin` | Админка на Mac | `LOGIN` с `QA-1.2` | `admin` |
 | `chat_stage` | Чат `stage`. Роль уже создаёт `prepare-db.sql` | `LOGIN` | `chat` |
-| `chat_demo_a` | Чат `demo-a`. Роль уже создаёт `prepare-db.sql` | `LOGIN` | `chat` |
-| `factory` | Фабрика | `NOLOGIN` до `QA-5.3` | `factory` |
+| `chat_prod` | Чат `prod`. Роль уже создаёт `prepare-db.sql` | `LOGIN` | `chat` |
+| `factory` | Фабрика | `LOGIN` при непустом `FACTORY_DB_PASSWORD` | `factory` |
 | `qa_api` | API QA Studio | `NOLOGIN` до `QA-2.2` | `qa` |
 | `qa_runner` | Исполнитель QA | `NOLOGIN` до `QA-2.4` | `qa_runner` |
 
@@ -148,7 +149,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$ … $$;
 REVOKE ALL ON FUNCTION access.login_lookup(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION access.login_lookup(text) TO chat_stage, chat_demo_a, factory, qa_api;
+GRANT EXECUTE ON FUNCTION access.login_lookup(text) TO chat_stage, chat_prod, factory, qa_api;
 ```
 
 - Объекты внутри функций названы с именем схемы.
@@ -163,7 +164,7 @@ GRANT EXECUTE ON FUNCTION access.login_lookup(text) TO chat_stage, chat_demo_a, 
 | `role_name` | `app` | `environment` |
 |---|---|---|
 | `chat_stage` | `chat` | `stage` |
-| `chat_demo_a` | `chat` | `demo-a` |
+| `chat_prod` | `chat` | `prod` |
 | `factory` | `factory` | `NULL` |
 | `qa_api` | `qa` | `NULL` |
 | `qa_runner` | `qa_runner` | `NULL` |
@@ -177,7 +178,7 @@ GRANT EXECUTE ON FUNCTION access.login_lookup(text) TO chat_stage, chat_demo_a, 
 
 | Запись | Кому видна |
 |---|---|
-| Участник | `chat_stage`, `chat_demo_a`, `factory`, `qa_api`, `qa_runner` |
+| Участник | `chat_stage`, `chat_prod`, `factory`, `qa_api`, `qa_runner` |
 | Тестовая запись среды `E` | Чат среды `E` и `qa_runner` |
 
 Невидимая запись не отличается от несуществующей:
@@ -186,7 +187,7 @@ GRANT EXECUTE ON FUNCTION access.login_lookup(text) TO chat_stage, chat_demo_a, 
 - `access.login_finish` записывает отказ с причиной `unknown_login` без `account_id`;
 - `access.record_logout` ничего не записывает.
 
-Чат `stage` поэтому не получает хеш и статус тестовой записи `demo-a` и не записывает для неё событие, даже если знает её идентификатор. Фабрика и API QA тестовых записей не видят.
+Чат `stage` поэтому не получает хеш и статус тестовой записи `prod` и не записывает для неё событие, даже если знает её идентификатор. Фабрика и API QA тестовых записей не видят.
 
 ### Роль и функции
 
@@ -236,7 +237,7 @@ GRANT EXECUTE ON FUNCTION access.login_lookup(text) TO chat_stage, chat_demo_a, 
 | `password_hash` | `text` | `NOT NULL`, шаблон из раздела [«Пароль и хеш»](#пароль-и-хеш) с якорями |
 | `access_version` | `integer` | `NOT NULL`, `DEFAULT 1`, не меньше 1 |
 | `suspension_seq` | `integer` | `NOT NULL`, `DEFAULT 0`, не меньше 0 |
-| `environment` | `text` | `stage` или `demo-a`, только у тестовой записи |
+| `environment` | `text` | `stage` или `prod`, только у тестовой записи |
 | `expires_at` | `timestamptz` | Только у тестовой записи |
 | `messages_allowed` | `integer` | `0` или `1`, только у тестовой записи |
 | `created_at` | `timestamptz` | `NOT NULL`, `DEFAULT now()` |
@@ -255,7 +256,7 @@ GRANT EXECUTE ON FUNCTION access.login_lookup(text) TO chat_stage, chat_demo_a, 
 |---|---|---|
 | `role_name` | `text` | Первичный ключ |
 | `app` | `text` | `NOT NULL`, `chat`, `factory`, `qa`, `qa_runner` или `admin` |
-| `environment` | `text` | `stage` или `demo-a`. Заполнено только у `app = 'chat'` |
+| `environment` | `text` | `stage` или `prod`. Заполнено только у `app = 'chat'` |
 
 ### `access.events`
 
@@ -264,7 +265,7 @@ GRANT EXECUTE ON FUNCTION access.login_lookup(text) TO chat_stage, chat_demo_a, 
 | `id` | `bigint` | Первичный ключ, `GENERATED ALWAYS AS IDENTITY` |
 | `at` | `timestamptz` | `NOT NULL`, `DEFAULT now()` |
 | `app` | `text` | `NOT NULL`, перечисление «Приложение» |
-| `environment` | `text` | `stage`, `demo-a` или `NULL` |
+| `environment` | `text` | `stage`, `prod` или `NULL` |
 | `event` | `text` | `NOT NULL`, перечисление «Событие» |
 | `account_id` | `uuid` | Ссылка на `access.accounts(id)` или `NULL` |
 | `result` | `text` | `NOT NULL`, `ok` или `denied` |
@@ -394,7 +395,7 @@ RETURNS TABLE (account_id uuid, login text, expires_at timestamptz)
 ```
 
 - Доступна только `qa_runner`, создаётся в `QA-2.4`.
-- Параметры задают только среду (`stage` или `demo-a`), число разрешённых сообщений (`0` или `1`) и хеш. Значение вне этих множеств или хеш, который не совпадает с шаблоном, дают `22023`.
+- Параметры задают только среду (`stage` или `prod`), число разрешённых сообщений (`0` или `1`) и хеш. Значение вне этих множеств или хеш, который не совпадает с шаблоном, дают `22023`.
 - Остальное функция задаёт сама: `kind = 'test'`, `state = 'active'`, `expires_at = now() + interval '30 minutes'`, `created_by = 'qa_runner'`, `display_name` равно логину.
 - Логин: `'test-' || left(replace(gen_random_uuid()::text, '-', ''), 16)`. Расширения для этого не нужны. Совпадение с занятым логином даёт ошибку уникальности `23505`. Исполнитель повторяет вызов с тем же хешем.
 - Пишет событие `create`: приложение `qa_runner`, среда записи.
@@ -428,7 +429,7 @@ RETURNS boolean
 - `access.admin_create` создаёт запись участника. Логин не по формату или с префиксом `test-`, `display_name` вне границ и хеш не по шаблону дают `22023`. `p_display_name` равный `NULL` заменяется логином. Пишется событие `create`.
 - `access.admin_reset` и `access.admin_set_state` работают только с записями участников. Логин тестовой записи и неизвестный логин дают `not_found`. Логин в этих функциях и в `access.admin_log` служит только ключом поиска и по формату не проверяется: строка любого вида ищется как есть. `p_login` равный `NULL` в `access.admin_reset` и `access.admin_set_state` даёт `22023`. Недопустимый переход даёт `invalid_state`. Отказ в журнал не пишется. Успех пишет событие с именем команды. `p_action` вне `suspend`, `resume`, `revoke` даёт `22023`.
 - `access.admin_set_paid` пишет `paid_stop` или `paid_allow` и меняет `paid_changed_at`. Если значение не изменилось, события нет.
-- Хешей функции админки не возвращают. Прямой доступ к столбцу `password_hash` есть только у `registry_owner`. Роли `chat_stage`, `chat_demo_a`, `factory` и `qa_api` получают хеш одной видимой записи по логину через `access.login_lookup`. Роли `registry_admin` и `qa_runner` хешей не получают. Список хешей не может получить ни одна роль, кроме `registry_owner`.
+- Хешей функции админки не возвращают. Прямой доступ к столбцу `password_hash` есть только у `registry_owner`. Роли `chat_stage`, `chat_prod`, `factory` и `qa_api` получают хеш одной видимой записи по логину через `access.login_lookup`. Роли `registry_admin` и `qa_runner` хешей не получают. Список хешей не может получить ни одна роль, кроме `registry_owner`.
 
 `access.admin_list()` возвращает участников, упорядоченных по `login`:
 
@@ -439,7 +440,7 @@ RETURNS boolean
 | `state` | `text` | `active`, `suspended`, `revoked` |
 | `created_at` | `timestamptz` | Дата создания |
 | `last_login_chat_stage` | `timestamptz` | Последнее событие `login` приложения `chat` среды `stage` |
-| `last_login_chat_demo_a` | `timestamptz` | То же для среды `demo-a` |
+| `last_login_chat_prod` | `timestamptz` | То же для среды `prod` |
 | `last_login_factory` | `timestamptz` | Последнее событие `login` приложения `factory` |
 | `last_login_qa` | `timestamptz` | Последнее событие `login` приложения `qa` |
 
@@ -481,7 +482,7 @@ RETURNS boolean
 | Перечисление | Значения |
 |---|---|
 | Приложение | `chat`, `factory`, `qa`, `qa_runner`, `admin` |
-| Среда | `stage`, `demo-a` |
+| Среда | `stage`, `prod` |
 | Вид записи | `participant`, `test` |
 | Состояние записи | `active`, `suspended`, `revoked`. В ответах функций ещё `expired` |
 | Событие | `login`, `login_denied`, `logout`, `create`, `reset`, `suspend`, `resume`, `revoke`, `paid_stop`, `paid_allow` |
@@ -528,7 +529,7 @@ RETURNS boolean
 
 ### Профиль и сеанс
 
-- В каждом хранилище профилей (`chat_stage`, `chat_demo_a`, `qa`, SQLite фабрики) у профиля есть столбец `account_id` с ограничением `UNIQUE`. Одному `account_id` соответствует ровно один профиль. Два одновременных первых входа дают один профиль и два сеанса.
+- В каждом хранилище профилей (`chat_stage`, `chat_prod`, `qa`, SQLite фабрики) у профиля есть столбец `account_id` с ограничением `UNIQUE`. Одному `account_id` соответствует ровно один профиль. Два одновременных первых входа дают один профиль и два сеанса.
 - Идентификатор профиля остаётся своим: `user_id` в чате, `prt_…` в фабрике. Он не равен `account_id`.
 - Фабрика и QA Studio при каждом входе копируют `display_name` записи в профиль. Фабрика назначает профилю роль `admin`.
 - Повторный вход создаёт новый независимый сеанс того же профиля. Если запрос входа пришёл с cookie действующего сеанса этого приложения, прежний сеанс удаляется.
@@ -712,7 +713,7 @@ QA Studio проверяет `Host` каждого запроса по спис�
 
 | Столбец | Тип | Ограничения |
 |---|---|---|
-| `environment` | `text` | `NOT NULL`, `stage` или `demo-a` |
+| `environment` | `text` | `NOT NULL`, `stage` или `prod` |
 | `version_no` | `integer` | `NOT NULL`, от 1, растёт на 1 внутри среды. Первичный ключ `(environment, version_no)` |
 | `url` | `text` | `NOT NULL`, источник вида `https://stage.test` без пути, `\Ahttps://[a-z0-9.-]+(:[0-9]{1,5})?\Z` |
 | `commit_sha` | `text` | `NOT NULL`, `\A[0-9a-f]{40}\Z` |
@@ -726,7 +727,6 @@ QA Studio проверяет `Host` каждого запроса по спис�
 
 - `source = 'admin'`: `change = 'register'`, `release_ref` равен `NULL`.
 - `source = 'factory'`: `environment = 'stage'`, `change` равен `release` или `rollback`, `release_ref` заполнен.
-- `environment = 'demo-a'`: `base_sha` заполнен.
 
 Текущая версия среды: строка с наибольшим `version_no`. История остаётся в таблице, функции чтения истории нет.
 
@@ -798,9 +798,8 @@ RETURNS integer
 
 | Среда и вызывающий | Правило |
 |---|---|
-| `demo-a`, админка | `p_base_sha` обязателен и не равен `p_commit_sha`. Это SHA сборки `B`. Без него функция даёт `22023`, команда `env` требует `--base` |
-| `stage`, админка, первая регистрация | `p_base_sha` может быть `NULL`: база неизвестна, выполняется весь постоянный набор |
-| `stage`, админка, следующая регистрация | Явный `p_base_sha` используется как есть. Без него: если `commit_sha` тот же, что у текущей версии, база копируется из неё. Иначе базой становится `commit_sha` текущей версии, то есть предыдущая опубликованная версия |
+| `stage` или `prod`, админка, первая регистрация | `p_base_sha` может быть `NULL`: база неизвестна, выполняется весь постоянный набор |
+| `stage` или `prod`, админка, следующая регистрация | Явный `p_base_sha` используется как есть. Без него: если `commit_sha` тот же, что у текущей версии, база копируется из неё. Иначе базой становится `commit_sha` текущей версии, то есть предыдущая опубликованная версия |
 | `stage`, фабрика | `p_base_sha` должен быть `NULL`. База выбирается так же, как у админки без явной базы |
 
 Явный `p_base_sha`, равный `p_commit_sha`, даёт `22023`.
@@ -810,7 +809,7 @@ RETURNS integer
 - Фабрика записывает только `stage`, только `change` `release` или `rollback`. Адрес изменить не может.
 - `p_release_ref` обязателен. Это идентификатор кандидата выпуска или отката фабрики, по нему QA Studio строит ссылку на запись фабрики. Он же служит ключом повтора.
 - Фабрика регистрирует проверенную версию, пока кандидат с указанным `release_ref` удерживает доступ к `stage`. При автоматическом откате исходное обращение `release` сохраняется до проверки восстановленной версии. В реестр записывается только итоговый `rollback`. Неподтверждённая сборка выпуска не записывается: после регистрации `rollback` тот же `release_ref` с `release` даёт `22023`. Ручной откат имеет своего кандидата и своё обращение `rollback`. Обращение ручного отката позволяет зарегистрировать только `rollback`. При отсутствии соответствующего держателя новая регистрация возвращает `55006`.
-- Для ручной регистрации через админку дождитесь завершения обращений фабрики. При `release` или `rollback` в состоянии `waiting` или `held` регистрация `stage` отклоняется с `55006`. Админка возвращает код 4. Регистрация `demo-a` остаётся доступной.
+- Для ручной регистрации через админку дождитесь завершения обращений фабрики. При `release` или `rollback` в состоянии `waiting` или `held` регистрация `stage` отклоняется с `55006`. Админка возвращает код 4. Регистрация `prod` остаётся доступной.
 
 Порядок обработки вызова фабрики:
 
@@ -827,7 +826,7 @@ RETURNS integer
 ### Команда `env`
 
 1. Проверяет формат SHA: 40 символов `0-9a-f`. Проверяет формат адреса по шаблону столбца `url`.
-2. Для `demo-a` требует `--base`. `--base` не равен SHA.
+2. Проверяет, что `--base`, если он задан, не равен SHA.
 3. Запрашивает `GET <url>/api/version` с проверкой TLS. Перенаправления не выполняются, ответ `3xx` считается неподтверждённой версией. Флаг `--ca-file` добавляет корневой сертификат к системным. Проверку сертификата отключить нельзя.
 4. Сравнивает поле `commit` ответа с переданным SHA.
 5. При расхождении, `commit: null`, недоступном адресе, ошибке TLS и ответе не `200` запись не создаётся. Иначе вызывает `environments.register`.
@@ -849,7 +848,7 @@ RETURNS integer
 Роль `postgres` в Supabase не суперпользователь. Команде подготовки под этой ролью нужны:
 
 - `CREATEROLE` для создания ролей и `CREATE` на базу для создания схем;
-- право `SET ROLE` на `registry_owner`, `chat_stage` и `chat_demo_a`, чтобы создать схемы с этими владельцами и выполнить миграции под `registry_owner`. Создатель роли получает право администрирования её членства и может выдать членство себе сам.
+- право `SET ROLE` на `registry_owner`, `chat_stage` и `chat_prod`, чтобы создать схемы с этими владельцами и выполнить миграции под `registry_owner`. Создатель роли получает право администрирования её членства и может выдать членство себе сам.
 
 Локально подготовка работает под суперпользователем, поэтому на стенде это не проявляется.
 
@@ -1082,8 +1081,8 @@ SELECT * FROM access.create_test_user('stage', 1, '$scrypt$ln=14,r=8,p=5$ZXhhbXB
 
 - Запрос с `model = "image"` получает `429 quota_exceeded`. Провайдер не вызван. Одно разрешённое сообщение остаётся доступным.
 - Запрос «Нарисуй кота» с `model = "auto"` получает `202`. Классификатор возвращает `intent = "image"`. Задание завершается с ошибкой `quota_exceeded` без вызова генератора изображений. Следующее сообщение получает `429 quota_exceeded` до обращения к провайдеру.
-- Вход в чат `demo-a` и в фабрику получает `401 invalid_credentials`. Для этих ролей запись невидима, `access.login_lookup` возвращает ноль строк.
-- `access.account_status('9d2e4b7a-1c3f-4a8e-b6d0-5e7f2a9c1b38')` под ролью `chat_demo_a` возвращает ноль строк.
+- Вход в чат `prod` и в фабрику получает `401 invalid_credentials`. Для этих ролей запись невидима, `access.login_lookup` возвращает ноль строк.
+- `access.account_status('9d2e4b7a-1c3f-4a8e-b6d0-5e7f2a9c1b38')` под ролью `chat_prod` возвращает ноль строк.
 
 Исполнитель отзывает запись:
 
@@ -1102,7 +1101,7 @@ SELECT access.revoke_test_user('3f6c1a2e-8b4d-4e7f-9a15-2c7d9e0b4a61');
 [
   {"id": 11, "at": "2026-12-20T10:30:00Z", "app": "qa_runner", "environment": "stage", "event": "create", "account_id": "9d2e4b7a-1c3f-4a8e-b6d0-5e7f2a9c1b38", "result": "ok", "reason": null},
   {"id": 12, "at": "2026-12-20T10:30:05Z", "app": "chat", "environment": "stage", "event": "login", "account_id": "9d2e4b7a-1c3f-4a8e-b6d0-5e7f2a9c1b38", "result": "ok", "reason": null},
-  {"id": 13, "at": "2026-12-20T10:30:20Z", "app": "chat", "environment": "demo-a", "event": "login_denied", "account_id": null, "result": "denied", "reason": "unknown_login"},
+  {"id": 13, "at": "2026-12-20T10:30:20Z", "app": "chat", "environment": "prod", "event": "login_denied", "account_id": null, "result": "denied", "reason": "unknown_login"},
   {"id": 14, "at": "2026-12-20T10:30:30Z", "app": "factory", "environment": null, "event": "login_denied", "account_id": null, "result": "denied", "reason": "unknown_login"},
   {"id": 15, "at": "2026-12-20T10:31:00Z", "app": "qa_runner", "environment": "stage", "event": "revoke", "account_id": "9d2e4b7a-1c3f-4a8e-b6d0-5e7f2a9c1b38", "result": "ok", "reason": null}
 ]

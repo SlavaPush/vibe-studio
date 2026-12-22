@@ -97,7 +97,7 @@ def repos(tmp_path_factory):
     return {"source": source, "copy": copy, "tests": tests, **shas}
 
 
-def register(db, repos, commit, base, environment="demo-a"):
+def register(db, repos, commit, base, environment="prod"):
     registry.register("registry_admin", environment, f"https://{environment}.test", repos[commit] if commit in repos
                       else commit, repos.get(base, base))
     version = db.execute("SELECT max(version_no) FROM environments.versions WHERE environment = %s",
@@ -184,7 +184,7 @@ def wait_for(read, condition, limit=20):
         time.sleep(0.1)
 
 
-def create(user, text, version, environment="demo-a", key=None):
+def create(user, text, version, environment="prod", key=None):
     return user.request("POST", "/api/tasks", {
         "kind": "text", "text": text, "environment": environment, "version_no": version,
         "idempotency_key": key or secrets.token_hex(8),
@@ -408,7 +408,7 @@ def test_paid_stop_quota_registry_and_target_change(user, db, repos, stand):
     db.execute("UPDATE access.settings SET paid_allowed = false")
     try:
         user.request("POST", "/api/tasks", {
-            "kind": "text", "text": "вопрос", "environment": "demo-a", "version_no": stand["version"],
+            "kind": "text", "text": "вопрос", "environment": "prod", "version_no": stand["version"],
             "idempotency_key": secrets.token_hex(8),
         }, status=503, error="paid_operations_stopped")
     finally:
@@ -437,7 +437,7 @@ def test_paid_stop_quota_registry_and_target_change(user, db, repos, stand):
     for _ in range(4):
         create(user, "вопрос", changed)
     user.request("POST", "/api/tasks", {
-        "kind": "text", "text": "вопрос", "environment": "demo-a", "version_no": changed,
+        "kind": "text", "text": "вопрос", "environment": "prod", "version_no": changed,
         "idempotency_key": secrets.token_hex(8),
     }, status=429, error="quota_exceeded")
     assert user.request("GET", "/api/overview")["limits"]["tasks"]["participant_remaining"] == 0
@@ -542,7 +542,7 @@ def test_stale_lease_discards_result(user, db, repos, stand):
 
 def test_overview_coverage_examples_and_saved_plan(user, db, repos, stand):
     overview = user.request("GET", "/api/overview")
-    assert overview["examples"][0] == {"text": "Проверь сохранение модели", "environment": "demo-a"}
+    assert overview["examples"][0] == {"text": "Проверь сохранение модели", "environment": "prod"}
     assert overview["coverage"] == {"catalog_sha": repos["catalog"], "verified": 0, "total": 6}
     add_scenario(db, "model-catalog")
     db.execute("UPDATE qa.saved_scenarios SET test_sha = %s WHERE scenario_id = 'model-catalog'", (repos["catalog"],))
@@ -598,7 +598,7 @@ def test_migration_from_research_with_data(postgres):
                                       "SELECT count(*) FROM qa.explanations; "
                                       "SELECT count(*) FROM qa.previews; SELECT count(*) FROM qa.publications; "
                                       "SELECT count(*) FROM qa.publication_operations").split()
-        assert rows == ["{smoke,login}|t", "0012_rejection_detail", "1", "verified|[]|t|t", "0", "0", "0", "0",
+        assert rows == ["{smoke,login}|t", "0013_prod_rename", "1", "verified|[]|t|t", "0", "0", "0", "0",
                         "0", "0", "0"]
     finally:
         with registry.connect("postgres") as admin:

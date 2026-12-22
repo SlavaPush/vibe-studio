@@ -98,7 +98,7 @@ def running(monkeypatch, execute):
 def test_fifo_and_overview(control, user, db, monkeypatch):
     add_scenario(db, "login")
     first = user.create(scenario_id="login")["first_run_id"]
-    second = user.create(environment="demo-a", version_no=1)["first_run_id"]
+    second = user.create(environment="prod", version_no=1)["first_run_id"]
     log = []
     resume = threading.Event()
 
@@ -149,7 +149,7 @@ def test_stage_wait_and_cancel(control, user, db):
         VALUES ('release', 'rel_1', 'Фабрика', 'held')
     """)
     waiting = user.create()["first_run_id"]
-    demo = user.create(environment="demo-a", version_no=1)["first_run_id"]
+    demo = user.create(environment="prod", version_no=1)["first_run_id"]
     queued = user.create()["first_run_id"]
     work = queue.claim(control)
     assert work.lease.run_id == demo

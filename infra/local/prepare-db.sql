@@ -1,7 +1,9 @@
 \set ON_ERROR_STOP on
 \getenv stage_password CHAT_STAGE_PASSWORD
-\getenv demo_a_password CHAT_DEMO_A_PASSWORD
+\getenv prod_password CHAT_PROD_PASSWORD
 \getenv registry_admin_password REGISTRY_ADMIN_PASSWORD
+\set factory_password ''
+\getenv factory_password FACTORY_DB_PASSWORD
 \getenv qa_api_password QA_API_PASSWORD
 \set qa_runner_password ''
 \getenv qa_runner_password QA_RUNNER_PASSWORD
@@ -13,9 +15,19 @@ WHERE EXISTS (SELECT FROM pg_roles WHERE rolname = 'office')
   AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'factory')
 \gexec
 
+SELECT 'ALTER ROLE chat_demo_a RENAME TO chat_prod'
+WHERE EXISTS (SELECT FROM pg_roles WHERE rolname = 'chat_demo_a')
+  AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'chat_prod')
+\gexec
+
+SELECT 'ALTER SCHEMA chat_demo_a RENAME TO chat_prod'
+WHERE EXISTS (SELECT FROM pg_namespace WHERE nspname = 'chat_demo_a')
+  AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname = 'chat_prod')
+\gexec
+
 SELECT format('CREATE ROLE %I', name)
 FROM (VALUES
-  ('chat_stage'), ('chat_demo_a'), ('registry_owner'), ('registry_admin'), ('factory'), ('qa_api'), ('qa_runner')
+  ('chat_stage'), ('chat_prod'), ('registry_owner'), ('registry_admin'), ('factory'), ('qa_api'), ('qa_runner')
 ) AS wanted (name)
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = name)
 \gexec
@@ -24,13 +36,18 @@ ALTER ROLE chat_stage LOGIN PASSWORD :'stage_password';
 ALTER ROLE chat_stage SET search_path = chat_stage;
 CREATE SCHEMA IF NOT EXISTS chat_stage AUTHORIZATION chat_stage;
 
-ALTER ROLE chat_demo_a LOGIN PASSWORD :'demo_a_password';
-ALTER ROLE chat_demo_a SET search_path = chat_demo_a;
-CREATE SCHEMA IF NOT EXISTS chat_demo_a AUTHORIZATION chat_demo_a;
+ALTER ROLE chat_prod LOGIN PASSWORD :'prod_password';
+ALTER ROLE chat_prod SET search_path = chat_prod;
+CREATE SCHEMA IF NOT EXISTS chat_prod AUTHORIZATION chat_prod;
 
 ALTER ROLE registry_owner NOLOGIN;
 ALTER ROLE registry_admin LOGIN PASSWORD :'registry_admin_password';
+SELECT :'factory_password' <> '' AS factory_login \gset
+\if :factory_login
+ALTER ROLE factory LOGIN PASSWORD :'factory_password';
+\else
 ALTER ROLE factory NOLOGIN;
+\endif
 \if :{?qa_api_password}
 ALTER ROLE qa_api LOGIN PASSWORD :'qa_api_password';
 \else
@@ -52,7 +69,7 @@ SET LOCAL ROLE registry_owner;
 INSERT INTO access.applications AS a (role_name, app, environment)
 VALUES
   ('chat_stage', 'chat', 'stage'),
-  ('chat_demo_a', 'chat', 'demo-a'),
+  ('chat_prod', 'chat', 'prod'),
   ('factory', 'factory', NULL),
   ('qa_api', 'qa', NULL),
   ('qa_runner', 'qa_runner', NULL),

@@ -1,4 +1,4 @@
-export const ENVIRONMENTS = ['stage', 'demo-a'] as const
+export const ENVIRONMENTS = ['stage', 'prod'] as const
 export type EnvironmentName = (typeof ENVIRONMENTS)[number]
 
 export const ENVIRONMENT_STATUSES = ['ready', 'unregistered', 'mismatch', 'unavailable'] as const
