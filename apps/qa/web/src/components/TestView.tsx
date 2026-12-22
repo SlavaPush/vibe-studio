@@ -3,6 +3,7 @@ import { asApiError, getTestFile } from '@/api/client'
 import type { Plan, TestObservation, TestRecord } from '@/api/types'
 import { Button, Muted, Section } from '@/components/ui'
 import { TEST_STATUS, formatTime } from '@/lib/labels'
+import { sha256 } from '@/lib/sha256'
 
 const FILE_ERROR: Record<string, string> = {
   file_withheld: 'Выдача файла запрещена проверкой: байты не совпали с записью, файл содержит похожие на ключ данные или хранится только в образе тестов.',
@@ -14,11 +15,6 @@ type Loaded =
   | { state: 'loading' }
   | { state: 'error'; message: string }
   | { state: 'ready'; bytes: ArrayBuffer; text: string; sha256: string; name: string }
-
-async function sha256(bytes: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes)
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
-}
 
 function verdict(test: TestRecord): string {
   if (test.structure_ok === null) return 'Проверка структуры ещё не выполнена.'

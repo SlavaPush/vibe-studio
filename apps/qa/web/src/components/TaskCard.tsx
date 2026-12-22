@@ -5,6 +5,7 @@ import type {
   CancelTask,
   Check,
   Overview,
+  Participant,
   Plan,
   QaEvent,
   Report,
@@ -528,7 +529,7 @@ interface TaskCardProps extends StreamSession {
   taskId: string
   runId?: string
   comparisonLink?: { pair: string; version: number }
-  me: Actor
+  me: Participant
   stream: StreamState
 }
 

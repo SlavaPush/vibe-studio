@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Actor, Attempt, Report, Run, TestRecord } from '@/api/types'
+import type { Attempt, Participant, Report, Run, TestRecord } from '@/api/types'
 import { Proofs } from '@/components/Evidence'
 import { Icon } from '@/components/Icon'
 import { RunCancel, RunRepeat } from '@/components/RunActions'
@@ -7,6 +7,7 @@ import { Conclusion } from '@/components/RunHistory'
 import { useRunReport } from '@/lib/use-report'
 import { AttemptSteps, ReportBody, ReportExplanation, ReportStatus } from '@/components/RunReport'
 import type { CardData } from '@/components/TaskCard'
+import { TestPublication } from '@/components/TestPublication'
 import { CopyLine, Dialog, PageTitle } from '@/components/Workspace'
 import { attemptFailure, reasonText, waitingReason } from '@/lib/describe'
 import { runPath, taskPath, taskTitle, utcTime } from '@/lib/history'
@@ -19,7 +20,7 @@ import { canRepeat, runActive } from '@/lib/permissions'
 interface RunProps {
   data: CardData
   run: Run
-  me: Actor
+  me: Participant
   writable: boolean
   tick: number
   onChanged: (message: string, created?: Run) => void
@@ -191,6 +192,11 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
   const { task, overview, runs, tests } = data
   const test = tests.find((item) => item.id === run.test_id && item.task_id === task.id
     && item.plan_version === run.plan_version && item.file_sha256 === run.file_sha256)
+  const publishable = run.status === 'finished' && task.kind === 'text' && task.status === 'ready' && task.test_id === run.test_id
+    && test?.status === 'verified' && test.structure_ok && test.review_ok && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(test.scenario_id)
+    && test.path === `tests/${test.scenario_id}.generated.users.ts` && task.plan_version === run.plan_version
+    && data.plans.some((plan) => plan.task_id === task.id && plan.version === run.plan_version && plan.status === 'approved'
+      && plan.test_sha === run.test_sha)
   const problem = report?.attempts.find((item) => item.result === 'failed')
     ?? report?.attempts.find((item) => item.result === 'blocked' || item.result === 'stale')
   const unavailable = run.conclusion === 'blocked' || run.conclusion === 'stale' ? run.conclusion : null
@@ -239,6 +245,10 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
             : <Status run={run} data={data} />}
           {report && <ReportExplanation report={report} />}
           {report && <Scenarios data={data} run={run} report={report} test={test} onStale={reload} />}
+          {publishable && (
+            <TestPublication key={`${run.id}:${test.file_sha256}:${me.id}`} run={run} task={task} test={test} me={me}
+              writable={writable && !!report && !error} />
+          )}
         </div>
         <aside className="panel pad about">
           <h2>О проверке</h2>

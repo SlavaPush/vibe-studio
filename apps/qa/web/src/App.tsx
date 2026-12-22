@@ -11,6 +11,7 @@ import { Header } from '@/components/Workspace'
 import { buildFromPath, comparisonFromPath, defaultFilters, taskPath, type Filters } from '@/lib/history'
 import { newMemory, type StreamMemory, type StreamState } from '@/lib/stream'
 import { clearPendingActions } from '@/lib/use-action'
+import { clearPublicationKeys } from '@/lib/publication-key'
 
 export const SESSION_EXPIRED = 'Сеанс не найден или истёк. Войдите по логину и паролю.'
 
@@ -133,7 +134,8 @@ export default function App() {
       (current) => setParticipant(current),
       (error: unknown) => {
         const failure = asApiError(error)
-        if (failure.status !== 401) setCheckError(failure.message)
+        if (failure.status === 401) clearPublicationKeys()
+        else setCheckError(failure.message)
       },
     ).finally(() => setChecking(false))
   }, [])
@@ -148,6 +150,7 @@ export default function App() {
 
   const changeSession = useCallback((current: Participant | null, message: string | null = null) => {
     clearPendingActions()
+    clearPublicationKeys()
     setParticipant(current)
     setNotice(message)
   }, [])
