@@ -170,9 +170,9 @@ def test_prod_rename_keeps_previous_runs(user, db):
 
     paths = [run_path, run_path + "/report", f"/api/tasks/{task['id']}", f"/api/tasks/{task['id']}/plans"]
     before, shown = stored(), [user.request("GET", path) for path in paths]
-    migration = (registry.ROOT / "apps/qa/api/migrations/0013_prod_rename.sql").read_text(encoding="utf-8")
+    migration = (registry.ROOT / "apps/qa/api/migrations/0014_prod_rename.sql").read_text(encoding="utf-8")
     db.execute(migration.replace("demo-a", "previous").replace("prod", "demo-a").replace("previous", "prod"))
-    db.execute("DELETE FROM qa.migrations WHERE name = '0013_prod_rename'")
+    db.execute("DELETE FROM qa.migrations WHERE name = '0014_prod_rename'")
     for rows in stored():
         assert "demo-a" in str(rows) and "'prod'" not in str(rows)
 
