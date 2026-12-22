@@ -1,3 +1,4 @@
+import json
 import secrets
 
 import pytest
@@ -18,7 +19,6 @@ NAMED = ("После выбора модели «Claude Haiku 5.5» и обно�
 EXACT = ("Выбери в списке «Модель» пункт «Claude Haiku 5.5» и обнови вкладку. После обновления текст списка «Модель» "
          "должен быть «Claude Haiku 5.5». Исходный текст списка «Авто». Проверка QA-4.6.")
 TEXTS = {1: GENERAL, 2: GENERAL, 3: NAMED, 4: NAMED.replace("QA-4.6.", "QA-4.6, попытка 2."), 5: NAMED, 6: EXACT}
-MODEL_VALUE = "Какую текстовую модель выбрать в списке «Модель»? Укажите точную подпись пункта, кроме «Авто»."
 LIVE_SHA = "51ae144c024fff66367724a23139a862f2901f1d5a7e628390190231d6cba746"
 
 
@@ -94,9 +94,14 @@ def answer(steps):
     return {"operations": [nullable(item) for item in steps]}
 
 
-def plan_answer(number, scenario="model-reload", data=None):
-    return {"kind": "plan", "question": None, "options": [], "scenario_id": scenario, "criteria": [CRITERIA[number]],
+def plan_answer(number, scenario="model-reload", data=None, author=(), item=None):
+    return {"kind": "plan", "question": None, "options": [], "scenario_id": scenario,
+            "criteria": [(item or CRITERIA[number]) | {"author_data": list(author)}],
             "data": [{"name": key, "value": value} for key, value in (data or {}).items()], "additions": []}
+
+
+def value_question(number):
+    return f"Какое точное значение использовать в действии «{CRITERIA[number]['action']}»?"
 
 
 def research_task(db, user, repos, number, data):
@@ -136,18 +141,61 @@ def model_rows(db):
 
 @pytest.mark.parametrize("number,scenario", [(1, None), (2, "model-reload")])
 def test_general_text_asks_for_model_instead_of_empty_plan(user, db, repos, stand, number, scenario):
-    rules = [{"match": HAIKU, "answers": [{"answer": plan_answer(6, scenario, DATA)}]},
-             {"match": "выбранная модель должна сохраниться", "answers": [{"answer": plan_answer(number, scenario)}]}]
+    rules = [{"match": HAIKU, "answers": [{"answer": plan_answer(6, scenario, DATA, ["model_label"])}]},
+             {"match": "выбранная модель должна сохраниться",
+              "answers": [{"answer": plan_answer(number, scenario, author=["model_label"])}]}]
     with planning(repos, rules):
         task = wait_for(task_of(user, create(user, TEXTS[number], stand["version"])["id"]), settled)
-        assert (task["status"], task["plan_version"], task["question"]) == ("needs_input", None, MODEL_VALUE)
-        assert task["question"].count("?") == 1
+        assert (task["status"], task["plan_version"], task["question"]) == ("needs_input", None, value_question(number))
+        assert task["question"].count("?") == 1 and "«Модель»" in task["question"]
         decide(user, task, "answer", text=HAIKU)
         answered = wait_for(task_of(user, task["id"]), settled)
-    assert answered["status"] == "awaiting_approval"
+    assert (answered["status"], answered["question"]) == ("awaiting_approval", None)
     plan, = user.request("GET", f"/api/tasks/{task['id']}/plans")
-    assert plan["data"] == DATA
+    assert plan["data"] == DATA and plan["criteria"] == [CRITERIA[6]]
+    stored = db.execute("SELECT criteria FROM qa.plans WHERE task_id = %s", (task["id"],)).fetchone()[0]
+    assert stored == [CRITERIA[6]]
     assert [row[:3] for row in details(db, task["id"])] == [("plan", "ok", None)] * 2
+
+
+def run_plan(user, repos, stand, text, *answers):
+    rules = [{"match": text, "answers": [{"answer": item} for item in answers]}]
+    with planning(repos, rules):
+        return wait_for(task_of(user, create(user, text, stand["version"])["id"]), settled)
+
+
+THEME = criterion("theme", "text", "Тёмная тема остаётся включённой после обновления вкладки", "Выполнен вход",
+                  "Выбрать тёмную тему и обновить вкладку", "Тёмная тема выбрана", "Та же вкладка")
+
+
+def test_theme_choice_without_author_value_gets_plan(user, db, repos, stand):
+    task = run_plan(user, repos, stand, "Выбери тёмную тему и обнови вкладку", plan_answer(0, None, item=THEME))
+    assert (task["status"], task["question"]) == ("awaiting_approval", None)
+    plan, = user.request("GET", f"/api/tasks/{task['id']}/plans")
+    assert plan["criteria"] == [THEME] and plan["data"] == {}
+
+
+@pytest.mark.parametrize("data", [{"initial_model_label": "Авто"}, {"model_label": "Claude Sonnet 5.5"}])
+def test_missing_or_invented_author_value_gets_question(user, db, repos, stand, data):
+    task = run_plan(user, repos, stand, GENERAL, plan_answer(2, data=data, author=["model_label"]))
+    assert (task["status"], task["plan_version"], task["question"]) == ("needs_input", None, value_question(2))
+
+
+def test_answer_without_author_data_is_rejected_after_retry(user, db, repos, stand):
+    old = plan_answer(6, data=DATA)
+    old["criteria"] = [CRITERIA[6]]
+    task = run_plan(user, repos, stand, EXACT, old)
+    assert (task["status"], task["reason"]) == ("failed", "invalid_response")
+    assert details(db, task["id"]) == [
+        ("plan", "failed", "invalid_response", "invalid_response: ответ не прошёл проверку схемы или безопасности")] * 2
+
+
+def test_wrong_author_key_name_is_rejected(user, db, repos, stand):
+    task = run_plan(user, repos, stand, EXACT, plan_answer(6, data=DATA, author=["Model Label"]),
+                    plan_answer(6, data=DATA, author=["model_label"]))
+    assert task["status"] == "awaiting_approval"
+    assert [row[2:] for row in details(db, task["id"])] == [
+        ("invalid_response", "invalid_response: неверные имена author_data"), (None, None)]
 
 
 @pytest.mark.parametrize("reply", ["guess", "question"])
@@ -164,12 +212,10 @@ def test_ambiguous_model_task_gets_one_question(user, db, repos, stand, reply):
 
 
 def test_exact_text_gives_plan_with_data(user, db, repos, stand):
-    rules = [{"match": "выбери в списке", "answers": [{"answer": plan_answer(6, data=DATA)}]}]
-    with planning(repos, rules):
-        task = wait_for(task_of(user, create(user, EXACT, stand["version"])["id"]), settled)
+    task = run_plan(user, repos, stand, EXACT, plan_answer(6, data=DATA, author=["model_label"]))
     assert (task["status"], task["question"]) == ("awaiting_approval", None)
     plan, = user.request("GET", f"/api/tasks/{task['id']}/plans")
-    assert plan["criteria"] == [CRITERIA[6]] and plan["data"] == DATA
+    assert plan["criteria"] == [CRITERIA[6]] and plan["data"] == DATA and "author_data" not in json.dumps(plan)
 
 
 @pytest.mark.parametrize("number", [1, 2])

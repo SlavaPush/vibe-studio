@@ -51,9 +51,7 @@ MODEL_CHOICES = {
     ),
 }
 MODEL_QUESTION = "После какого действия проверять выбранную модель?"
-VALUE_WORDS = re.compile(r"\b(?:выб(?:ра|ер|ир)|ввод|введ|ввест|впис|набра|набер|переимен)")
-VALUE_QUESTION = "Какое точное значение выбрать или ввести в проверке?"
-MODEL_VALUE_QUESTION = "Какую текстовую модель выбрать в списке «Модель»? Укажите точную подпись пункта, кроме «Авто»."
+VALUE_QUESTION = "Какое точное значение использовать в действии «{}»?"
 OPTION = re.compile(r"\b(?:перв|втор)|\b[12]\b")
 CHANGE_REASONS = (
     "commit_missing", "not_commit", "invalid_sha", "invalid_target", "catalog_missing", "catalog_invalid",
@@ -74,10 +72,11 @@ SCHEMA = {
         "scenario_id": NULLABLE,
         "criteria": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
-            "required": ["id", "source", "requirement", "precondition", "action", "expected", "scope"],
+            "required": ["id", "source", "requirement", "precondition", "action", "expected", "scope", "author_data"],
             "properties": {
                 "id": STRING, "source": {"type": "string", "enum": list(SOURCES)}, "requirement": STRING,
                 "precondition": STRING, "action": STRING, "expected": STRING, "scope": STRING,
+                "author_data": {"type": "array", "items": STRING},
             },
         }},
         "data": {"type": "array", "items": {
@@ -108,8 +107,11 @@ question = null и options пуст. criteria содержит от 1 до 5 к�
 критерия выбранного сценария каталога, которые проверяются операциями из operations.
 Критерий сохраняет названные автором границы. Не добавляй сетевые запросы, ответы ассистента, состояние сервера
 и другие следствия, которых автор не называл.
-data содержит синтетические значения для операций: вводимый текст, подпись пункта, ожидаемое значение. Если ключевое
-действие выбирает или вводит значение, которое автор не назвал, не придумывай его и не добавляй в data. Имена в data
+data содержит синтетические значения для операций: вводимый текст, подпись пункта, ожидаемое значение.
+author_data критерия перечисляет имена из data, значения которых должен назвать автор: это значения, которые
+ключевое действие берёт из продукта, а описания продукта для них недостаточно, например подпись пункта списка.
+Значение, которое создаёт сам тест, например вводимый текст или новое название, синтетическое: подбери его сам и в
+author_data не включай. Если автор не назвал значение из author_data, не придумывай его и не добавляй в data. Имена в data
 состоят из строчных латинских букв, цифр и _. Логины и пароли в data не добавляй: тестовых пользователей выдаёт
 исполнитель. scenario_id равен идентификатору сценария каталога с trigger = task или rules, который проверяет задача,
 либо null для нового сценария.
@@ -145,6 +147,10 @@ def boundary_chosen(task):
     )
 
 
+def folded(text):
+    return " ".join((text or "").casefold().split())
+
+
 def interpret(answer, changes, candidates, task):
     kind = answer["kind"]
     if kind != "plan":
@@ -159,7 +165,11 @@ def interpret(answer, changes, candidates, task):
     ids = [item["id"] for item in criteria]
     if len(set(ids)) != len(ids) or not all(ID.fullmatch(value) for value in ids):
         raise ChangesError("invalid_response", "неверные идентификаторы критериев")
-    criteria = [{key: item[key] if key in ("id", "source") else plain(item[key]) for key in item} for item in criteria]
+    wanted = [item["author_data"] for item in criteria]
+    if not all(len(keys) <= 10 and all(NAME.fullmatch(key) for key in keys) for keys in wanted):
+        raise ChangesError("invalid_response", "неверные имена author_data")
+    criteria = [{key: item[key] if key in ("id", "source") else plain(item[key]) for key in item if key != "author_data"}
+                for item in criteria]
     names = [item["name"] for item in answer["data"]]
     if len(names) > 10 or len(set(names)) != len(names) or not all(NAME.fullmatch(name) for name in names):
         raise ChangesError("invalid_response", "неверные имена данных")
@@ -181,9 +191,10 @@ def interpret(answer, changes, candidates, task):
     if scenario in MODEL_CHOICES and set(MODEL_CHOICES) <= scenarios.keys() and not boundary_chosen(task):
         options = [plain(scenarios[name]["title"], VALUE_LIMIT) for name in MODEL_CHOICES]
         return {"kind": "question", "question": compose("question", MODEL_QUESTION, options)}
-    actions = " ".join(item["action"] for item in criteria).casefold()
-    if not any(data.values()) and VALUE_WORDS.search(actions):
-        return {"kind": "question", "question": MODEL_VALUE_QUESTION if "модел" in actions else VALUE_QUESTION}
+    named = folded(" ".join([task.text, *(item.text for item in task.history)]))
+    for item, keys in zip(criteria, wanted):
+        if any(not data.get(key) or folded(data[key]) not in named for key in keys):
+            return {"kind": "question", "question": VALUE_QUESTION.format(item["action"].rstrip("."))}
     checks, blocks = selection["checks"], selection["blocks_if_missing"]
     if scenario is None:
         checks.insert(1, {"scenario_id": task.id, "selection": "required",

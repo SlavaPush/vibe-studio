@@ -53,10 +53,15 @@ UNSUPPORTED = {
 
 
 def plan(scenario_id="model-reload", additions=(), **changes):
-    return {
+    answer = {
         "kind": "plan", "question": None, "options": [], "scenario_id": scenario_id, "criteria": [CRITERION],
         "data": [{"name": "model", "value": "Модель 2"}], "additions": list(additions),
     } | changes
+    return answer | {"criteria": [{"author_data": []} | item for item in answer["criteria"]]}
+
+
+def public(answer):
+    return [{key: value for key, value in item.items() if key != "author_data"} for item in answer["criteria"]]
 
 
 @pytest.fixture(scope="module")
@@ -722,7 +727,7 @@ def test_dialog_context_survives_restart(user, db, repos, stand):
     assert second[0]["question"].index(QUESTION["options"][1]) < second[0]["question"].index(QUESTION["options"][0])
     edit = later["Модель после обновления вкладки, два критерия"]["history"]
     assert edit == [{"action": "revise", "text": "Во втором пункте уточнить границы", "plan": {
-        "version": 1, "criteria": two["criteria"], "data": {"model": "Модель 2"},
+        "version": 1, "criteria": public(two), "data": {"model": "Модель 2"},
     }}]
     history = user.request("GET", f"/api/tasks/{direct['id']}")["history"]
     assert history[0]["question"] == direct["question"] and history[0]["plan_version"] is None
@@ -855,7 +860,7 @@ def test_model_boundary_from_proposal_becomes_question(user, db, repos, stand, m
     for task, proposal in ((reload, plan()), (session, SESSION)):
         assert task["status"] == "awaiting_approval" and calls(db, task["id"]) == [("ok", None)] * 2
         plans = user.request("GET", f"/api/tasks/{task['id']}/plans")
-        assert len(plans) == 1 and plans[0]["criteria"] == proposal["criteria"]
+        assert len(plans) == 1 and plans[0]["criteria"] == public(proposal)
         assert proposal["scenario_id"] in {item["scenario_id"] for item in plans[0]["checks"]
                                            if item["selection"] == "required"}
     for table in ("qa.proposals", "qa.researches"):
