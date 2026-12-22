@@ -192,6 +192,7 @@ function App() {
       setHash('#/')
     }
     setParticipant(null)
+    setSessionError(null)
     setGateNotice(notice)
     setLeaving(false)
     setLogoutError(null)
@@ -215,10 +216,19 @@ function App() {
     [expire],
   )
 
+  const read: Run = useCallback(async <T,>(operation: () => Promise<T>) => {
+    try {
+      return await run(operation)
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.code === 'access_unavailable') setSessionError(error.message)
+      throw error
+    }
+  }, [run])
+
   const verifySession = useCallback(() => {
     if (verification.current) return verification.current
     setVerifying(true)
-    const pending = run(me).then((current) => {
+    const pending = read(me).then((current) => {
       if (verification.current !== pending) return false
       if (
         current.id === participant?.id && current.role === participant.role &&
@@ -236,7 +246,7 @@ function App() {
     })
     verification.current = pending
     return pending
-  }, [endSession, participant, run])
+  }, [endSession, participant, read])
 
   const verifyJournal = useCallback(() => verifySession().catch((error: unknown) => {
     if (!isStale(error) && !isUnauthorized(error)) stream.current?.recover()
@@ -245,11 +255,11 @@ function App() {
   const load = useCallback(
     <T,>(operation: () => Promise<T>, apply: (value: T) => void): Promise<void> => {
       const started = generation.current
-      return run(operation).then((value) => {
+      return read(operation).then((value) => {
         if (started === generation.current) apply(value)
       })
     },
-    [run],
+    [read],
   )
 
   const refresh = useCallback((job: () => Promise<unknown>) => {
@@ -333,6 +343,7 @@ function App() {
       },
       onEvent,
       onState: (state) => {
+        if (state === 'open') setSessionError(null)
         if (state === 'reconnecting') setPulses({})
         dispatch({ type: 'stream', stream: state })
       },
@@ -473,7 +484,7 @@ function App() {
       <main id="content" className="wrap" tabIndex={-1}>
         {!loaded && (
           reconnecting
-            ? <p className="panel empty" role="alert">Не удалось загрузить данные. Повторяем подключение…</p>
+            ? <p className="panel empty" role="alert">Не удалось загрузить данные. {sessionError} Повторяем подключение…</p>
             : <p className="panel empty" role="status">Загружаем задачи и выпуски…</p>
         )}
         {state.updatedAt && (
@@ -486,7 +497,7 @@ function App() {
             )}
             {reconnecting && (
               <p role="alert" className="note warn">
-                Данные могут устареть. Восстанавливаем соединение. Пока доступен только просмотр.
+                {sessionError} Данные могут устареть. Восстанавливаем соединение автоматически. Пока доступен только просмотр.
               </p>
             )}
             <div

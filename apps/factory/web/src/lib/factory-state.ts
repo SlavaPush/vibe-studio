@@ -1,4 +1,4 @@
-import type { ReleaseCandidate, ReleaseQueueState, Slots, Task } from '@/api/types'
+import type { DecisionRecord, ReleaseCandidate, ReleaseQueueState, Slots, Task } from '@/api/types'
 import type { StreamState } from '@/lib/events'
 
 export interface FactoryState {
@@ -36,13 +36,17 @@ interface Versioned {
   id: string
   version: number
   created_at: string
+  decisions: DecisionRecord[]
 }
 
 export function mergeByVersion<T extends Versioned>(current: readonly T[], incoming: readonly T[]): T[] {
   const byId = new Map(current.map((item) => [item.id, item]))
   for (const item of incoming) {
     const known = byId.get(item.id)
-    if (!known || item.version >= known.version) byId.set(item.id, item)
+    if (!known || item.version > known.version ||
+      (item.version === known.version && item.decisions.length >= known.decisions.length)) {
+      byId.set(item.id, item)
+    }
   }
   return [...byId.values()].sort(
     (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id.localeCompare(a.id),

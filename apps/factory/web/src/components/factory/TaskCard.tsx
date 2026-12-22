@@ -22,6 +22,7 @@ import {
   type TaskStatus,
 } from '@/api/types'
 import { ConfirmButton, DecisionMessage } from '@/components/factory/DecisionControls'
+import { TaskHistory } from '@/components/factory/DecisionHistory'
 import { EventFeed, NowLine, PipelineBoard } from '@/components/factory/PipelineBoard'
 import { ChangesSummary, ChecksSummary, Versions } from '@/components/factory/TaskSummary'
 import { Icon } from '@/components/factory/Icon'
@@ -150,6 +151,7 @@ export function TaskCard({
   const checks = task.head_sha || task.merge_sha || task.checks || task.pr_review
   const activeRelease = releases.find((item) => item.id === queue?.active_release_id)
   const awaitingRelease = task.status === 'awaiting_release' || task.status === 'deploying' || release
+  const history = <TaskHistory task={task} releases={releases} />
   const candidate = activeRelease ?? releases.find((item) => item.commit_sha === task.merge_sha && item.status !== 'revoked')
   const start = (action: TaskDecision) => void decision.submit(newDecision(action, task.version))
   const pipeline = useMemo(
@@ -174,11 +176,11 @@ export function TaskCard({
         <div>
           <h1 id="task-heading" tabIndex={-1}>{task.title}</h1>
           <div className="meta">
-            <Icon name="user" />Заказчик {task.owner_name} <span>·</span>
-            {stageLabel(task)} <span>·</span>
-            <time dateTime={task.updated_at} title={formatDateTime(task.updated_at)}>
-              {shortTime(task.updated_at)} UTC
-            </time>
+            <Icon name="user" /><span>Автор задачи — <bdi>{task.owner_name}</bdi></span>
+            <span>Поставлена <time dateTime={task.created_at}>{formatDateTime(task.created_at)}</time></span>
+            <button type="button" className="textlink" onClick={() => focusSection('decisions-heading')}>
+              История решений<Icon name="next" />
+            </button>
           </div>
         </div>
       </div>
@@ -332,7 +334,7 @@ export function TaskCard({
                 ) : (
                   <>
                     <PipelineBoard pipeline={pipeline} />
-                    <EventFeed events={events} />
+                    <EventFeed events={events} decisions={[...task.decisions, ...releases.flatMap((item) => item.decisions)]} />
                   </>
                 )}
               </TabsContent>
@@ -347,6 +349,7 @@ export function TaskCard({
 
               <TabsContent value="checks" className={`grid gap-3 ${panelClass}`}>
                 <ReportView key={task.version} task={task} run={run} />
+                {history}
               </TabsContent>
 
               <TabsContent value="usage" className={panelClass}>
@@ -366,6 +369,7 @@ export function TaskCard({
                 </dl>
               </TabsContent>
             </Tabs>
+            {tab !== 'checks' && history}
           </section>
           <div className="panel pad"><TaskDescription text={task.text} /></div>
           {(task.pr_url || checks || task.owner_review) && (
@@ -383,6 +387,9 @@ export function TaskCard({
           <dl>
             <div><dt>Этап</dt><dd>{stageLabel(task)}</dd></div>
             <div><dt>Заказчик</dt><dd>{task.owner_name}</dd></div>
+            <div><dt>Изменена</dt><dd>
+              <time dateTime={task.updated_at} title={formatDateTime(task.updated_at)}>{shortTime(task.updated_at)} UTC</time>
+            </dd></div>
             <div><dt>Версия задачи</dt><dd>{task.version}</dd></div>
             {task.contour && <div><dt>Контур</dt><dd>{CONTOUR_LABELS[task.contour]}</dd></div>}
           </dl>
@@ -407,6 +414,9 @@ export function TaskCard({
           <button className="textlink" type="button" onClick={() => showTab('events')}>
             История задачи<Icon name="next" />
           </button>
+          {releases.length > 0 && !awaitingRelease && (
+            <a id="task-releases" href="#releases" className="textlink" onClick={onOpenQueue}>Очередь и история выпусков<Icon name="arrow" /></a>
+          )}
           {(task.head_sha || task.merge_sha) && (
             <div className="no-link">
               <h3><Icon name="qa" />QA Studio</h3>

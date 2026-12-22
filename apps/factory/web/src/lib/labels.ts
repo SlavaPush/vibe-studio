@@ -41,7 +41,7 @@ export const RELEASE_STATUS_LABELS: Record<ReleaseStatus, string> = {
 export const RELEASE_ORIGIN_LABELS: Record<ReleaseOrigin, string> = {
   task: 'Задача',
   auto_revert: 'Revert после отката',
-  resume: 'Исправление владельца',
+  resume: 'Исправление по SHA',
   manual_rollback: 'Ручной откат',
 }
 
@@ -51,6 +51,14 @@ export const DECISION_LABELS: Record<TaskDecision | ReleaseDecision, string> = {
   retry: 'Повторить',
   rollback: 'Откатить',
   resume_releases: 'Возобновить выпуск',
+}
+
+export const RECORDED_LABELS: Record<TaskDecision | ReleaseDecision, string> = {
+  approve_spec: 'Требования утверждены',
+  cancel: 'Задача отменена',
+  retry: 'Запрошен повтор',
+  rollback: 'Запрошен откат',
+  resume_releases: 'Запрошено возобновление выпуска',
 }
 
 export const AGENT_ROLE_LABELS: Record<AgentRole, string> = {

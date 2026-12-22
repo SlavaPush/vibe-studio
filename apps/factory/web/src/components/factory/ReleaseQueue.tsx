@@ -1,6 +1,7 @@
 import { useId, useState } from 'react'
 import { decideRelease, type Run } from '@/api/client'
 import type {
+  DecisionRecord,
   Participant,
   ReleaseCandidate,
   ReleaseDecision,
@@ -10,6 +11,7 @@ import type {
   VerifyResult,
 } from '@/api/types'
 import { ConfirmButton, DecisionMessage } from '@/components/factory/DecisionControls'
+import { AuthorTime, RecordedDecision, ReleaseOrigin } from '@/components/factory/DecisionHistory'
 import { Icon } from '@/components/factory/Icon'
 import { taskUrl } from '@/lib/factory-state'
 import { Badge } from '@/components/ui/badge'
@@ -99,6 +101,20 @@ function prLabel(url: string): string {
   return number ? `PR #${number}` : 'PR'
 }
 
+function Decisions({ title, records }: { title: string; records: DecisionRecord[] }) {
+  if (records.length === 0) return null
+  return (
+    <>
+      <dt className="text-muted-foreground">{title}</dt>
+      <dd>
+        <ol className="grid gap-1">
+          {records.map((record) => <li key={record.decision_id}><RecordedDecision record={record} /></li>)}
+        </ol>
+      </dd>
+    </>
+  )
+}
+
 function ReleaseItem({
   release,
   task,
@@ -159,6 +175,16 @@ function ReleaseItem({
         )}
       </div>
       <dl className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[auto_minmax(0,1fr)]">
+        <dt className="text-muted-foreground">Автор задачи</dt>
+        <dd>{task ? <AuthorTime name={task.owner_name} at={task.created_at} /> : 'Нет данных об авторе задачи.'}</dd>
+        {task && <Decisions title="Решения по задаче" records={task.decisions} />}
+        {release.origin !== 'task' && (
+          <>
+            <dt className="text-muted-foreground">Основание выпуска</dt>
+            <dd><ReleaseOrigin release={release} releases={releases} /></dd>
+          </>
+        )}
+        <Decisions title="Решения по выпуску" records={release.decisions} />
         <dt className="text-muted-foreground">Commit</dt>
         <dd className="font-mono break-all">{release.commit_sha}</dd>
         <dt className="text-muted-foreground">Предыдущая версия</dt>
@@ -202,7 +228,9 @@ function ReleaseItem({
         )}
         {release.rollback && (
           <>
-            <dt className="text-muted-foreground">Откат</dt>
+            <dt className="text-muted-foreground">Автоматический откат</dt>
+            <dd><AuthorTime name="Factory" at={release.rollback.started_at} /></dd>
+            <dt className="text-muted-foreground">Состояние отката</dt>
             <dd>
               {'к '}
               <span className="font-mono">{release.rollback.target_sha.slice(0, 7)}</span>
@@ -344,7 +372,7 @@ function BlockedNotice({ blocked, queue, participant, run, onRefresh, readOnly }
       </p>
       {revert && (
         <p>
-          {revert.source === 'auto' ? 'Revert-PR' : 'Исправление владельца'}
+          {revert.source === 'auto' ? 'Revert-PR' : RELEASE_ORIGIN_LABELS.resume}
           {revert.pr_url && (
             <>
               {': '}
@@ -505,6 +533,9 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt }: Pick<Relea
                   <code title={release.commit_sha}>{release.commit_sha.slice(0, 7)}</code> · с{' '}
                   <time dateTime={started} title={formatDateTime(started)}>{shortTime(started, updatedAt)} UTC</time>
                 </span>
+                {release.origin !== 'task' && (
+                  <p className="mt-1 text-sm"><ReleaseOrigin release={release} releases={releases} /></p>
+                )}
                 {release.blocked_reason && (
                   <p className="text-destructive">
                     {release.blocked_reason}
