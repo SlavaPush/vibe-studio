@@ -52,7 +52,15 @@ import { Button } from '@/components/ui/button'
 import { AboutDialog } from '@/components/factory/AboutDialog'
 import { connectFactoryEvents, type FactoryEvents, type StreamState } from '@/lib/events'
 import { formatDateTime } from '@/lib/labels'
-import { initialFactoryState, factoryReducer, focusSection, qaUrl, taskUrl } from '@/lib/factory-state'
+import {
+  STAGE_POLL_MS,
+  initialFactoryState,
+  factoryReducer,
+  focusSection,
+  qaUrl,
+  stageOpen,
+  taskUrl,
+} from '@/lib/factory-state'
 import { nextPulse, type TaskPulse } from '@/lib/pipeline'
 import { clearAwaitedDecisions } from '@/lib/use-decision'
 
@@ -353,6 +361,13 @@ function App() {
     },
     [schedule, loadTask, loadSlots, loadReleases, loadMergeQueue],
   )
+
+  const stageWatch = state.stream === 'open' && state.releases.some(stageOpen)
+  useEffect(() => {
+    if (!participant || !stageWatch) return
+    const timer = setInterval(() => refresh(loadReleases), STAGE_POLL_MS)
+    return () => clearInterval(timer)
+  }, [participant, stageWatch, refresh, loadReleases])
 
   useEffect(() => {
     if (!participant) return

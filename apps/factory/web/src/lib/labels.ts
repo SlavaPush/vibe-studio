@@ -7,6 +7,7 @@ import type {
   ReleaseDecision,
   ReleaseOrigin,
   ReleaseStatus,
+  StageState,
   Task,
   TaskDecision,
   TaskEventType,
@@ -47,6 +48,15 @@ export const MERGE_STATE_LABELS: Record<MergeQueueEntryState, string> = {
   waiting: 'Ждёт места',
   awaiting_owner: 'Ждёт владельца',
 }
+
+export const STAGE_STATE_LABELS: Record<StageState, string> = {
+  requesting: 'Запрашивает доступ',
+  waiting: 'Ждёт доступа',
+  held: 'Держит stage',
+  released: 'Доступ освобождён',
+}
+
+export const STAGE_RELEASING = 'Освобождение доступа не подтверждено'
 
 export function mergeLine(entry: MergeQueueEntry): string {
   return (entry.position ? `№${entry.position} · ` : '') + MERGE_STATE_LABELS[entry.state]

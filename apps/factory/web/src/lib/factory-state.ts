@@ -120,6 +120,22 @@ export function mergeEntry(queue: MergeQueueState | null | undefined, taskId: st
   return queue?.entries.find((entry) => entry.task_id === taskId)
 }
 
+export const STAGE_POLL_MS = 10000
+
+const STAGE_OPEN:readonly (string | null | undefined)[] = ['requesting', 'waiting', 'held']
+
+export function stageOpen(release: ReleaseCandidate): boolean {
+  return STAGE_OPEN.includes(release.stage_state)
+}
+
+export function stageReleasing(release: ReleaseCandidate): boolean {
+  return stageOpen(release) && !!release.stage_wait?.includes('шаг «освобождение доступа»')
+}
+
+export function stageHolder(releases: readonly ReleaseCandidate[]): ReleaseCandidate | undefined {
+  return releases.find((release) => release.stage_state === 'held' && !stageReleasing(release))
+}
+
 export function verifiedSha(verify: VerifyResult | null | undefined, sha: string): string | null {
   return verify?.ok && verify.expected_sha === sha && !!verify.version && sha.startsWith(verify.version) ? sha : null
 }

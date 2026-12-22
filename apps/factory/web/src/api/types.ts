@@ -378,7 +378,13 @@ export interface ReleaseCandidate {
   revert: RevertResult | null
   reason?: string | null
   decisions: DecisionRecord[]
+  stage_state?: StageState | null
+  stage_wait?: string | null
+  stage_initiator?: string | null
 }
+
+export const STAGE_STATES = ['requesting', 'waiting', 'held', 'released'] as const
+export type StageState = (typeof STAGE_STATES)[number]
 
 export interface Slots {
   used: number

@@ -15,7 +15,7 @@ import { ConfirmButton, DecisionMessage } from '@/components/factory/DecisionCon
 import { AuthorTime, RecordedDecision, ReleaseOrigin } from '@/components/factory/DecisionHistory'
 import { Icon } from '@/components/factory/Icon'
 import { MergeQueueSummary } from '@/components/factory/MergeQueue'
-import { confirmedSha, qaBuildUrl, taskUrl, verifiedSha } from '@/lib/factory-state'
+import { confirmedSha, qaBuildUrl, stageHolder, stageReleasing, taskUrl, verifiedSha } from '@/lib/factory-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -26,6 +26,8 @@ import {
   DECISION_LABELS,
   RELEASE_ORIGIN_LABELS,
   RELEASE_STATUS_LABELS,
+  STAGE_RELEASING,
+  STAGE_STATE_LABELS,
   formatDateTime,
   shortTime,
 } from '@/lib/labels'
@@ -95,13 +97,19 @@ function rollbackQueued(release: ReleaseCandidate, releases: ReleaseCandidate[])
   )
 }
 
-function verifyText(verify: VerifyResult): string {
-  if (verify.ok) return `пройдена (попыток: ${verify.attempts})`
+function verifyText(verify: VerifyResult, sha: string): string {
+  if (verify.ok && verifiedSha(verify, sha)) return `пройдена (попыток: ${verify.attempts})`
+  if (verify.ok) {
+    const other = verify.expected_sha === sha ? '' : ', проверка относится к другому commit'
+    return `${verify.health ? 'сервис отвечает' : 'нет ответа /healthz'}, совпадение сборки с commit не подтверждено${other}. ` +
+      `Ожидался ${verify.expected_sha}, /api/version: ${verify.version ?? 'нет данных'}, страница: ${verify.page_version ?? 'нет данных'}`
+  }
   const fault = verify.fault ? 'управляемый сбой FACTORY_VERIFY_FAULT; ' : ''
   return `не пройдена: ${fault}${verify.error ?? 'нет данных'}`
 }
 
 function unconfirmedReason(release: ReleaseCandidate): string {
+  if (release.verify?.ok) return 'Сервис отвечает, но совпадение сборки с этим commit не подтверждено.'
   if (release.verify) return 'Проверка после деплоя не подтвердила эту версию.'
   if (release.status === 'superseded') return `Отдельно не публиковался: вошёл в ${release.superseded_by ?? 'новый выпуск'}.`
   if (release.status === 'revoked') return 'Кандидат отозван до деплоя.'
@@ -128,6 +136,34 @@ function QaChecks({ release, qa }: { release: ReleaseCandidate; qa: string | nul
       <dd className="grid gap-1">
         {sha ? <QaBuildLink qa={qa} sha={sha} /> : <span className="text-muted-foreground">Ссылки нет. {unconfirmedReason(release)}</span>}
         {restored && <QaBuildLink qa={qa} sha={restored} label="Версия после отката" />}
+      </dd>
+    </>
+  )
+}
+
+function stageLabel(release: ReleaseCandidate): string | null {
+  if (!release.stage_state) return null
+  return stageReleasing(release) ? STAGE_RELEASING : STAGE_STATE_LABELS[release.stage_state]
+}
+
+function StageAccess({ release }: { release: ReleaseCandidate }) {
+  const label = stageLabel(release)
+  if (!label) return null
+  const releasing = stageReleasing(release)
+  return (
+    <>
+      <dt className="text-muted-foreground">Доступ к stage</dt>
+      <dd className="grid gap-1">
+        <span>
+          {label}
+          {release.stage_initiator && <>, инициатор <bdi>{release.stage_initiator}</bdi></>}
+        </span>
+        {release.stage_wait && <span className={releasing ? 'text-muted-foreground' : undefined}>{release.stage_wait}</span>}
+        {releasing && (
+          <span className="text-muted-foreground">
+            Фабрика повторит освобождение. Очередь этого обращения не ждёт, действующего держателя показывает реестр сред.
+          </span>
+        )}
       </dd>
     </>
   )
@@ -292,9 +328,12 @@ function ReleaseItem({
         {release.verify && (
           <>
             <dt className="text-muted-foreground">Проверка после деплоя</dt>
-            <dd className={release.verify.ok ? undefined : 'text-destructive'}>{verifyText(release.verify)}</dd>
+            <dd className={release.verify.ok ? 'break-all' : 'break-all text-destructive'}>
+              {verifyText(release.verify, release.commit_sha)}
+            </dd>
           </>
         )}
+        <StageAccess release={release} />
         {release.rollback && (
           <>
             <dt className="text-muted-foreground">Автоматический откат</dt>
@@ -304,7 +343,7 @@ function ReleaseItem({
               {'к '}
               <span className="font-mono">{release.rollback.target_sha.slice(0, 7)}</span>
               {`, Render: ${release.rollback.render_status ?? 'запрос'}`}
-              {release.rollback.verify && `, проверка ${verifyText(release.rollback.verify)}`}
+              {release.rollback.verify && `, проверка ${verifyText(release.rollback.verify, release.rollback.target_sha)}`}
             </dd>
           </>
         )}
@@ -564,6 +603,7 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt, mergeQueue =
   const active = pending.find((item) => item.id === queue?.active_release_id)
   const published = releases.find((item) => item.is_published)
   const blocked = releases.find((item) => item.id === queue?.release_blocked_by)
+  const holder = stageHolder(releases)
 
   return (
     <aside className="panel context" aria-labelledby="queue-heading">
@@ -579,6 +619,13 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt, mergeQueue =
             ? 'Исправление ждёт одобрения владельца на GitHub. '
             : queue.configured && blocked?.revert?.status === 'needs_attention' && 'Выпуск возобновляет администратор в Factory. '}
           <a className="underline" href="#releases">Подробнее об исправлении</a>
+        </p>
+      )}
+      {holder && !pending.includes(holder) && (
+        <p className="hint">
+          stage держит выпуск {holder.id}
+          {holder.stage_initiator && <>, инициатор <bdi>{holder.stage_initiator}</bdi></>}.
+          {holder.stage_wait && ` ${holder.stage_wait}`}
         </p>
       )}
       {queue?.active_release_id && !active && <p className="hint">Обновляем сведения об активном выпуске.</p>}
@@ -620,6 +667,11 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt, mergeQueue =
                       ' Выпуск возобновляет администратор в Factory.'}
                   </p>
                 )}
+                {release.stage_state && release.stage_state !== 'released' && (
+                  <p className={stageReleasing(release) ? 'summary' : undefined}>
+                    {stageLabel(release)}.{release.stage_wait && ` ${release.stage_wait}`}
+                  </p>
+                )}
               </div>
               {task && <Icon name="next" />}
             </li>
@@ -634,9 +686,9 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt, mergeQueue =
       {published && (
         <div className="external">
           Опубликовано сейчас <code title={published.commit_sha}>{published.commit_sha.slice(0, 7)}</code>
-          {confirmedSha(published) && qaBuildUrl(qa, published.commit_sha) && (
-            <QaBuildLink qa={qa} sha={published.commit_sha} label="Проверки в QA Studio" />
-          )}
+          {confirmedSha(published)
+            ? qaBuildUrl(qa, published.commit_sha) && <QaBuildLink qa={qa} sha={published.commit_sha} label="Проверки в QA Studio" />
+            : published.verify && <span>Сборка не подтверждена проверкой</span>}
         </div>
       )}
       <MergeQueueSummary queue={mergeQueue} tasks={tasks} updatedAt={updatedAt} />
