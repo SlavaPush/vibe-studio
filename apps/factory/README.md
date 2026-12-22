@@ -322,7 +322,13 @@ docker build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox
 docker run --rm --pull never -v "$VIBE_CHAT_APP_DIR/apps/chat/web:/src:ro" -v "$VIBE_CHAT_APP_DIR/apps/chat/contracts:/work/contracts:ro" vibe-factory-sandbox:p4 sandbox-smoke /src
 ```
 
-Команда выше запускает быстрый набор. Он выполняется в `ci.yml` для каждого PR. Тесты с базой идут на SQLite. Варианты с меткой `full` (часть точек перезапуска) и тесты PostgreSQL в быстрый набор не входят.
+Команда выше запускает быстрый набор. Он выполняется в `ci.yml` для каждого PR. Тесты с базой идут на SQLite. Варианты с меткой `full` (часть точек перезапуска) и тесты PostgreSQL в быстрый набор не входят. После быстрого набора `ci.yml` отдельным шагом с сервисом PostgreSQL 17 запускает тест отката схемы продукта `tests/test_branch_check.py::test_rolled_back_version_keeps_data_of_additive_schema`. Адрес базы `FACTORY_TEST_POSTGRES_URL` задан только для этого шага. Локально тот же шаг выполняется с адресом своей PostgreSQL:
+
+```fish
+set -x FACTORY_TEST_POSTGRES_URL postgresql://factory:factory@127.0.0.1:55432/factory_test
+uv run --directory apps/factory/api pytest tests/test_branch_check.py::test_rolled_back_version_keeps_data_of_additive_schema
+set -e FACTORY_TEST_POSTGRES_URL
+```
 
 Полный набор запускается вручную и в `full.yml` (`workflow_dispatch`): все тесты без метки `docker` на SQLite, затем тесты с меткой `pg` на PostgreSQL. На PostgreSQL выполняются только тесты слоя хранения: миграции, слоты, транзакции, параллельный доступ, а также `test_end_to_end.py`. Каждый тест получает отдельную схему PostgreSQL. Локальная PostgreSQL в Docker:
 

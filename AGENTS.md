@@ -42,7 +42,7 @@
 
 ## Тесты Factory
 
-1. Для каждого изменения `apps/factory/api` запускай быстрый набор: `uv run --directory apps/factory/api pytest -n auto -m "not docker and not full"`. Тот же набор выполняет `ci.yml`.
+1. Для каждого изменения `apps/factory/api` запускай быстрый набор: `uv run --directory apps/factory/api pytest -n auto -m "not docker and not full"`. Тот же набор выполняет `ci.yml`. После него `ci.yml` отдельным шагом запускает на PostgreSQL 17 тест `tests/test_branch_check.py::test_rolled_back_version_keeps_data_of_additive_schema`.
 2. Полный набор запускай перед локальным слиянием подэтапа, если изменение затрагивает `app/release.py`, `app/release_queue.py`, `app/merge_queue.py`, `app/graph.py`, `app/workspace.py`, `app/db.py`, `app/schema.sql` или миграции. Также запускай его перед приёмкой этапа и перед публикацией. Полный набор: `pytest -n auto -m "not docker"` на SQLite, затем `pytest -m pg` на PostgreSQL 17 без `-n`. Команды описаны в `apps/factory/README.md`, раздел «Запуск локально».
 3. Тесты с меткой `docker` запускай при изменении песочницы, образов, `app/sandbox.py` или `app/python_sandbox.py`.
 4. Независимая приёмка отдельной сессией нужна для подэтапов, которые меняют очередь слияний, выпуск, откат, права, слоты или лимиты платных вызовов. Для остальных подэтапов достаточно ревью.
