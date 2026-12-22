@@ -1,17 +1,31 @@
 import secrets
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 
 import psycopg
 import pytest
+from psycopg import sql
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from access.tests import test_registry as registry
 from apps.qa.runner import attempt, checks, queue, research, sandbox, worker
 from conftest import add_scenario
+
+
+@pytest.fixture
+def factory(db):
+    db.execute(sql.SQL("ALTER ROLE factory LOGIN PASSWORD {}").format(sql.Literal(registry.PASSWORDS["factory"])))
+    yield lambda: registry.request_release("rel_" + secrets.token_hex(8))
+    db.execute("ALTER ROLE factory NOLOGIN")
+
+
+def holder(control):
+    row = control.execute("SELECT kind, object_id FROM environments.stage_queue() WHERE state = 'held'").fetchone()
+    return row and (row["kind"], row["object_id"])
 
 
 @pytest.fixture
@@ -362,3 +376,78 @@ def test_recovery_during_second_attempt(control, user, db):
     queue.check_pending(control, recovering=True)
     assert read(user, run_id) == run
     assert db.execute("SELECT count(*) FROM environments.stage_requests WHERE state <> 'released'").fetchone() == (0,)
+
+
+def test_attempt_cleanup_before_stage_release(control, user, db, factory, monkeypatch):
+    run_id = user.create()["first_run_id"]
+    work = queue.claim(control)
+    release = factory()
+    seen, results = [], [["контейнер не удалён"], []]
+
+    def cleanup(*ident):
+        seen.append(holder(control))
+        return ["контейнер не удалён"]
+
+    def recover(conn):
+        seen.append(holder(control))
+        return results.pop(0)
+
+    monkeypatch.setattr(sandbox, "cleanup", cleanup)
+    monkeypatch.setattr(attempt, "recover", recover)
+    monkeypatch.setattr(research, "recover", lambda conn: [])
+    future = Future()
+    future.set_result(passed(work) | {"cleanup_errors": ["контейнер не удалён"]})
+    with pytest.raises(checks.Blocked):
+        worker.complete(control, control, work, future, threading.Event())
+    assert holder(control) == ("run", run_id) and not registry.take_release(release)
+    db.execute("UPDATE qa.attempts SET lease_until = clock_timestamp()")
+    db.execute("UPDATE environments.stage_requests SET lease_until = clock_timestamp() WHERE state = 'held'")
+    assert not registry.take_release(release)
+    with pytest.raises(checks.Blocked):
+        worker.recover(control, control, threading.Event())
+    assert holder(control) == ("run", run_id) and not registry.take_release(release)
+    assert read(user, run_id)["status"] == "running"
+    worker.recover(control, control, threading.Event())
+    assert seen == [("run", run_id)] * 3
+    assert read(user, run_id)["conclusion"] == "blocked"
+    assert registry.take_release(release)
+
+
+def test_research_cleanup_before_stage_release(control, user, db, factory, monkeypatch, tmp_path):
+    task_id, target = db.execute(
+        "SELECT task_id, target FROM qa.runs WHERE id = %s", (user.create()["first_run_id"],)
+    ).fetchone()
+    request = control.execute("SELECT environments.request_research(%s, 'Автор') AS n", (task_id,)).fetchone()["n"]
+    assert control.execute("SELECT environments.take_research(%s) AS ok", (request,)).fetchone()["ok"]
+    research_id = "rsh_" + secrets.token_hex(12)
+    lease_no = control.execute("""
+        INSERT INTO qa.researches (id, task_id, plan_version, environment, target)
+        VALUES (%s, %s, 1, 'stage', %s) RETURNING lease_no
+    """, (research_id, task_id, Jsonb(target))).fetchone()["lease_no"]
+    control.execute("UPDATE qa.researches SET status = 'running', stage_request = %s WHERE id = %s",
+                    (request, research_id))
+    release = factory()
+    seen, results = [], [["контейнер не удалён"] for _ in range(3)] + [[]]
+
+    def cleanup(ident):
+        assert ident == research_id
+        seen.append(holder(control))
+        return results.pop(0)
+
+    monkeypatch.setattr(research, "RESEARCHES", tmp_path)
+    monkeypatch.setattr(research, "make_opener", lambda ca: None)
+    monkeypatch.setattr(sandbox, "cleanup", cleanup)
+    item = research.Research(research_id, task_id, 1, lease_no, "stage", target, "c" * 40, request, "Автор",
+                             frozenset(), frozenset(), held=True)
+    done = research.execute(control, item, [], None, stop=threading.Event())
+    assert (done["status"], done["written"]) == ("lost", False)
+    assert holder(control) == ("research", task_id) and not registry.take_release(release)
+    db.execute("UPDATE qa.researches SET lease_until = clock_timestamp()")
+    db.execute("UPDATE environments.stage_requests SET lease_until = clock_timestamp() WHERE state = 'held'")
+    assert research.recover(control) == ["контейнер не удалён"]
+    assert holder(control) == ("research", task_id) and not registry.take_release(release)
+    assert research.recover(control) == []
+    assert seen == [("research", task_id)] * 4
+    assert db.execute("SELECT status, outcome FROM qa.researches WHERE id = %s", (research_id,)).fetchone() == (
+        "finished", "interrupted")
+    assert registry.take_release(release)
