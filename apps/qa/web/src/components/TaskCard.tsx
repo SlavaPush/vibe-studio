@@ -22,7 +22,7 @@ import { Conclusion } from '@/components/RunHistory'
 import { BackLink, CopyLine, PageTitle } from '@/components/Workspace'
 import { RunReport } from '@/components/RunReport'
 import { TestSection } from '@/components/TestView'
-import { reasonText, waitingReason } from '@/lib/describe'
+import { reasonText, researchWaiting, waitingReason } from '@/lib/describe'
 import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui'
 import {
   CONCLUSION,
@@ -615,6 +615,7 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
     )
   }
   const cancelling = task.cancel !== null && task.status !== 'cancelled'
+  const research = researchWaiting(task, overview)
   const first = runs.find((run) => run.id === task.first_run_id && run.task_id === task.id && task.id === taskId && !run.source_run_id)
   const decisions = { task, me, onDone: changed, onRefresh: () => changed('') }
 
@@ -644,6 +645,7 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
           </Field>
           <Field name="Создана">{formatTime(task.created_at)}</Field>
           <Field name="Изменена">{formatTime(task.updated_at)}</Field>
+          {research && <Field name="Ожидание">{research}</Field>}
           {task.question && (
             <Field name="Вопрос или ограничение">
               <span className="whitespace-pre-wrap">{task.question}</span>

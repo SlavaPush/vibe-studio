@@ -117,6 +117,7 @@ export function Environments({ data, onFilter }: { data: HistoryData; onFilter: 
         <Dialog title={`Среда ${active.environment}`} open onClose={() => setSelected(undefined)}>
           <p>{ENVIRONMENT_STATUS[active.status]} · {active.target && `Версия ${active.target.version_no} · `}{formatTime(active.checked_at)}</p>
           <CopyLine label="Ожидаемый SHA" value={active.target?.commit_sha ?? null} />
+          {active.target?.release_ref && <CopyLine label="ID выпуска" value={active.target.release_ref} />}
           <CopyLine label="Фактический SHA" value={active.commit} />
           {active.commit && <p>Все запуски сборки <BuildLink sha={active.commit} /></p>}
           <CopyLine label="Экземпляр приложения" value={active.instance} />
@@ -132,19 +133,60 @@ export function Environments({ data, onFilter }: { data: HistoryData; onFilter: 
   )
 }
 
-function queueEntry(request: StageRequest, data: HistoryData, name: OverviewProps['name']) {
+export function BuildRecord({ data, sha, outdated }: { data: HistoryData; sha: string; outdated: boolean }) {
+  const environments = data.overview.environments.toSorted((a, b) => ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment))
+  const matched = environments.filter((env) => env.target?.commit_sha === sha)
+  if (outdated) return (
+    <div className="note warn" role="status">
+      <div><strong>Нет актуальных данных о средах</strong>
+        <p>Сборка <code>{sha}</code> будет сверена с реестром после восстановления связи.</p></div>
+    </div>
+  )
+  if (!matched.length) return (
+    <div className="note warn" role="status">
+      <div>
+        <strong>Сборки нет в текущих записях сред</strong>
+        <p>SHA <code>{sha}</code>. Ниже только сохранённые результаты этой сборки.</p>
+        {environments.map((env) => env.target && (
+          <p key={env.environment}>Сейчас в {env.environment}: версия {env.target.version_no} · <BuildLink sha={env.target.commit_sha} /></p>
+        ))}
+      </div>
+      <a className="textlink" href="#/">Открыть общий обзор<Icon name="arrow" /></a>
+    </div>
+  )
+  return matched.map((env) => {
+    const confirmed = env.status === 'ready' && env.commit === sha && env.checked_at
+    return (
+      <div key={env.environment} className={`note ${confirmed ? '' : 'warn'}`} role="status">
+        <div>
+          <strong>{confirmed ? `Текущая сборка ${env.environment}` : `Сборка ${env.environment} не подтверждена`}</strong>
+          <p>
+            Версия {env.target!.version_no} · SHA <code>{sha}</code>
+            {env.target!.release_ref && <> · ID выпуска <code>{env.target!.release_ref}</code></>}
+            {confirmed ? ` · Подтверждена в ${utcTime(env.checked_at!, data.now)} UTC` : ` · ${ENVIRONMENT_STATUS[env.status]}`}
+          </p>
+          {!confirmed && <p>{env.commit ? <>Последний замер <BuildLink sha={env.commit} />. </> : 'Нет замера. '}
+            Результаты ниже не подтверждены текущим замером среды.</p>}
+        </div>
+      </div>
+    )
+  })
+}
+
+function queueEntry(request: StageRequest, data: HistoryData, name: OverviewProps['name'], place?: number | 'holder') {
   const run = request.kind === 'run' && data.runs.find((item) => item.id === request.object_id)
   const task = request.kind === 'research' && data.tasks.find((item) => item.id === request.object_id)
-  const status = request.waiting_for === 'stage' ? 'Ждёт доступа к stage' : request.waiting_for === 'browser' ? 'Ждёт браузер' : 'Занимает stage'
+  const status = request.waiting_for === 'stage' ? 'Ждёт доступа к stage' : request.waiting_for === 'browser' ? 'Ждёт браузер'
+    : place === 'holder' ? 'Занимает stage' : run ? RUN_STATUS[run.status] : 'Выполняется'
   const time = run && (run.started_at ?? run.created_at)
   const path = run ? runPath(run) : task ? taskPath(task.id) : null
-  const label = run ? name(run) : task ? taskTitle(task, data.overview) : QUEUE_KIND[request.kind]
+  const label = run ? name(run) : task ? taskTitle(task, data.overview) : `${QUEUE_KIND[request.kind]} ${request.object_id}`
   return (
     <li key={`${request.kind}-${request.object_id}`}>
       <div className={`track ${request.waiting_for ? '' : 'active'}`}><Icon name={request.waiting_for ? 'pending' : 'run'} /></div>
       <div>
         <div className={`line-meta ${request.waiting_for ? '' : 'running'}`}>
-          {!request.waiting_for && run ? RUN_STATUS[run.status] : status}
+          {typeof place === 'number' && `${place}. `}{status} · {QUEUE_KIND[request.kind]}
         </div>
         {path ? <a href={path} className="rowlink">{label}</a> : <strong>{label}</strong>}
         <div className="muted">
@@ -167,9 +209,9 @@ export function Runner({ data, name, children }: OverviewProps & { children: Rea
         <span className="summary">Исполнитель {runner === 'busy' ? 'занят' : RUNNER[runner].toLowerCase()}</span>
       </div>
       <ol className="queue">
-        {stage_holder && queueEntry(stage_holder, data, name)}
+        {stage_holder && queueEntry(stage_holder, data, name, 'holder')}
         {active.map((run) => queueEntry({ kind: 'run', object_id: run.id, waiting_for: null, initiator: run.initiator.display_name }, data, name))}
-        {queue.map((item) => queueEntry(item, data, name))}
+        {queue.map((item, index) => queueEntry(item, data, name, index + 1))}
       </ol>
       {!queue.length && <p className="muted">Очередь пуста.</p>}
       {!stage_holder && <p className="muted">Среда stage свободна.</p>}

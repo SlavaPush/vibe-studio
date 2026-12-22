@@ -4,7 +4,7 @@ import type { Comparison, CreateSavedTask, CreateTextTask, Overview, Remaining, 
 import { CheckTarget } from '@/components/CheckTarget'
 import { EnvironmentSelect, LoadProblem, StreamStatus } from '@/components/common'
 import { Icon } from '@/components/Icon'
-import { Attention, Environments, Runner } from '@/components/Overview'
+import { Attention, BuildRecord, Environments, Runner } from '@/components/Overview'
 import { Readiness } from '@/components/Readiness'
 import { ChoosePair, RunComparison, Sample, type ComparisonNavigation } from '@/components/RunComparison'
 import { OverviewFilters, RunHistory, TaskHistory, type FilterProps, type HistoryData } from '@/components/RunHistory'
@@ -267,6 +267,7 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
   const names = new Map(data?.tasks.map((task) => [task.id, taskTitle(task, data.overview)]))
   const name = (run: Run) => names.get(run.task_id) ?? `Проверка в ${run.target.environment} · ${shortSha(run.target.commit_sha)}`
   const writable = stream === 'open' && !live.error
+  const outdated = !!live.error || stream === 'lost' || stream === 'unavailable'
   const selection = data && !comparison && build !== null && runSelection(data.runs, filters, data.now)
   const sample = data?.overview.comparison
 
@@ -302,9 +303,10 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
       ) : selection && (
         <>
           <OverviewFilters data={data} filters={filters} setFilters={setFilters} choose={choose} />
+          {build && <BuildRecord data={data} sha={build} outdated={outdated} />}
           <div className="board">
             <Readiness data={data} selected={selection.selected} filters={filters} setFilters={setFilters} name={name}
-              outdated={!!live.error || stream === 'lost' || stream === 'unavailable'} />
+              outdated={outdated} />
             <div className="column context">
               <Environments data={data} onFilter={(env) => {
                 setFilters({ ...defaultFilters, env })

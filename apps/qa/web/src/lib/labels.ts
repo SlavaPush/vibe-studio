@@ -36,8 +36,8 @@ export const RUNNER: Record<RunnerState, string> = {
 export const QUEUE_KIND: Record<QueueKind, string> = {
   research: 'Исследование',
   run: 'Запуск',
-  release: 'Выпуск',
-  rollback: 'Откат',
+  release: 'Выпуск Factory',
+  rollback: 'Откат Factory',
 }
 
 export const TASK_STATUS: Record<TaskStatus, string> = {

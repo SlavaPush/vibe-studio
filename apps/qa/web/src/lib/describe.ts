@@ -1,4 +1,4 @@
-import type { Attempt, EnvironmentName, EnvironmentState, Overview, Report, Run, StageRequest } from '@/api/types'
+import type { Attempt, EnvironmentName, EnvironmentState, Overview, QueueKind, Report, Run, StageRequest, Task } from '@/api/types'
 import { ENVIRONMENT_STATUS, REASON, QUEUE_KIND, shortSha } from '@/lib/labels'
 
 export function environmentLabel(state: EnvironmentState): string {
@@ -18,17 +18,27 @@ export function describeRequest(request: StageRequest): string {
   return `${QUEUE_KIND[request.kind]} ${request.object_id}, ${request.initiator}${waiting}`
 }
 
-export function waitingReason(run: Run, overview: Overview | null): string | null {
-  if (run.status !== 'queued' && run.status !== 'waiting_environment') return null
-  const index = overview?.queue.findIndex((item) => item.kind === 'run' && item.object_id === run.id) ?? -1
+function stageWait(overview: Overview | null, kind: QueueKind, id: string, stage: boolean, subject: string): string {
+  const index = overview?.queue.findIndex((item) => item.kind === kind && item.object_id === id) ?? -1
   const position = index >= 0 ? ` Место в очереди: ${index + 1}.` : ''
   const holder = overview?.stage_holder
-  if (run.status === 'waiting_environment' || overview?.queue[index]?.waiting_for === 'stage') {
+  if (stage || overview?.queue[index]?.waiting_for === 'stage') {
     return holder
-      ? `Ждёт доступа к stage. Сейчас stage занят: ${describeRequest(holder)}.${position}`
-      : `Ждёт доступа к stage.${position}`
+      ? `${subject} доступа к stage. Сейчас stage занят: ${describeRequest(holder)}.${position}`
+      : `${subject} доступа к stage.${position}`
   }
-  return `Ждёт свободный браузер.${position}`
+  return `${subject} свободный браузер.${position}`
+}
+
+export function waitingReason(run: Run, overview: Overview | null): string | null {
+  if (run.status !== 'queued' && run.status !== 'waiting_environment') return null
+  return stageWait(overview, 'run', run.id, run.status === 'waiting_environment', 'Ждёт')
+}
+
+export function researchWaiting(task: Task, overview: Overview | null): string | null {
+  if (task.status !== 'generating' || task.step !== 'research' || task.cancel) return null
+  if (!overview?.queue.some((item) => item.kind === 'research' && item.object_id === task.id)) return null
+  return stageWait(overview, 'research', task.id, false, 'Исследование ждёт')
 }
 
 export function reasonText(reason: string): string {
