@@ -165,7 +165,7 @@ def test_refusals_look_identical(factory):
         for login, password in attempts:
             before = len(factory.registry.calls)
             response = login_with(factory.client(), login, password)
-            assert factory.registry.calls[before:] == ["lookup", "finish"]
+            assert factory.registry.calls[before:] == ["login_begin", "lookup", "finish", "login_end"]
             responses.append(response)
     assert derive.call_count == len(attempts)
     for response in responses:
@@ -195,18 +195,17 @@ def test_wrong_passwords_hit_limit_of_login_and_source(factory):
     client = factory.client()
     for _ in range(5):
         assert login_with(client, login, "wrong-password").status_code == 401
-    calls = len(factory.registry.calls)
+    lookups = factory.registry.calls.count("lookup")
     response = login_with(client, login)
     assert response.status_code == 429
     assert response.json()["code"] == "rate_limited"
     assert response.json()["message"] == "Слишком много попыток входа. Повторите позже."
     assert response.json()["retryable"] is True
     assert 1 <= int(response.headers["Retry-After"]) <= 900
-    assert len(factory.registry.calls) == calls
+    assert factory.registry.calls.count("lookup") == lookups
     assert login_with(client, factory.account()).status_code == 200
-    store = factory.app.state.sessions
-    now = store.limiter.clock()
-    store.limiter.clock = lambda: now + 900
+    for attempt in factory.registry.attempts.values():
+        attempt["at"] -= timedelta(minutes=15)
     assert login_with(client, login).status_code == 200
 
 

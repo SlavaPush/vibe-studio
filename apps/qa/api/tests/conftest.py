@@ -111,7 +111,7 @@ def db(postgres):
     with registry.connect("postgres") as conn:
         conn.execute("""
             TRUNCATE qa.profiles, qa.saved_scenarios, qa.measurements, environments.versions,
-                     access.accounts, access.events CASCADE
+                     access.accounts, access.events, access.login_attempts CASCADE
         """)
         conn.execute("UPDATE access.settings SET paid_allowed = true")
         registry.register("registry_admin", "stage", "https://stage.test", STAGE_SHA)

@@ -1,16 +1,12 @@
 import hashlib
-import hmac
 import ipaddress
 import logging
-import math
 import secrets
 import sqlite3
 import threading
-import time
-from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC
 from typing import Any
 
@@ -25,9 +21,6 @@ from app.registry import access_unavailable
 from app.schemas import FactorySessionRequest, Participant, Role
 from app.tasks import new_id
 
-WINDOW = 15 * 60
-SOURCE_LIMIT = 30
-PAIR_LIMIT = 5
 SESSION_SECONDS = 7 * 24 * 60 * 60
 PASSWORD_SLOTS = 2
 PASSWORD_WAIT = 5.0
@@ -73,70 +66,6 @@ def client_address(request: Request, settings: Settings) -> str:
         return peer
 
 
-@dataclass
-class Counter:
-    pending: int = 0
-    failures: deque[float] = field(default_factory=deque)
-
-    def check(self, limit: int, now: float) -> None:
-        while self.failures and self.failures[0] <= now - WINDOW:
-            self.failures.popleft()
-        if len(self.failures) + self.pending >= limit:
-            retry = math.ceil(self.failures[0] + WINDOW - now) if self.failures else 1
-            raise rate_limited("Слишком много попыток входа. Повторите позже.", retry)
-
-
-class LoginLimiter:
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self.clock = clock
-        self.secret = secrets.token_bytes(32)
-        self.counters: dict[bytes, Counter] = {}
-        self.lock = threading.Lock()
-        self.cleanup_at = clock() + WINDOW
-
-    def key(self, *parts: str) -> bytes:
-        return hmac.digest(self.secret, "\n".join(parts).encode("utf-8"), "sha256")
-
-    @contextmanager
-    def attempt(self, source: str, login: str) -> Iterator[None]:
-        source_key = self.key("source", source)
-        pair_key = self.key("pair", source, login.strip().lower())
-        with self.lock:
-            now = self.clock()
-            if now >= self.cleanup_at:
-                self.counters = {
-                    key: counter for key, counter in self.counters.items()
-                    if counter.pending or (counter.failures and counter.failures[-1] > now - WINDOW)
-                }
-                self.cleanup_at = now + WINDOW
-            by_source = self.counters.setdefault(source_key, Counter())
-            by_source.check(SOURCE_LIMIT, now)
-            pair = self.counters.setdefault(pair_key, Counter())
-            pair.check(PAIR_LIMIT, now)
-            by_source.pending += 1
-            pair.pending += 1
-        outcome = None
-        try:
-            yield
-            outcome = "ok"
-        except FactoryError as error:
-            outcome = error.code
-            raise
-        finally:
-            with self.lock:
-                by_source.pending -= 1
-                pair.pending -= 1
-                if outcome == ErrorCode.invalid_credentials:
-                    now = self.clock()
-                    by_source.failures.append(now)
-                    pair.failures.append(now)
-                elif outcome == "ok":
-                    pair.failures.clear()
-                for key, counter in ((source_key, by_source), (pair_key, pair)):
-                    if not counter.pending and not counter.failures:
-                        self.counters.pop(key, None)
-
-
 @dataclass(frozen=True)
 class Session:
     participant: Participant
@@ -169,8 +98,26 @@ class SessionStore:
         self.registry = registry
         self.secure = settings.cookie_secure
         self.cookie = "__Host-vibe_session" if self.secure else "vibe_session"
-        self.limiter = LoginLimiter()
         self.password_slots = threading.BoundedSemaphore(PASSWORD_SLOTS)
+
+    @contextmanager
+    def _attempt(self, source: str, login: str) -> Iterator[None]:
+        attempt = self.registry.login_begin(token_hash(source), token_hash(f"{source}\n{login.strip().lower()}"))
+        if attempt["attempt_id"] is None:
+            raise rate_limited("Слишком много попыток входа. Повторите позже.", attempt["retry_after"])
+        outcome = "released"
+        try:
+            yield
+            outcome = "ok"
+        except FactoryError as error:
+            if error.code == ErrorCode.invalid_credentials:
+                outcome = "denied"
+            raise
+        finally:
+            try:
+                self.registry.login_end(attempt["attempt_id"], outcome)
+            except FactoryError:
+                logger.warning("Исход попытки входа не записан в реестр доступа")
 
     def _verify(self, password: str, stored: str) -> bool:
         if not self.password_slots.acquire(timeout=PASSWORD_WAIT):
@@ -183,7 +130,7 @@ class SessionStore:
     def login(
         self, request: FactorySessionRequest, source: str, current_token: str | None
     ) -> tuple[Participant, str]:
-        with self.limiter.attempt(source, request.login):
+        with self._attempt(source, request.login):
             account = self.registry.lookup(passwords.normalize_login(request.login))
             valid = self._verify(request.password, account["password_hash"] if account else DUMMY_HASH)
             if account is None:

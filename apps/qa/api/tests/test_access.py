@@ -12,8 +12,6 @@ import pytest
 
 from access import passwords
 from access.tests import test_registry as registry
-from app.auth import Counter
-from app.errors import Error
 from test_contract import OPERATIONS
 
 
@@ -123,18 +121,53 @@ def test_denials_and_login_limits(clients, password, db, monkeypatch):
     client.request("POST", "/api/session", client.credentials, **{"X-Forwarded-For": "192.0.2.1"})
 
 
-def test_counter_window():
-    counter = Counter(pending=30)
-    with pytest.raises(Error) as busy:
-        counter.check(30, 0)
-    assert busy.value.retry_after == 1
-    counter.pending = 0
-    counter.failures.extend(range(30))
-    with pytest.raises(Error) as limited:
-        counter.check(30, 30.1)
-    assert limited.value.retry_after == 870
-    counter.check(30, 900)
-    assert len(counter.failures) == 29
+def test_failures_in_factory_spend_qa_limit(clients):
+    def begin_in_factory(client, login):
+        keys = [hashlib.sha256(value.encode()).digest() for value in (client.address, f"{client.address}\n{login}")]
+        return registry.run("factory", "SELECT * FROM access.login_begin(%s, %s)", keys)[0]
+
+    def fail_in_factory(client, login):
+        registry.run("factory", "SELECT access.login_end(%s, 'denied')", (begin_in_factory(client, login)[0],))
+
+    client = clients()
+    login = client.credentials["login"]
+    for _ in range(4):
+        fail_in_factory(client, login)
+    wrong = {"login": login, "password": passwords.generate_password()}
+    client.request("POST", "/api/session", wrong, status=401, error="invalid_credentials")
+    client.request("POST", "/api/session", client.credentials, status=429, error="rate_limited")
+    assert begin_in_factory(client, login)[0] is None
+    other = clients()
+    for _ in range(30):
+        fail_in_factory(other, registry.new_login())
+    other.request("POST", "/api/session", other.credentials, status=429, error="rate_limited")
+
+
+def test_successful_login_restores_limit(clients):
+    client = clients()
+    wrong = client.credentials | {"password": passwords.generate_password()}
+    for _ in range(2):
+        for _ in range(4):
+            client.request("POST", "/api/session", wrong, status=401, error="invalid_credentials")
+        client.login()
+
+
+def test_untrusted_proxy_header_is_ignored(server, clients, monkeypatch):
+    monkeypatch.setattr(server[0].state.limiter, "trust_proxy", False)
+    client = clients()
+    wrong = client.credentials | {"password": passwords.generate_password()}
+    for index in range(5):
+        client.request("POST", "/api/session", wrong, status=401, **{"X-Forwarded-For": f"192.0.2.{index}"})
+    client.request("POST", "/api/session", client.credentials, status=429, **{"X-Forwarded-For": "192.0.2.9"})
+
+
+def test_login_is_refused_without_attempt_registry(clients, db):
+    client = clients()
+    db.execute("REVOKE EXECUTE ON FUNCTION access.login_begin(bytea, bytea) FROM qa_api")
+    try:
+        client.request("POST", "/api/session", client.credentials, status=503, error="access_unavailable")
+    finally:
+        db.execute("GRANT EXECUTE ON FUNCTION access.login_begin(bytea, bytea) TO qa_api")
 
 
 def test_login_validation(clients):
@@ -223,7 +256,7 @@ def test_permissions_and_migration(db):
         with registry.connect(role) as conn:
             for table in (
                 "access.accounts", "access.events", "access.sessions", "access.settings", "access.applications",
-                "access.migrations",
+                "access.migrations", "access.login_attempts",
                 "environments.versions", "environments.stage_requests", "chat_stage.private", "chat_demo_a.private",
             ):
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):

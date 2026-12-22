@@ -116,6 +116,42 @@ def test_session_of_other_panel_opens_factory(database_url, tmp_path, registry_s
         factory.close()
 
 
+def test_failures_in_qa_spend_factory_limit(database_url, tmp_path, registry_stand):
+    stand = registry_stand.stand
+    factory = Factory(database_url, tmp_path, registry=Registry(registry_stand.url), admin=PgAdmin(stand))
+
+    def begin_in_qa(login):
+        return stand.run(
+            "qa_api", "SELECT * FROM access.login_begin(%s, %s)",
+            (token_hash("192.0.2.7"), token_hash(f"192.0.2.7\n{login}")),
+        )[0]
+
+    def fail_in_qa(login):
+        stand.run("qa_api", "SELECT access.login_end(%s, 'denied')", (begin_in_qa(login)[0],))
+
+    try:
+        client = factory.client(factory.new_app(trust_proxy_headers=True, proxy_hops=1))
+
+        def attempt(login, password=TEST_PASSWORD, forwarded="192.0.2.7"):
+            return client.post(
+                "/api/factory-session", json={"login": login, "password": password}, headers={"X-Forwarded-For": forwarded}
+            ).status_code
+
+        login, _ = factory.admin.create()
+        for _ in range(4):
+            fail_in_qa(login)
+        assert attempt(f" {login.upper()} ", "wrong-password") == 401
+        assert attempt(login) == 429
+        assert begin_in_qa(login)[0] is None
+        assert attempt(login, forwarded="192.0.2.8") == 200
+        for _ in range(25):
+            fail_in_qa(new_login())
+        assert attempt(factory.admin.create()[0]) == 429
+        assert attempt(factory.admin.create()[0], forwarded="192.0.2.7, 192.0.2.8") == 200
+    finally:
+        factory.close()
+
+
 def test_status_changes_close_sessions(access):
     login, account_id = access.admin.create()
     client, me = access.sign_in(login)

@@ -317,6 +317,10 @@ def permission_calls():
             "SELECT * FROM access.session_status(%s)", (secrets.token_bytes(32),), PANELS,
         ),
         "access.session_close(bytea)": ("SELECT access.session_close(%s)", (secrets.token_bytes(32),), PANELS),
+        "access.login_begin(bytea,bytea)": (
+            "SELECT * FROM access.login_begin(%s, %s)", (secrets.token_bytes(32), secrets.token_bytes(32)), PANELS,
+        ),
+        "access.login_end(uuid,text)": ("SELECT access.login_end(%s, 'denied')", (uuid.uuid4(),), PANELS),
         "access.paid_operations_allowed()": ("SELECT access.paid_operations_allowed()", None, set(APP_ROLES)),
         "access.create_test_user(text,integer,text)": (
             "SELECT * FROM access.create_test_user('stage', 1, %s)", (HASH,), {"qa_runner"},
@@ -425,6 +429,7 @@ class Permissions(RegistryCase):
                 ("access", "accounts"),
                 ("access", "applications"),
                 ("access", "events"),
+                ("access", "login_attempts"),
                 ("access", "sessions"),
                 ("access", "settings"),
                 ("access", "migrations"),
@@ -557,6 +562,63 @@ class PanelSessions(RegistryCase):
         current, _ = self.open("qa_api", account_id, previous=previous)
         rows = run("registry_owner", "SELECT token_hash FROM access.sessions WHERE account_id IN (%s, %s)", (account_id, other_id))
         self.assertEqual({row[0] for row in rows}, {foreign, kept, current})
+
+
+class LoginAttempts(RegistryCase):
+    def setUp(self):
+        self.source = secrets.token_bytes(32)
+        self.pair = secrets.token_bytes(32)
+
+    def begin(self, role, pair=None):
+        return run(role, "SELECT * FROM access.login_begin(%s, %s)", (self.source, pair or self.pair))[0]
+
+    def end(self, role, attempt_id, outcome):
+        run(role, "SELECT access.login_end(%s, %s)", (attempt_id, outcome))
+
+    def fail(self, role, pair=None):
+        attempt_id, retry_after = self.begin(role, pair)
+        self.assertIsNone(retry_after)
+        self.end(role, attempt_id, "denied")
+
+    def assertLimited(self, pair=None):
+        for role in PANELS:
+            attempt_id, retry_after = self.begin(role, pair)
+            self.assertIsNone(attempt_id)
+            self.assertTrue(1 <= retry_after <= 900)
+
+    def test_panels_share_pair_limit(self):
+        for role in ("factory", "qa_api", "factory", "factory", "qa_api"):
+            self.fail(role)
+        self.assertLimited()
+        self.assertIsNotNone(self.begin("qa_api", secrets.token_bytes(32))[0])
+        run("registry_owner", "UPDATE access.login_attempts SET at = at - interval '15 minutes' WHERE pair_hash = %s",
+            (self.pair,))
+        self.assertIsNotNone(self.begin("factory")[0])
+
+    def test_panels_share_source_limit(self):
+        for index in range(30):
+            self.fail(("factory", "qa_api")[index % 2], secrets.token_bytes(32))
+        self.assertLimited(secrets.token_bytes(32))
+
+    def test_success_clears_pair_but_not_source(self):
+        for _ in range(4):
+            self.fail("factory")
+        self.end("qa_api", self.begin("qa_api")[0], "ok")
+        for _ in range(5):
+            self.fail("factory")
+        self.assertLimited()
+        for _ in range(21):
+            self.fail("qa_api", secrets.token_bytes(32))
+        self.assertLimited(secrets.token_bytes(32))
+
+    def test_simultaneous_attempts_take_places(self):
+        with ThreadPoolExecutor(8) as workers:
+            rows = list(workers.map(self.begin, ["factory", "qa_api"] * 4))
+        held = [row[0] for row in rows if row[0]]
+        self.assertEqual(len(held), 5)
+        self.assertEqual([row[1] for row in rows if not row[0]], [1] * 3)
+        self.end("factory", held[0], "released")
+        self.assertIsNotNone(self.begin("qa_api")[0])
 
 
 class TestUsers(RegistryCase):

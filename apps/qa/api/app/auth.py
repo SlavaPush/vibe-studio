@@ -1,15 +1,10 @@
 import asyncio
 import hashlib
-import hmac
 import ipaddress
-import math
 import os
 import secrets
-import time
-from collections import deque
-from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
-from threading import Lock
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from uuid import uuid4
 
 from fastapi import Request, Response
@@ -19,28 +14,9 @@ from app.db import access_row, access_timeout, one
 from app.errors import Error
 from app.schemas import Actor, Login, Participant
 
-WINDOW = 900
-
-
-@dataclass
-class Counter:
-    pending: int = 0
-    failures: deque = field(default_factory=deque)
-
-    def check(self, limit, now):
-        while self.failures and self.failures[0] <= now - WINDOW:
-            self.failures.popleft()
-        if len(self.failures) + self.pending >= limit:
-            retry = math.ceil(self.failures[0] + WINDOW - now) if self.failures else 1
-            raise Error("rate_limited", max(1, retry))
-
 
 class LoginLimiter:
     def __init__(self):
-        self.lock = Lock()
-        self.secret = secrets.token_bytes(32)
-        self.counters = {}
-        self.cleanup_at = time.monotonic() + WINDOW
         self.trust_proxy = os.getenv("TRUST_PROXY_HEADERS", "false").lower() == "true"
         self.hops = int(os.getenv("PROXY_HOPS", "1"))
         self.source = os.getenv("CLIENT_IP_SOURCE", "xff_from_end")
@@ -64,48 +40,25 @@ class LoginLimiter:
         except ValueError:
             return peer
 
-    def key(self, value):
-        return hmac.digest(self.secret, value.encode(), "sha256")
-
-    @contextmanager
-    def attempt(self, request, login):
+    @asynccontextmanager
+    async def attempt(self, request, login):
+        pool = request.app.state.pool
         address = self.address(request)
-        source_key = self.key(address)
-        pair_key = self.key(address + "/" + login.strip().lower())
-        with self.lock:
-            now = time.monotonic()
-            if now >= self.cleanup_at:
-                self.counters = {
-                    k: c for k, c in self.counters.items()
-                    if c.pending or (c.failures and c.failures[-1] > now - WINDOW)
-                }
-                self.cleanup_at = now + WINDOW
-            source = self.counters.setdefault(source_key, Counter())
-            source.check(30, now)
-            pair = self.counters.setdefault(pair_key, Counter())
-            pair.check(5, now)
-            source.pending += 1
-            pair.pending += 1
-        outcome = None
+        keys = [hashlib.sha256(v.encode()).digest() for v in (address, f"{address}\n{login.strip().lower()}")]
+        attempt = await access_row(pool, "SELECT * FROM access.login_begin(%s, %s)", keys)
+        if not attempt["attempt_id"]:
+            raise Error("rate_limited", max(1, attempt["retry_after"]))
+        outcome = "released"
         try:
             yield
-        except Error as exc:
-            outcome = exc.code
-            raise
-        else:
             outcome = "ok"
+        except Error as exc:
+            if exc.code == "invalid_credentials":
+                outcome = "denied"
+            raise
         finally:
-            with self.lock:
-                if outcome == "invalid_credentials":
-                    now = time.monotonic()
-                    source.failures.append(now)
-                    pair.failures.append(now)
-                elif outcome == "ok":
-                    pair.failures.clear()
-                for key, counter in ((source_key, source), (pair_key, pair)):
-                    counter.pending -= 1
-                    if not counter.pending and not counter.failures:
-                        del self.counters[key]
+            with suppress(Error):
+                await access_row(pool, "SELECT access.login_end(%s, %s)", (attempt["attempt_id"], outcome))
 
 
 @dataclass(frozen=True)
@@ -150,7 +103,7 @@ async def session(request: Request) -> Session:
 
 async def login(request: Request, response: Response, body: Login) -> Participant:
     state = request.app.state
-    with state.limiter.attempt(request, body.login):
+    async with state.limiter.attempt(request, body.login):
         account = await access_row(
             state.pool, "SELECT * FROM access.login_lookup(%s)", (passwords.normalize_login(body.login),)
         )

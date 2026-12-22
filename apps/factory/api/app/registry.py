@@ -127,6 +127,15 @@ class Registry:
             (url, commit_sha, change, release_id), STAGE_REFUSALS,
         )["version_no"]
 
+    def login_begin(self, source_hash: bytes, pair_hash: bytes) -> dict[str, Any]:
+        return self._one(
+            "SELECT attempt_id::text AS attempt_id, retry_after FROM access.login_begin(%s::bytea, %s::bytea)",
+            (source_hash, pair_hash),
+        )
+
+    def login_end(self, attempt_id: str, outcome: str) -> None:
+        self._call("SELECT access.login_end(%s::uuid, %s)", (attempt_id, outcome))
+
     def lookup(self, login: str) -> dict[str, Any] | None:
         return self._one(
             "SELECT account_id::text AS account_id, password_hash, access_version FROM access.login_lookup(%s)",

@@ -239,7 +239,7 @@ Caddy передаёт все запросы `/factory/…` в API Factory на 
    docker compose up -d --wait --no-deps caddy
    ```
 
-4. Применить миграцию реестра `0008_panel_sessions`. Она добавляет таблицу `access.sessions` и три функции, прежние данные не меняются.
+4. Применить миграцию реестра `0008_panel_sessions`. Она добавляет таблицы `access.sessions` и `access.login_attempts` и пять функций, прежние данные не меняются.
 
    ```fish
    docker compose run --rm --no-deps --pull never prepare-db

@@ -482,6 +482,7 @@ class FakeRegistry:
     def __init__(self) -> None:
         self.accounts: dict[str, dict[str, Any]] = {}
         self.sessions: dict[bytes, dict[str, Any]] = {}
+        self.attempts: dict[str, dict[str, Any]] = {}
         self.journal: list[dict[str, Any]] = []
         self.calls: list[str] = []
         self.lock = threading.Lock()
@@ -615,6 +616,30 @@ class FakeRegistry:
 
     def events(self, account_id: str | None = None) -> list[dict[str, Any]]:
         return [event for event in self.journal if account_id is None or event["account_id"] == account_id]
+
+    def login_begin(self, source_hash: bytes, pair_hash: bytes) -> dict[str, Any]:
+        self._enter("login_begin")
+        with self.lock:
+            now = utcnow()
+            for key, value, limit in (("source", source_hash, 30), ("pair", pair_hash, 5)):
+                rows = [row for row in self.attempts.values() if row[key] == value and row["at"] > now - timedelta(minutes=15)]
+                if len(rows) >= limit:
+                    ends = [row["at"] + timedelta(minutes=15) - now for row in rows if not row["pending"]]
+                    return {"attempt_id": None, "retry_after": int(min(ends).total_seconds()) + 1 if ends else 1}
+            attempt_id = str(uuid.uuid4())
+            self.attempts[attempt_id] = {"source": source_hash, "pair": pair_hash, "pending": True, "at": now}
+            return {"attempt_id": attempt_id, "retry_after": None}
+
+    def login_end(self, attempt_id: str, outcome: str) -> None:
+        self._enter("login_end")
+        with self.lock:
+            if outcome == "denied":
+                self.attempts[attempt_id].update(pending=False, at=utcnow())
+                return
+            pair = self.attempts.pop(attempt_id)["pair"]
+            for row in self.attempts.values():
+                if outcome == "ok" and row["pair"] == pair and not row["pending"]:
+                    row["pair"] = None
 
     def lookup(self, login: str) -> dict[str, Any] | None:
         self._enter("lookup")
@@ -1298,6 +1323,7 @@ def database_url(request: pytest.FixtureRequest, tmp_path: Path):
 class PgAdmin:
     def __init__(self, stand: Any) -> None:
         self.stand = stand
+        stand.run("registry_owner", "DELETE FROM access.login_attempts")
 
     def create(
         self, login: str | None = None, display_name: str | None = None, password_hash: str = TEST_HASH
