@@ -372,7 +372,7 @@ export function TaskCard({
                       ? <> Версия в PR может отличаться: <a className="underline" href={task.pr_url} target="_blank" rel="noopener noreferrer">PR{task.pr_number && ` №${task.pr_number}`} на GitHub</a>.</>
                       : ' PR ещё не открыт.'}
                   </p>
-                  <DiffView key={task.version} task={task} run={run} />
+                  <DiffView task={task} run={run} />
                   {changes && (
                     <button type="button" className="textlink justify-self-start" onClick={() => focusSection('task-changes-heading')}>
                       К сводке изменений<Icon name="next" />
@@ -382,7 +382,7 @@ export function TaskCard({
               </TabsContent>
 
               <TabsContent value="checks" className={`grid gap-3 ${panelClass}`}>
-                <ReportView key={task.version} task={task} run={run} />
+                <ReportView task={task} run={run} />
               </TabsContent>
 
               <TabsContent value="usage" className={panelClass}>
@@ -709,7 +709,7 @@ function DiffView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
     return () => {
       active = false
     }
-  }, [task.id, run])
+  }, [task.id, task.version, run])
   const files = task.changed_files.length
   if (diff.state === 'loading') return <p role="status" className="text-sm text-muted-foreground">Загружаем diff…</p>
   if (diff.state === 'error') {
@@ -785,7 +785,7 @@ function ReportView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
     return () => {
       active = false
     }
-  }, [task.id, run])
+  }, [task.id, task.version, run])
   if (report.state === 'loading') return <p className="text-sm text-muted-foreground">{LOADING}</p>
   if (report.state === 'error') {
     return (

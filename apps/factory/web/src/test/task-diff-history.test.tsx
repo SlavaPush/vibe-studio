@@ -164,6 +164,50 @@ describe('Diff задачи', () => {
   })
 })
 
+describe('Обновление задачи во время просмотра', () => {
+  it('новая версия перечитывает diff, не убирая его с экрана и не сворачивая', async () => {
+    const api = fakeApi()
+    const next = deferred<Response>()
+    let reads = 0
+    api.on(`GET ${DIFF}`, () => (++reads === 1 ? new Response('+first\n') : next.promise))
+    const view = renderCard()
+    openDiff()
+    const pre = await screen.findByLabelText('Unified diff')
+    fireEvent.click(screen.getByRole('button', { name: 'Показать diff полностью' }))
+    const toggle = screen.getByRole('button', { name: 'Свернуть diff' })
+    toggle.focus()
+    view.rerender(<TaskCard task={{ ...tsk105, version: tsk105.version + 1 }} participant={maria} run={direct} onRefresh={vi.fn()} />)
+    await waitFor(() => expect(reads).toBe(2))
+    expect(screen.queryByText('Загружаем diff…')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Unified diff')).toBe(pre)
+    expect(toggle).toHaveFocus()
+    next.resolve(new Response('+second\n'))
+    await waitFor(() => expect(pre).toHaveTextContent('+second'))
+    expect(screen.getByRole('button', { name: 'Свернуть diff' })).toBe(toggle)
+    expect(pre).not.toHaveClass('max-h-96')
+  })
+
+  it('новая версия перечитывает отчёт проверок, не убирая таблицу с экрана', async () => {
+    const api = fakeApi()
+    const next = deferred<Response>()
+    let reads = 0
+    const report = (commit: string) => Response.json({
+      task_id: 'tsk_105', commit_sha: commit, spec_hash: null, suite_hash: null,
+      checks: [{ command: 'npm test', exit_code: 0, duration_ms: 1000, artifact_urls: [] }],
+    })
+    api.on('GET /api/tasks/tsk_105/checks', () => (++reads === 1 ? report('d'.repeat(40)) : next.promise))
+    const view = renderCard()
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Проверки' }))
+    const table = await screen.findByRole('table', { name: 'Результаты проверок' })
+    view.rerender(<TaskCard task={{ ...tsk105, version: tsk105.version + 1 }} participant={maria} run={direct} onRefresh={vi.fn()} />)
+    await waitFor(() => expect(reads).toBe(2))
+    expect(screen.queryByText('Загрузка…')).not.toBeInTheDocument()
+    expect(screen.getByRole('table', { name: 'Результаты проверок' })).toBe(table)
+    next.resolve(report('e'.repeat(40)))
+    await waitFor(() => expect(screen.getByText('e'.repeat(40))).toBeInTheDocument())
+  })
+})
+
 describe('История решений', () => {
   const many: DecisionRecord[] = Array.from({ length: 30 }, (_, index) => ({
     decision_id: `dec_${index}`,
