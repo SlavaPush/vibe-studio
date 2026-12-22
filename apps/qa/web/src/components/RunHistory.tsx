@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { ENVIRONMENTS, type Overview, type Run, type Task, type RunStatus } from '@/api/types'
 import { Icon, type IconName } from '@/components/Icon'
 import { showAfter, showTarget } from '@/lib/focus'
@@ -12,7 +12,7 @@ export function BuildLink({ sha }: { sha: string }) {
     <a href={href} className="inline-action" title={sha} aria-label={`Все запуски сборки ${shortSha(sha)}`}
       onClick={(event) => {
         event.currentTarget.closest('dialog')?.close()
-        if (window.location.hash === href) showTarget(document.getElementById('runs-title'))
+        if (window.location.hash === href) showTarget(document.getElementById('build-record'))
       }}>
       <code>{shortSha(sha)}</code>
     </a>
@@ -135,19 +135,40 @@ export function OverviewFilters({ data, choose, ...props }: Controls) {
 
 interface RunsProps extends Controls {
   name: (run: Run) => string
-  build?: string
   selection: ReturnType<typeof runSelection>
 }
 
-export function RunHistory({ data, name, choose, build, selection, ...props }: RunsProps) {
+interface RowReturn {
+  href: string
+  top: number
+}
+
+function rememberRow(event: MouseEvent<HTMLAnchorElement>) {
+  if (event.button || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
+  const row: RowReturn = { href: event.currentTarget.getAttribute('href')!, top: event.currentTarget.getBoundingClientRect().top }
+  window.history.replaceState({ ...window.history.state, row }, '')
+}
+
+export function RunHistory({ data, name, choose, selection, ...props }: RunsProps) {
   const { filters, setFilters } = props
   const { runs, now } = data
   const { scope, shown, start, end } = selection
   const title = useRef<HTMLHeadingElement>(null)
   const counts = useRef<HTMLDivElement>(null)
+  const [back] = useState<RowReturn | undefined>(() => window.history.state?.row)
+  const [origin] = useState(filters)
+  const lost = !!back && origin === filters && !shown.some((run) => runPath(run) === back.href)
   useLayoutEffect(() => {
-    if (build && filters.sha === build) showTarget(title.current)
-  }, [build, filters.sha])
+    if (!back) return
+    window.history.replaceState({ ...window.history.state, row: undefined }, '')
+    const link = [...document.querySelectorAll<HTMLAnchorElement>('#rows a.rowlink')].find((item) => item.getAttribute('href') === back.href)
+    if (!link) {
+      showTarget(title.current)
+      return
+    }
+    showTarget(link)
+    document.documentElement.scrollTop += link.getBoundingClientRect().top - back.top
+  }, [back])
   const first = runs.at(-1)
   const last = runs[0]
   const loaded = first && last ? range(Date.parse(first.created_at), Date.parse(last.created_at)) : null
@@ -164,6 +185,7 @@ export function RunHistory({ data, name, choose, build, selection, ...props }: R
         </span></span>
         {loaded && <span>Загружено {runs.length} · {loaded}</span>}
       </div>
+      {lost && <p className="hint" role="status">Запуска, который вы открывали, нет в списке: он не подходит под фильтры или больше не загружен.</p>}
       <div className="filters" role="group" aria-label="Фильтры истории">
         <Filter {...props} field="status" icon="filter" label="Состояние запуска" options={{ '': 'Все', ...statuses }} />
         <Filter {...props} field="result" icon="report" label="Результат" options={{ '': 'Все', ...outcomes }} />
@@ -210,7 +232,7 @@ export function RunHistory({ data, name, choose, build, selection, ...props }: R
               {shown.map((run) => (
                 <tr key={run.id}>
                   <th scope="row">
-                    <a className="rowlink" href={runPath(run)} title={`${run.initiator.display_name} · ${shortSha(run.target.commit_sha)} · ${formatTime(run.created_at)}`}>
+                    <a className="rowlink" href={runPath(run)} onClick={rememberRow} title={`${run.initiator.display_name} · ${shortSha(run.target.commit_sha)} · ${formatTime(run.created_at)}`}>
                       {name(run)}
                     </a>
                   </th>

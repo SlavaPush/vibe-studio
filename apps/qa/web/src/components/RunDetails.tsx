@@ -10,6 +10,7 @@ import type { CardData } from '@/components/TaskCard'
 import { TestPublication } from '@/components/TestPublication'
 import { CopyLine, Dialog, PageTitle } from '@/components/Workspace'
 import { attemptFailure, reasonText, waitingReason } from '@/lib/describe'
+import { showAfter } from '@/lib/focus'
 import { runPath, taskPath, taskTitle, utcTime } from '@/lib/history'
 import {
   ATTEMPT_CATEGORY, ATTEMPT_RESULT, ATTEMPT_STATUS, CONCLUSION, OBSERVATION_PHASE, RUN_STATUS, SCENARIO_RESULT,
@@ -268,7 +269,12 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
             <div><dt>Последний замер</dt><dd>{observed?.commit ? <code>{shortSha(observed.commit)}</code> : 'Нет данных'}</dd></div>
           </dl>
           <VersionDialog run={run} />
-          <a href={taskPath(task.id)} className="textlink">Задача и все запуски<Icon name="next" /></a>
+          <a href={taskPath(task.id)} className="textlink" onClick={(event) => {
+            if (event.button || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
+            event.preventDefault()
+            window.location.hash = taskPath(task.id)
+            window.history.replaceState({ ...window.history.state, section: 'runs' }, '')
+          }}>Задача и все запуски<Icon name="next" /></a>
           {related.map((item) => (
             <a href={runPath(item)} className="textlink" key={item.id}>
               {item.id === run.source_run_id ? 'Исходный запуск' : 'Повтор'} · {formatTime(item.created_at)}<Icon name="next" />
@@ -283,10 +289,8 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
             </div>
           )}
           {writable && (
-            <RunCancel run={run} me={me} compact onRefresh={() => onChanged('')} onDone={() => {
-              document.querySelector('h1')?.focus()
-              onChanged('Отмена запуска принята.')
-            }} />
+            <RunCancel run={run} me={me} compact onRefresh={() => onChanged('')}
+              onDone={() => showAfter(() => document.querySelector('h1'), () => onChanged('Отмена запуска принята.'))} />
           )}
         </aside>
       </div>

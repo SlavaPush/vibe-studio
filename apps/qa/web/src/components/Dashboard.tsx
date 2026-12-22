@@ -319,7 +319,7 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
               <Sample data={data} name={name} />
             </div>
             <Attention data={data} name={name} />
-            <RunHistory data={data} filters={filters} setFilters={setFilters} name={name} choose={choose} selection={selection} build={build} />
+            <RunHistory data={data} filters={filters} setFilters={setFilters} name={name} choose={choose} selection={selection} />
             <Runner data={data} name={name}><Limits overview={data.overview} /></Runner>
           </div>
           <TaskHistory {...data} />

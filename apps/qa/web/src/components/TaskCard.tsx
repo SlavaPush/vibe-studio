@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { decideTask, getOverview, getTask, listPlans, listRuns, listTests } from '@/api/client'
 import type {
   Actor,
@@ -36,7 +36,7 @@ import {
   formatTime,
   shortSha,
 } from '@/lib/labels'
-import { showTarget } from '@/lib/focus'
+import { showAfter, showTarget } from '@/lib/focus'
 import { canCancelTask, isAuthor, taskCancelPossible } from '@/lib/permissions'
 import { runPath, taskPath, taskTitle } from '@/lib/history'
 import type { StreamSession, StreamState } from '@/lib/stream'
@@ -157,9 +157,10 @@ function SimpleDecision({ task, me, onDone, onRefresh, body, label, sending, don
   const decision = useAction<TaskDecision, Task>(`${body.action}:${task.id}`, (value) => decideTask(task.id, value), () => {
     if (body.action === 'approve' && window.location.hash === taskPath(task.id)
       && (controls.current?.contains(document.activeElement) || document.activeElement === document.body)) {
-      showTarget(document.getElementById('task-title'))
+      showAfter(() => document.getElementById('task-title'), () => onDone(done))
+    } else {
+      onDone(done)
     }
-    onDone(done)
   })
   const allowed = isAuthor(task, me)
   return (
@@ -448,10 +449,7 @@ function RunItem({ run, first, repeats, me, overview, tick, writable, onChanged,
         <RunCancel
           run={run}
           me={me}
-          onDone={() => {
-            showTarget(heading.current)
-            onChanged(`Отмена запуска ${run.id} принята.`)
-          }}
+          onDone={() => showAfter(() => heading.current, () => onChanged(`Отмена запуска ${run.id} принята.`))}
           onRefresh={() => onChanged('')}
         />
         <RunRepeat
@@ -558,6 +556,14 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
   useEffect(() => {
     known.current = data?.runs ?? []
   }, [data])
+  const loaded = data !== null
+  useLayoutEffect(() => {
+    if (!loaded || runId || window.history.state?.section !== 'runs') return
+    window.history.replaceState({ ...window.history.state, section: undefined }, '')
+    const title = document.getElementById('task-runs-title')
+    showTarget(title)
+    title?.scrollIntoView?.({ block: 'start' })
+  }, [loaded, runId])
   const changed = (message: string, created?: Run) => {
     if (created?.task_id === taskId) {
       live.setData((current) => {
@@ -696,17 +702,14 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
           <TaskCancel
             task={task}
             me={me}
-            onDone={() => {
-              showTarget(document.getElementById('task-title'))
-              changed('Отмена задачи принята.')
-            }}
+            onDone={() => showAfter(() => document.getElementById('task-title'), () => changed('Отмена задачи принята.'))}
             onRefresh={() => changed('')}
           />
         </fieldset>
       </Section>
       {task.kind === 'text' && <fieldset disabled={!writable}><PlanSection {...decisions} plans={plans} /></fieldset>}
       {task.kind === 'text' && <TestSection tests={tests} plans={plans} currentId={task.test_id} />}
-      <Section id="task-runs-title" title="Запуски">
+      <Section id="task-runs-title" title={`Запуски задачи «${taskTitle(task, overview)}»`}>
         {runs.length === 0 ? (
           <Muted>Запусков пока нет.</Muted>
         ) : (

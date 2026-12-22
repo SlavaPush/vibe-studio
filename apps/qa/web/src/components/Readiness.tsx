@@ -7,7 +7,7 @@ import { BuildLink, Conclusion, type FilterProps, type HistoryData } from '@/com
 import { ReportStatus } from '@/components/RunReport'
 import { Dialog } from '@/components/Workspace'
 import { attemptFailure, reasonText } from '@/lib/describe'
-import { showTarget } from '@/lib/focus'
+import { showAfter } from '@/lib/focus'
 import { periods, runPath, utcTime, type Filters } from '@/lib/history'
 import { formatTime, RUN_STATUS, shortSha } from '@/lib/labels'
 import {
@@ -269,8 +269,8 @@ export function Readiness({ data, selected, filters, setFilters, name, outdated 
   })
   const planFor = useRunPlans(rows[0]?.run, rows[1]?.run)
   const choose = (env: Filters['env']) => {
-    setFilters({ ...filters, env })
-    showTarget(document.getElementById('readiness'))
+    showAfter(() => document.getElementById('readiness-title'), () => setFilters({ ...filters, env }),
+      () => document.getElementById('readiness'))
   }
   return (
     <section className="panel pad readiness" id="readiness" aria-labelledby="readiness-title" tabIndex={-1}>
