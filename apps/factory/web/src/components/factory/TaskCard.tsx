@@ -195,7 +195,7 @@ export function TaskCard({
         <div>
           <h1 id="task-heading" tabIndex={-1}>{task.title}</h1>
           <div className="meta">
-            <Icon name="user" /><span>Автор задачи — <bdi>{task.owner_name}</bdi></span>
+            <Icon name="user" /><span>Заказчик — <bdi>{task.owner_name}</bdi></span>
             <span>Поставлена <time dateTime={task.created_at}>{formatDateTime(task.created_at)}</time></span>
             <TaskHistoryDialog task={task} releases={releases} />
           </div>

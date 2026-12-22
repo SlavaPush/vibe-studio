@@ -418,5 +418,12 @@ function DecisionEvent({ event, decisions }: { event: TaskEvent; decisions: Deci
   const record = decisions.find((item) => item.decision_id === event.payload.decision_id)
   return record
     ? <RecordedDecision record={record} />
-    : <span>{describeEvent(event).text}. Нет данных об участнике и времени решения.</span>
+    : (
+        <span className="flex flex-wrap gap-x-3 gap-y-1">
+          <span className="text-muted-foreground">
+            <time dateTime={event.timestamp}>{formatDateTime(event.timestamp)}</time>
+          </span>
+          <span>{describeEvent(event).text}. Время события; записи решения нет, участник неизвестен.</span>
+        </span>
+      )
 }

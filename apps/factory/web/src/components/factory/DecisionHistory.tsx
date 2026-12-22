@@ -17,7 +17,7 @@ export function TaskHistoryDialog({ task, releases }: { task: Task; releases: Re
       <DialogContent className="max-h-[85svh] overflow-y-auto sm:max-w-2xl max-sm:max-w-full max-sm:rounded-none">
         <DialogTitle>История решений</DialogTitle>
         <DialogDescription>
-          Задача «{task.title}». Автор и решения участников по времени, сначала ранние.
+          Задача «{task.title}». Постановка задачи и решения участников по времени, сначала ранние.
         </DialogDescription>
         <TaskHistory task={task} releases={releases} />
         <DialogClose className="btn">Закрыть</DialogClose>
@@ -69,7 +69,7 @@ export function TaskHistory({ task, releases }: { task: Task; releases: ReleaseC
     .map((item) => ({ item, origin: originDecision(item, releases) }))
   return (
     <section aria-label="История решений" className="grid gap-3 text-sm">
-      <div>Автор задачи · <AuthorTime name={task.owner_name} at={task.created_at} /></div>
+      <div>Задача поставлена · заказчик <AuthorTime name={task.owner_name} at={task.created_at} /></div>
       {entries.length ? (
         <ol className="grid gap-2">
           {entries.map(({ record, release }) => (

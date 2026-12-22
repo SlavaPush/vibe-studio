@@ -687,7 +687,8 @@ describe('TaskCard: вкладки', () => {
     fireEvent.click(trigger)
     expect(await screen.findByRole('dialog', { name: 'История решений' })).toBeInTheDocument()
     const history = () => screen.getByRole('region', { name: 'История решений' })
-    expect(history()).toHaveTextContent(/Автор задачи · Мария · 23 октября 2026, 09:00 UTC/)
+    expect(history()).toHaveTextContent(/Задача поставлена · заказчик Мария · 23 октября 2026, 09:00 UTC/)
+    expect(screen.getByText('Заказчик —', { exact: false })).toHaveTextContent('Заказчик — Мария')
     expect(history().querySelector('time')).toHaveAttribute('datetime', developing.created_at)
     const records = within(history()).getAllByRole('listitem')
     expect(records).toHaveLength(3)
@@ -728,6 +729,18 @@ describe('TaskCard: вкладки', () => {
     fireEvent.click(screen.getByRole('button', { name: 'История решений' }))
     const history = screen.getByRole('region', { name: 'История решений' })
     expect(within(history).getAllByRole('listitem')).toHaveLength(1)
+  })
+
+  it('событие решения без записи показывает время события и не придумывает участника', () => {
+    renderCard(admin)
+    openTab('Ход работы')
+    const event = { ...taskEvent(developing.id, 'decision_recorded', { decision: 'cancel', decision_id: 'dec_missing', participant_id: maria.id }), timestamp: '2026-10-23T11:05:00Z' }
+    act(() => FakeEventSource.last('/api/tasks/tsk_101/events').emit(event))
+    const row = within(screen.getByRole('region', { name: 'Лента событий' })).getByRole('listitem')
+    expect(row.querySelector('time')).toHaveAttribute('datetime', '2026-10-23T11:05:00Z')
+    expect(row).toHaveTextContent(/23 октября 2026, 11:05 UTC/)
+    expect(row).toHaveTextContent('Время события; записи решения нет, участник неизвестен.')
+    expect(row).not.toHaveTextContent(maria.display_name)
   })
 
   it('требования показывают план реализации, а карточка — оценку стоимости без профиля', () => {
@@ -1176,7 +1189,7 @@ describe('ReleaseQueue', () => {
     }
     renderQueue(maria, [similar, linked, original])
     const queue = screen.getByRole('region', { name: 'Очередь выпуска' })
-    expect(queue).toHaveTextContent(/Автор задачиМария · .*09:00 UTC/)
+    expect(queue).toHaveTextContent(/ЗаказчикМария · .*09:00 UTC/)
     expect(queue).toHaveTextContent(/Требования утверждены · Мария · .*09:20 UTC/)
     expect(queue).toHaveTextContent(/Запрошен откат · Другой участник · .*10:12 UTC/)
     expect(queue).not.toHaveTextContent('Другая запись')

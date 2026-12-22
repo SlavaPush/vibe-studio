@@ -278,8 +278,8 @@ function ReleaseItem({
         )}
       </div>
       <dl className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[auto_minmax(0,1fr)]">
-        <dt className="text-muted-foreground">Автор задачи</dt>
-        <dd>{task ? <AuthorTime name={task.owner_name} at={task.created_at} /> : 'Нет данных об авторе задачи.'}</dd>
+        <dt className="text-muted-foreground">Заказчик</dt>
+        <dd>{task ? <AuthorTime name={task.owner_name} at={task.created_at} /> : 'Нет данных о заказчике.'}</dd>
         {task && <Decisions title="Решения по задаче" records={task.decisions} />}
         {release.origin !== 'task' && (
           <>

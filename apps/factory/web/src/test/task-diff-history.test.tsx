@@ -157,7 +157,7 @@ describe('История решений', () => {
     renderCard({ ...tsk105, decisions: many })
     fireEvent.click(screen.getByRole('button', { name: 'История решений' }))
     const dialog = screen.getByRole('dialog', { name: 'История решений' })
-    expect(dialog).toHaveAccessibleDescription('Задача «Подсказка при выборе модели». Автор и решения участников по времени, сначала ранние.')
+    expect(dialog).toHaveAccessibleDescription('Задача «Подсказка при выборе модели». Постановка задачи и решения участников по времени, сначала ранние.')
     const times = within(dialog).getAllByRole('listitem').map((item) => item.querySelector('time')?.getAttribute('datetime') ?? '')
     expect(times).toHaveLength(30)
     expect([...times].sort()).toEqual(times)
