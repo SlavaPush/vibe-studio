@@ -17,7 +17,7 @@ from psycopg.types.json import Jsonb
 from apps.qa.changes import reader
 from apps.qa.changes.reader import ChangesError
 from apps.qa.changes.rules import select_checks
-from app import actions, explain, model_calls, publisher, queries
+from app import actions, explain, github, model_calls, publisher, queries
 from app.db import access_timeout, many, one
 from app.errors import Error
 from app.schemas import Plan
@@ -227,13 +227,15 @@ def prepare(context, target, test_sha):
 
 
 class Context:
-    def __init__(self, dsn, repositories, source, transport, publishing=None):
+    def __init__(self, dsn, repositories, source, transport, publishing=None, github=None):
         self.dsn = dsn
         self.repositories = repositories
         self.source = source
         self.transport = transport
         self.publishing = publishing
+        self.github = github
         self.deferred = {}
+        self.refreshed = {}
         self.mode = "mock" if isinstance(transport, httpx.MockTransport) else "live"
 
 
@@ -510,6 +512,26 @@ async def previews(context):
         print(f"Ошибка подготовки просмотров публикации: {type(error).__name__}", file=sys.stderr)
 
 
+async def publications(context):
+    try:
+        async with await connect(context.dsn) as conn:
+            for publication_id in await publisher.pending(conn):
+                try:
+                    await publisher.process(conn, context, publication_id)
+                except Error as error:
+                    print(f"Публикация {publication_id} отложена: {error.code}.", file=sys.stderr)
+                    if error.code == "access_unavailable":
+                        return
+                except github.Unavailable:
+                    print(f"Публикация {publication_id} отложена: GitHub не ответил.", file=sys.stderr)
+                except Exception as error:
+                    print(f"Публикация {publication_id} отложена: {type(error).__name__}.", file=sys.stderr)
+                if conn.broken:
+                    return
+    except Exception as error:
+        print(f"Ошибка обработки публикаций: {type(error).__name__}", file=sys.stderr)
+
+
 async def serve(context, stop: asyncio.Event):
     async with await connect(context.dsn) as conn:
         if not (await one(conn, "SELECT pg_try_advisory_lock(hashtext('qa.planner')) AS free"))["free"]:
@@ -518,6 +540,7 @@ async def serve(context, stop: asyncio.Event):
         jobs = {}
         explaining = {}
         previewing = None
+        sending = None
         next_check = 0
         loop = asyncio.get_running_loop()
         try:
@@ -530,6 +553,8 @@ async def serve(context, stop: asyncio.Event):
                         await finish_cancellations(conn)
                         if context.publishing and (previewing is None or previewing.done()):
                             previewing = asyncio.create_task(previews(context))
+                        if sending is None or sending.done():
+                            sending = asyncio.create_task(publications(context))
                         next_check = loop.time() + CHECK_SECONDS
                     await renew(conn, jobs)
                     for task_id in [key for key, (_, running) in jobs.items() if running.done()]:
@@ -552,7 +577,8 @@ async def serve(context, stop: asyncio.Event):
                 except TimeoutError:
                     pass
         finally:
-            running = [task for _, task in jobs.values()] + list(explaining.values()) + ([previewing] if previewing else [])
+            running = [task for _, task in jobs.values()] + list(explaining.values()) + [
+                task for task in (previewing, sending) if task]
             for task in running:
                 task.cancel()
             await asyncio.gather(*running, return_exceptions=True)
