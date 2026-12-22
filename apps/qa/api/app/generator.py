@@ -61,29 +61,56 @@ DESCRIPTIONS = {
     "text": "точный текст элемента равен expected из data; у combobox это подпись выбранного пункта.",
     "value": "значение поля ввода равно expected из data.",
     "checked": "переключатель выбран, если expected = true.",
-    "optionsEqualCatalog": "группа «Текстовые модели» в combobox «Модель» совпадает с GET /api/models.",
+    "optionsEqualCatalog": "группа «Текстовые модели» в combobox «Модель» совпадает с GET /api/models той же загрузки "
+                           "страницы.",
 }
+FIELDS = ("target", "value", "option", "key", "expected", "criterion")
+ROLE_RULE = "Операция с ролью target вне её списка отклоняется: выбранный пункт combobox проверяет text, а не value."
+ELEMENT_RULE = "Элемент задаётся role и точным name. Если name повторяется, scope перечисляет родительские области."
+SEND_RULE = "Отправка сообщения запрещена."
+PERSIST_RULE = (
+    "Сохранение состояния проверяется так: если исходное значение есть в data, проверить исходное значение до "
+    "изменения, иначе не добавлять эту проверку; изменить значение на другое значение, проверить значение до reload, "
+    "reload, проверить установленное значение после reload. Проверка до reload и проверка после reload совпадают: это "
+    "одна и та же операция утверждения. После reload значение не устанавливается заново."
+)
+SHARED_RULES = (ROLE_RULE, ELEMENT_RULE, SEND_RULE, PERSIST_RULE)
+
+
+def roles(action):
+    allowed = protocol.ACTIONS[action][1]
+    return f" Роль target: {', '.join(allowed)}." if allowed else ""
+
+
 OPERATIONS = tuple(
-    f"{action}: {text}" + (f" Роль target: {', '.join(protocol.ACTIONS[action][1])}." if protocol.ACTIONS[action][1] else "")
+    f"{action}: {text} Поля: {', '.join(protocol.ACTIONS[action][0]) or 'нет'}.{roles(action)}"
     for action, text in DESCRIPTIONS.items()
 ) + (
-    "Операция с ролью target вне её списка отклоняется: выбранный пункт combobox проверяет text, а не value.",
-    "Элемент задаётся role и точным name. Если name повторяется, scope перечисляет родительские области.",
-    "У каждого утверждения criterion равен id критерия. Отправка сообщения запрещена.",
-    "Сохранение состояния проверяется так: проверить исходное значение, изменить его, проверить, reload, проверить снова.",
+    "Поля, которых нет в списке полей операции, равны null. Непустое поле вне списка отклоняется.",
+    f"Утверждения: {', '.join(protocol.ASSERTIONS)}. Только у утверждения есть поле criterion, оно равно id критерия. "
+    f"Действия {', '.join(action for action in protocol.ACTIONS if action not in protocol.ASSERTIONS)} не имеют "
+    "criterion.",
+    *SHARED_RULES,
 )
+ARGUMENTS = {"assertion": "id утверждения a<номер шага>", "criterion": "id критерия", "target": "target",
+             "value": "value", "option": "option", "key": "key", "expected": "expected"}
+METHODS = tuple(
+    f"chat.{files.METHODS[action][0]}({', '.join(ARGUMENTS[name] for name in files.METHODS[action][1])}): "
+    f"операция {action}, {text}{roles(action)}"
+    for action, text in DESCRIPTIONS.items()
+) + SHARED_RULES
 RESEARCH_PROMPT = """Ты предлагаешь последовательность операций для исследования интерфейса чата vibe-chat в QA Studio.
 Верни один объект по схеме. operations содержит от 1 до 20 операций из списка operations, первая операция open.
 Роль target каждой операции входит в список ролей этой операции из operations.
 Используй только роли и точные имена элементов из product и clarification.elements. Значения value, option и
-expected для text и value бери только из data. Поля, которые не нужны операции, равны null. scope пуст, если имя
+expected для text и value бери только из data. Поля, которых нет в списке полей операции, равны null. scope пуст, если имя
 элемента уникально. Ожидаемый результат бери только из criteria, а не из наблюдений. Последовательность выполняет
 ключевое действие каждого критерия и после него проверяет ожидаемый результат.
 Если clarification не равно null, операция clarification.operation не выполнена по причине clarification.reason.
 Операции до неё уже выполнены. Тогда верни операции, которые заменяют её и все следующие шаги, с уточнённой областью
 scope или другим элементом из clarification.candidates и clarification.elements. Не повторяй open и выполненные
 операции. Если previous не равно null, предыдущая попытка отклонена по указанной причине: исправь
-последовательность."""
+последовательность. Причина отклонения перечисляет нарушения через «; »: исправь каждое из них."""
 UNSAFE = ("Файл, утверждения или подтверждённый критерий содержат данные, похожие на ключ, учётные данные или путь "
           "на машине. Сверка моделью не выполнялась.")
 SCHEMA = {
@@ -100,16 +127,17 @@ SCHEMA = {
     },
 }
 PROMPT = """Ты независимо сверяешь файл теста Playwright для чата vibe-chat с подтверждёнными критериями QA Studio.
-Данные содержат только file с текстом теста и criteria с подтверждёнными критериями. Других сведений нет.
-Методы объекта chat задаёт доверенная фикстура: open открывает чат и ждёт сеанс и каталог моделей, reload обновляет
-вкладку и ждёт то же, click, fill, press и select выполняют действие над единственным элементом с указанной ролью и
-точным именем, expectVisible, expectHidden, expectText, expectValue, expectChecked и expectOptionsEqualCatalog проверяют
-элемент. Первый аргумент утверждения равен номеру шага, второй равен id критерия. expectOptionsEqualCatalog сравнивает
-группу «Текстовые модели» с ответом GET /api/models той же загрузки страницы.
+Данные содержат только file с текстом теста, criteria с подтверждёнными критериями, data со значениями плана и methods
+с правилами методов объекта chat. Других сведений нет. Имя ключа data в критерии означает значение этого ключа.
+Методы объекта chat задаёт доверенная фикстура. Каждая строка methods называет метод, его аргументы, операцию
+исследования, которую он выполняет, и допустимые роли target. По этим же правилам создан файл: не требуй метод,
+роль или проверку, которые правила methods запрещают или не требуют.
+До сверки код проверил структуру файла: ключевое действие критерия и утверждение после него, значения из data, а для
+сохранения состояния reload, известное исходное значение, отличие установленного значения от исходного, одинаковую
+проверку до и после reload и отсутствие повторной установки после reload.
 Для каждого критерия из criteria верни id, checked и короткое reason. checked = true, только если тест выполняет
 ключевое действие критерия и после него проверяет ожидаемый результат именно того элемента и значения, которые указаны
-в критерии. Ожидание должно следовать из критерия, а не из наблюдения. Для сохранения состояния значение должно
-отличаться от исходного, проверяться до и после обновления вкладки и не устанавливаться заново после обновления.
+в критерии. Ожидание должно следовать из критерия, а не из наблюдения.
 accepted = true только при checked = true для всех критериев. reason объясняет решение по-русски."""
 
 
@@ -365,7 +393,8 @@ async def verify(conn, context, task_id, lease_no):
         """, (task.id, task.version)):
             await model_calls.fail(conn, task, "result_not_saved")
             return False
-        if unsafe(content.decode(errors="replace"), plan["criteria"], test["assertions"], test["observations"]):
+        if unsafe(content.decode(errors="replace"), plan["criteria"], plan["data"], test["assertions"],
+                  test["observations"]):
             decision = await record(conn, task, test, False, None, UNSAFE, None)
             await decide(conn, task, test["id"], decision, "Файл или критерий не прошли проверку безопасности.")
             return True
@@ -392,7 +421,9 @@ async def verify(conn, context, task_id, lease_no):
     try:
         await model_calls.call_model(
             conn, "verify", task_id, task.author.id, PROMPT, SCHEMA, MAX_TOKENS,
-            data={"file": content.decode(), "criteria": plan["criteria"]}, validate=answer_check(plan),
+            data={"file": content.decode(), "criteria": plan["criteria"], "data": plan["data"],
+                  "methods": list(METHODS)},
+            validate=answer_check(plan),
             transport=context.transport, version=task.version, guard=guard(context, lease_no, test["id"]), apply=apply,
         )
     except Error as exc:
@@ -406,24 +437,31 @@ async def verify(conn, context, task_id, lease_no):
     return True
 
 
-def operation_error(op, reason):
+def operation_error(op, reason, data):
     roles = protocol.ACTIONS[op["action"]][1]
     target = op.get("target")
     if reason == "invalid_role" and isinstance(target, dict) and target.get("role") not in roles:
         return f"{reason}: {op['action']} допускает роль target {', '.join(roles)}, получена {target.get('role')}"
+    if reason == "not_in_plan":
+        names = [name for name in ("value", "option") if name in op]
+        names += ["expected"] if op["action"] in ("text", "value") else []
+        missing = [name for name in names if op[name] not in data]
+        if missing:
+            return f"{reason}: {missing[0]} «{op[missing[0]]}» нет в data плана"
     return reason
 
 
-def sequence_error(steps, plan, task_id):
+def sequence_errors(steps, plan, task_id):
+    errors = []
     if len(steps) > protocol.LIMITS["operations"]:
-        return f"вместе с выполненными операциями больше {protocol.LIMITS['operations']} шагов"
+        errors.append(f"вместе с выполненными операциями больше {protocol.LIMITS['operations']} шагов")
     if any(op["action"] == "open" for op in steps[1:]):
-        return "open допускается только первым шагом, ответ на уточнение не повторяет open и выполненные операции"
+        errors.append("open допускается только первым шагом, ответ на уточнение не повторяет open и выполненные операции")
     try:
-        files.structure(steps, plan, files.assertions(steps), files.task_scenario(plan, task_id))
+        found = list(files.violations(steps, plan, files.assertions(steps), files.task_scenario(plan, task_id)))
     except files.Rejected as error:
-        return f"последовательность не проверяет критерий ({error.code}): {error}"
-    return None
+        found = [error]
+    return errors + [f"последовательность не проверяет критерий ({error.code}): {error}" for error in found]
 
 
 def operations_check(plan, task_id, prefix=()):
@@ -431,15 +469,15 @@ def operations_check(plan, task_id, prefix=()):
                             data=frozenset(plan["data"].values()))
 
     def normalize(answer):
-        result = []
+        result, errors = [], []
         for item in answer["operations"]:
             names = protocol.ACTIONS[item["action"]][0]
             op = {"action": item["action"]}
-            for name in ("target", "value", "option", "key", "expected", "criterion"):
+            for name in FIELDS:
                 if name in names:
                     op[name] = item[name]
                 elif item[name] is not None:
-                    raise ChangesError("invalid_response", f"лишнее поле {name} в операции {item['action']}")
+                    errors.append(f"лишнее поле {name} в операции {item['action']}")
             if isinstance(op.get("target"), dict):
                 target = {"role": op["target"]["role"], "name": op["target"]["name"]}
                 if op["target"]["scope"]:
@@ -447,13 +485,22 @@ def operations_check(plan, task_id, prefix=()):
                                        for level in op["target"]["scope"]]
                 op["target"] = target
             result.append(op)
-        if not 1 <= len(result) <= protocol.LIMITS["operations"]:
-            raise ChangesError("invalid_response", "число операций вне пределов")
+        valid = 1 <= len(result) <= protocol.LIMITS["operations"]
+        if not valid:
+            errors.append("число операций вне пределов")
+        rejected = {}
         for index, op in enumerate(result, 1):
             if reason := plan_error(op, known):
-                raise ChangesError("invalid_response", f"операция {index} отклонена: {operation_error(op, reason)}")
-        if reason := sequence_error([*prefix, *result], plan, task_id):
-            raise ChangesError("invalid_response", reason)
+                rejected.setdefault(operation_error(op, reason, known.data), []).append(str(index))
+        for reason, indexes in rejected.items():
+            numbers = ", ".join(indexes)
+            errors.append(f"операция {numbers} отклонена: {reason}" if len(indexes) == 1
+                          else f"операции {numbers} отклонены: {reason}")
+            valid = False
+        if valid:
+            errors += sequence_errors([*prefix, *result], plan, task_id)
+        if errors:
+            raise ChangesError("invalid_response", "; ".join(dict.fromkeys(model_calls.masked(item) for item in errors)))
         return result
 
     def check(answer):

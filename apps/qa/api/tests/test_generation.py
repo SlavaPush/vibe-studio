@@ -272,9 +272,11 @@ def test_five_sequences_are_generated_and_verified(user, db, e2e, case):
     assert [item["criterion_id"] for item in assertions] == [s["criterion"] for s in CASES[case]["steps"] if "criterion" in s]
     assert calls(db, task_id) == [("verify", "ok", None)]
     [request] = model.requests
-    assert set(request["data"]) == {"file", "criteria"}
+    assert set(request["data"]) == {"file", "criteria", "data", "methods"}
     assert request["data"]["file"].encode() == content
     assert request["data"]["criteria"] == CASES[case]["criteria"]
+    assert request["data"]["data"] == CASES[case]["data"]
+    assert request["data"]["methods"] == list(generator.METHODS)
     for secret in ("Секретный текст задачи", "test-0123456789abcdef", "Неверное имя", "rsh_", task_id, user.me["display_name"]):
         assert secret not in request["raw"]
     assert db.execute("SELECT structure_ok, review_ok, call_id IS NOT NULL FROM qa.verifications WHERE task_id = %s",
