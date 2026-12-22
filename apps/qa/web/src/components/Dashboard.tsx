@@ -252,11 +252,12 @@ interface DashboardProps extends FilterProps, StreamSession {
   stream: StreamState
   onOpenTask: (task: Task) => void
   build?: string | null
+  arrival: number
   comparison: Comparison | null
   navigation: ComparisonNavigation
 }
 
-export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, filters, setFilters, build, comparison, navigation }: DashboardProps) {
+export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, filters, setFilters, build, arrival, comparison, navigation }: DashboardProps) {
   const live = useLive(loadDashboard, { path: '/api/events', memory, cursor: lastEventId, onState, checkSession })
   const [creating, setCreating] = useState(false)
   const [choosing, setChoosing] = useState(false)
@@ -286,7 +287,7 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
       {comparison && <BackLink />}
       <div className={comparison ? 'topline detail-title' : 'topline'}>
         <div>
-          <PageTitle key={comparison ? comparisonPath(comparison) : 'overview'} title={comparison ? 'Сравнение запусков' : 'Проверки'} />
+          <PageTitle key={comparison ? comparisonPath(comparison) : `overview:${arrival}`} title={comparison ? 'Сравнение запусков' : 'Проверки'} />
           {data && <div className="stamp">
             {comparison && sample && comparisonPath(sample) === comparisonPath(comparison) && 'Сохранённый образец · '}
             Обновлено · {updatedAt(data.now)}

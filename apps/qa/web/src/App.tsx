@@ -37,6 +37,8 @@ function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
   const [stream, setStream] = useState<StreamState>('connecting')
   const [filters, setFilters] = useState(defaultFilters)
   const [visit, setVisit] = useState<ComparisonView & { returning?: boolean }>()
+  const [linked, setLinked] = useState<string>()
+  const [arrival, setArrival] = useState(0)
   const build = buildFromPath(hash)
 
   if (visit && hash !== (visit.returning ? visit.pair : visit.report)) {
@@ -48,9 +50,19 @@ function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
   } else if (build && (filters.sha !== build || filters.period !== 'all' || filters.env || filters.status || filters.result)) {
     setFilters({ ...defaultFilters, period: 'all', sha: build })
   }
+  if (build && linked !== build) {
+    setLinked(build)
+  } else if (!build && linked) {
+    setLinked(undefined)
+    setFilters(defaultFilters)
+    setArrival(arrival + 1)
+  }
 
   const changeFilters = (next: Filters) => {
-    if (build) window.history.replaceState(window.history.state, '', '#/')
+    if (build) {
+      window.history.replaceState(window.history.state, '', '#/')
+      setLinked(undefined)
+    }
     setFilters(next)
   }
 
@@ -107,6 +119,7 @@ function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
             filters={filters}
             setFilters={changeFilters}
             build={build}
+            arrival={arrival}
             comparison={comparisonFromPath(hash)}
             navigation={{
               restore: visit?.returning ? visit : undefined,

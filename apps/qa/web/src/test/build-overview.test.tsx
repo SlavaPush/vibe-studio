@@ -373,6 +373,44 @@ describe('готовность сборки', () => {
   })
 })
 
+describe('переходы обзора', () => {
+  it.each(['ссылка в блоке сверки', 'ссылка в шапке', 'возврат браузера'])('уходит со ссылки по SHA в общий обзор без фильтра сборки: %s', async (way) => {
+    setup()
+    const user = userEvent.setup()
+    window.location.hash = '#/'
+    render(<App />)
+    await screen.findByRole('region', { name: 'Последние запуски' })
+    window.location.hash = buildPath('d'.repeat(40))
+    expect(await screen.findByLabelText('Наблюдавшаяся сборка')).toHaveValue('d'.repeat(40))
+    await screen.findByText('Сборки нет в текущих записях сред')
+    if (way === 'возврат браузера') window.history.back()
+    else await user.click(way === 'ссылка в шапке' ? screen.getByRole('link', { name: 'QA Studio' })
+      : screen.getByRole('link', { name: 'Открыть общий обзор' }))
+    await waitFor(() => expect(screen.getByLabelText('Наблюдавшаяся сборка')).toHaveValue(''))
+    expect(window.location.hash).toBe('#/')
+    expect(screen.getByLabelText('Период')).toHaveValue('day')
+    expect(screen.queryByText('Сборки нет в текущих записях сред')).toBeNull()
+    expect(screen.getByRole('heading', { level: 1, name: 'Проверки' })).toHaveFocus()
+  })
+
+  it('при смене фильтра на ссылке по SHA сохраняет сборку и фокус, а сброс возвращает фокус в свою группу', async () => {
+    const { b } = setup()
+    const user = userEvent.setup()
+    window.location.hash = buildPath(b.target.commit_sha)
+    render(<App />)
+    const env = await screen.findByLabelText('Среда')
+    await user.selectOptions(env, 'stage')
+    expect(window.location.hash).toBe('#/')
+    expect(env).toHaveFocus()
+    expect(screen.getByLabelText('Наблюдавшаяся сборка')).toHaveValue(b.target.commit_sha)
+    expect(screen.getByLabelText('Период')).toHaveValue('all')
+    await user.click(screen.getByRole('group', { name: 'Фильтры обзора и запусков' }).querySelector('button.textlink')!)
+    expect(screen.getByLabelText('Период')).toHaveFocus()
+    expect(screen.getByLabelText('Наблюдавшаяся сборка')).toHaveValue('')
+    expect(env).toHaveValue('')
+  })
+})
+
 describe('сравнение запусков', () => {
   it.each(['A', 'B'])('из отчёта %s возвращает к исходной строке, набору, раскрытым сценариям и ссылке', async (side) => {
     const { a, b } = setup()
