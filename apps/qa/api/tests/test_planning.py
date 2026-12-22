@@ -593,7 +593,7 @@ def test_migration_from_research_with_data(postgres):
                                       "SELECT count(*) FROM qa.explanations; "
                                       "SELECT count(*) FROM qa.previews; SELECT count(*) FROM qa.publications; "
                                       "SELECT count(*) FROM qa.publication_operations").split()
-        assert rows == ["{smoke,login}|t", "0011_publication_operations", "1", "verified|[]|t|t", "0", "0", "0", "0",
+        assert rows == ["{smoke,login}|t", "0012_rejection_detail", "1", "verified|[]|t|t", "0", "0", "0", "0",
                         "0", "0", "0"]
     finally:
         with registry.connect("postgres") as admin:

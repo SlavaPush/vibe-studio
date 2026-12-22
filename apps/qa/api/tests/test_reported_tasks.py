@@ -1,0 +1,333 @@
+import secrets
+
+import pytest
+from psycopg.types.json import Jsonb
+
+from access.tests import test_registry as registry
+from apps.qa.runner import protocol
+from app import generator, model_calls, queries
+from test_flow import advance, flow_repos, nullable
+from test_generation import Model, add_research, calls, op
+from test_planning import MODEL_QUESTION, QUESTION, create, decide, planning, repos, settled, stand, task_of, wait_for
+
+MODEL = {"role": "combobox", "name": "Модель"}
+HAIKU = "Claude Haiku 5.5"
+GENERAL = "Выбранная модель должна сохраниться после обновления вкладки. Проверка QA-4.6."
+NAMED = ("После выбора модели «Claude Haiku 5.5» и обновления вкладки в списке «Модель» должна остаться выбранной "
+         "«Claude Haiku 5.5». Исходное значение списка «Авто». Проверка QA-4.6.")
+EXACT = ("Выбери в списке «Модель» пункт «Claude Haiku 5.5» и обнови вкладку. После обновления текст списка «Модель» "
+         "должен быть «Claude Haiku 5.5». Исходный текст списка «Авто». Проверка QA-4.6.")
+TEXTS = {1: GENERAL, 2: GENERAL, 3: NAMED, 4: NAMED.replace("QA-4.6.", "QA-4.6, попытка 2."), 5: NAMED, 6: EXACT}
+MODEL_VALUE = "Какую текстовую модель выбрать в списке «Модель»? Укажите точную подпись пункта, кроме «Авто»."
+LIVE_SHA = "51ae144c024fff66367724a23139a862f2901f1d5a7e628390190231d6cba746"
+
+
+def criterion(cid, source, requirement, precondition, action, expected, scope):
+    return {"id": cid, "source": source, "requirement": requirement, "precondition": precondition, "action": action,
+            "expected": expected, "scope": scope}
+
+
+CRITERIA = {
+    1: criterion("model-reload-persist", "text", "Выбранная модель сохраняется после обновления вкладки",
+                 "Тестовый пользователь создан исполнителем и вошёл в чат. В GET /api/models есть текстовая модель с "
+                 "selectable = true",
+                 "Выбрать в списке «Модель» текстовую модель, отличную от «Авто», и перезагрузить ту же вкладку",
+                 "После восстановления сеанса и загрузки каталога в списке «Модель» выбрана та же текстовая модель",
+                 "Выбор модели после обновления вкладки"),
+    2: criterion("model-reload-keeps-selection", "catalog",
+                 "Выбранная текстовая модель сохраняется после обновления вкладки (QA-4.6)",
+                 "Тестовый пользователь создан исполнителем и вошёл в чат. В GET /api/models есть текстовая модель с "
+                 "selectable = true, отличная от «Авто»",
+                 "В выборе «Модель» выбрать текстовую модель, отличную от «Авто», и перезагрузить ту же вкладку",
+                 "После восстановления сеанса и загрузки каталога моделей в выборе «Модель» выбрана та же текстовая "
+                 "модель", "Выбранная модель после обновления вкладки"),
+    3: criterion("model-reload-haiku", "text",
+                 "После выбора модели «Claude Haiku 5.5» и обновления вкладки в списке «Модель» остаётся выбранной "
+                 "«Claude Haiku 5.5»",
+                 "Тестовый пользователь выполнил вход, в списке «Модель» выбрано исходное значение «Авто», в каталоге "
+                 "моделей есть «Claude Haiku 5.5»", "Выбрать в списке «Модель» пункт «Claude Haiku 5.5» и обновить вкладку",
+                 "После восстановления сеанса и загрузки каталога в списке «Модель» выбрана «Claude Haiku 5.5»",
+                 "Выбор модели в списке «Модель» после обновления вкладки"),
+    4: criterion("model-reload-haiku", "text",
+                 "После выбора модели «Claude Haiku 5.5» и обновления вкладки в списке «Модель» остаётся выбранной "
+                 "«Claude Haiku 5.5»",
+                 "Тестовый пользователь создан исполнителем и вошёл в чат. В списке «Модель» выбрано исходное значение "
+                 "«Авто». В GET /api/models есть текстовая модель «Claude Haiku 5.5» с selectable = true",
+                 "Выбрать в списке «Модель» пункт «Claude Haiku 5.5» и обновить ту же вкладку",
+                 "После восстановления сеанса и загрузки каталога в списке «Модель» выбрана «Claude Haiku 5.5»",
+                 "Выбор модели после обновления вкладки"),
+    5: criterion("model-reload-haiku", "text",
+                 "После выбора модели «Claude Haiku 5.5» и обновления вкладки в списке «Модель» остаётся выбранной "
+                 "«Claude Haiku 5.5»",
+                 "Тестовый пользователь создан исполнителем и вошёл в чат. Исходное значение списка «Модель» — «Авто». "
+                 "В списке доступна модель «Claude Haiku 5.5»",
+                 "Выбрать в списке «Модель» значение «Claude Haiku 5.5» и обновить вкладку",
+                 "После восстановления сеанса и загрузки каталога в списке «Модель» выбрана «Claude Haiku 5.5»",
+                 "Выбранная текстовая модель после обновления вкладки"),
+    6: criterion("model-reload-haiku", "text", "Выбранная модель «Claude Haiku 5.5» сохраняется после обновления вкладки",
+                 "Тестовый пользователь вошёл в чат, в списке «Модель» выбрано «Авто», в списке есть пункт "
+                 "«Claude Haiku 5.5»", "Выбрать в списке «Модель» пункт «Claude Haiku 5.5» и обновить вкладку",
+                 "После обновления вкладки текст списка «Модель» равен «Claude Haiku 5.5»", "Список «Модель», та же вкладка"),
+}
+DATA = {"model_label": HAIKU, "initial_model_label": "Авто"}
+CID = "model-reload-haiku"
+
+
+def checked(action, expected):
+    return op(action, MODEL, expected=expected, criterion=CID)
+
+
+STEPS = [op("open"), checked("text", "Авто"), op("select", MODEL, option=HAIKU), checked("text", HAIKU), op("reload"),
+         checked("text", HAIKU)]
+TRACE = [op("open"), checked("value", "Авто"), op("select", MODEL, option=HAIKU), checked("value", HAIKU), op("reload"),
+         checked("value", HAIKU)]
+GENERAL_FIRST = [op("open"), op("visible", MODEL, criterion="model-reload-keeps-selection"),
+                 op("optionsEqualCatalog", MODEL, criterion="model-reload-keeps-selection")]
+GENERAL_EXECUTED = [*GENERAL_FIRST[:2], op("open"), op("click", MODEL),
+                    op("optionsEqualCatalog", MODEL, criterion="model-reload-keeps-selection")]
+INVALID_ROLE = "операция 2 отклонена: invalid_role: value допускает роль target textbox, получена combobox"
+ACCEPT = {"accepted": True, "reason": "Тест проверяет выбранную модель до и после обновления вкладки.",
+          "criteria": [{"id": CID, "checked": True, "reason": "Значение проверено после reload."}]}
+
+
+def answer(steps):
+    return {"operations": [nullable(item) for item in steps]}
+
+
+def plan_answer(number, scenario="model-reload", data=None):
+    return {"kind": "plan", "question": None, "options": [], "scenario_id": scenario, "criteria": [CRITERIA[number]],
+            "data": [{"name": key, "value": value} for key, value in (data or {}).items()], "additions": []}
+
+
+def research_task(db, user, repos, number, data):
+    task_id = "tsk_" + secrets.token_hex(16)
+    target = registry.run("qa_runner", """
+        SELECT to_jsonb(c) FROM (SELECT environment, version_no, commit_sha, base_sha, release_ref
+                                 FROM environments.current() WHERE environment = 'demo-a') c
+    """)[0][0]
+    seq = registry.run("qa_runner", """
+        SELECT s.suspension_seq FROM qa.profiles p, access.account_status(p.account_id) s WHERE p.id = %s
+    """, (user.me["id"],))[0][0]
+    checks = [{"scenario_id": "smoke", "selection": "required", "reason": "Обязательный минимум.", "has_test": True},
+              {"scenario_id": "model-reload", "selection": "required", "reason": "Сценарий задачи.", "has_test": False}]
+    with db.transaction():
+        db.execute("""
+            INSERT INTO qa.tasks (id, author_id, author_name, suspension_seq, kind, text, target, mode, status, step,
+                                  plan_version)
+            VALUES (%s, %s, %s, %s, 'text', %s, %s, 'mock', 'generating', 'research', 1)
+        """, (task_id, user.me["id"], user.me["display_name"], seq, TEXTS[number], Jsonb(target)))
+        db.execute("""
+            INSERT INTO qa.plans (task_id, version, status, approved_by, approved_at, target, test_sha, rules_sha,
+                                  diff_known, criteria, checks, data)
+            VALUES (%s, 1, 'approved', %s, now(), %s, %s, %s, true, %s, %s, %s)
+        """, (task_id, Jsonb({"id": user.me["id"], "display_name": user.me["display_name"]}), Jsonb(target),
+              repos["sha"], "e" * 40, Jsonb([CRITERIA[number]]), Jsonb(checks), Jsonb(data)))
+    return task_id
+
+
+def details(db, task_id):
+    return db.execute("SELECT purpose, state, reason, detail FROM qa.model_calls WHERE task_id = %s ORDER BY id",
+                      (task_id,)).fetchall()
+
+
+def model_rows(db):
+    return db.execute("SELECT count(*) FROM qa.model_calls").fetchone()[0]
+
+
+@pytest.mark.parametrize("number,scenario", [(1, None), (2, "model-reload")])
+def test_general_text_asks_for_model_instead_of_empty_plan(user, db, repos, stand, number, scenario):
+    rules = [{"match": HAIKU, "answers": [{"answer": plan_answer(6, scenario, DATA)}]},
+             {"match": "выбранная модель должна сохраниться", "answers": [{"answer": plan_answer(number, scenario)}]}]
+    with planning(repos, rules):
+        task = wait_for(task_of(user, create(user, TEXTS[number], stand["version"])["id"]), settled)
+        assert (task["status"], task["plan_version"], task["question"]) == ("needs_input", None, MODEL_VALUE)
+        assert task["question"].count("?") == 1
+        decide(user, task, "answer", text=HAIKU)
+        answered = wait_for(task_of(user, task["id"]), settled)
+    assert answered["status"] == "awaiting_approval"
+    plan, = user.request("GET", f"/api/tasks/{task['id']}/plans")
+    assert plan["data"] == DATA
+    assert [row[:3] for row in details(db, task["id"])] == [("plan", "ok", None)] * 2
+
+
+@pytest.mark.parametrize("reply", ["guess", "question"])
+def test_ambiguous_model_task_gets_one_question(user, db, repos, stand, reply):
+    guess = plan_answer(2)
+    rules = [{"match": "сохранение модели", "answers": [{"answer": guess if reply == "guess" else QUESTION}]}]
+    with planning(repos, rules):
+        task = wait_for(task_of(user, create(user, "Проверь сохранение модели", stand["version"])["id"]), settled)
+    assert (task["status"], task["plan_version"]) == ("needs_input", None)
+    assert task["question"].count("?") == 1
+    if reply == "guess":
+        assert task["question"] == MODEL_QUESTION
+    assert user.request("GET", f"/api/tasks/{task['id']}/plans") == []
+
+
+def test_exact_text_gives_plan_with_data(user, db, repos, stand):
+    rules = [{"match": "выбери в списке", "answers": [{"answer": plan_answer(6, data=DATA)}]}]
+    with planning(repos, rules):
+        task = wait_for(task_of(user, create(user, EXACT, stand["version"])["id"]), settled)
+    assert (task["status"], task["question"]) == ("awaiting_approval", None)
+    plan, = user.request("GET", f"/api/tasks/{task['id']}/plans")
+    assert plan["criteria"] == [CRITERIA[6]] and plan["data"] == DATA
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_empty_plan_research_without_key_action_is_rejected(user, db, flow_repos, number):
+    first = [GENERAL_FIRST[0], *(item | {"criterion": CRITERIA[number]["id"]} for item in GENERAL_FIRST[1:])]
+    task_id = research_task(db, user, flow_repos, number, {})
+    model = Model(answer(first), answer(first))
+    assert advance(flow_repos, task_id, model)[:3] == ("failed", "research", "invalid_response")
+    rows = details(db, task_id)
+    assert [row[:3] for row in rows] == [("research", "failed", "invalid_response")] * 2
+    assert all(row[3].startswith("invalid_response: последовательность не проверяет критерий (") for row in rows)
+    assert db.execute("SELECT count(*) FROM qa.proposals WHERE task_id = %s", (task_id,)).fetchone() == (0,)
+
+
+def test_executed_research_with_second_open_keeps_generator_reason(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 2, {})
+    db.execute("UPDATE qa.tasks SET step = 'generate' WHERE id = %s", (task_id,))
+    research_id = add_research(db, task_id, GENERAL_EXECUTED, {})
+    assert advance(flow_repos, task_id)[:3] == ("failed", "generate", "generation_failed")
+    assert db.execute("SELECT rejection FROM qa.researches WHERE id = %s", (research_id,)).fetchone() == (
+        "invalid_steps: открыть чат можно только первым шагом",)
+
+
+@pytest.mark.parametrize("number", [3, 4, 5])
+def test_value_on_combobox_is_rejected_with_saved_reason(user, db, flow_repos, number):
+    task_id = research_task(db, user, flow_repos, number, DATA)
+    model = Model(answer(TRACE), answer(TRACE))
+    assert advance(flow_repos, task_id, model)[:3] == ("failed", "research", "invalid_response")
+    first, second = model.requests
+    assert "value: значение поля ввода равно expected из data. Роль target: textbox." in first["data"]["operations"]
+    assert f"Предыдущий ответ отклонён (invalid_response: {INVALID_ROLE})" in second["instructions"]
+    assert details(db, task_id) == [("research", "failed", "invalid_response", "invalid_response: " + INVALID_ROLE)] * 2
+    stored = " ".join(row[3] for row in details(db, task_id))
+    for text in (generator.RESEARCH_PROMPT.splitlines()[0], *generator.OPERATIONS, TEXTS[number], user.me["id"]):
+        assert text not in stored
+
+
+def generated(db, user, flow_repos, task_id, model):
+    assert advance(flow_repos, task_id, model)[:2] == ("generating", "research")
+    assert db.execute("SELECT operations FROM qa.proposals WHERE task_id = %s", (task_id,)).fetchone() == (STEPS,)
+    add_research(db, task_id, STEPS, {6: "Авто"})
+    assert advance(flow_repos, task_id, Model(ACCEPT))[:2] == ("ready", None)
+    task = user.request("GET", f"/api/tasks/{task_id}")
+    return task, db.execute("SELECT status, file_sha256 FROM qa.tests WHERE id = %s", (task["test_id"],)).fetchone()
+
+
+@pytest.mark.parametrize("number", [3, 4, 5])
+def test_answer_corrected_after_saved_reason_gives_test(user, db, flow_repos, number):
+    task_id = research_task(db, user, flow_repos, number, DATA)
+    task, test = generated(db, user, flow_repos, task_id, Model(answer(TRACE), answer(STEPS)))
+    assert test[0] == "verified"
+    assert calls(db, task_id) == [
+        ("research", "failed", "invalid_response"), ("research", "ok", None), ("verify", "ok", None)]
+    run = user.request("GET", f"/api/runs/{task['first_run_id']}")
+    user.request("POST", f"/api/runs/{run['id']}/cancel", {
+        "expected_version": run["version"], "idempotency_key": secrets.token_hex(8)})
+
+
+def test_exact_task_gives_live_test_and_replay_without_model(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 6, DATA)
+    task, test = generated(db, user, flow_repos, task_id, Model(answer(STEPS)))
+    assert test == ("verified", LIVE_SHA)
+    assert calls(db, task_id) == [("research", "ok", None), ("verify", "ok", None)]
+    before = model_rows(db)
+    run = user.request("GET", f"/api/runs/{task['first_run_id']}")
+    run = user.request("POST", f"/api/runs/{run['id']}/cancel", {
+        "expected_version": run["version"], "idempotency_key": secrets.token_hex(8)})
+    stage = registry.run("qa_runner", "SELECT version_no FROM environments.current() WHERE environment = 'stage'")[0][0]
+    replay = user.request("POST", f"/api/runs/{run['id']}/repeat", {
+        "environment": "stage", "version_no": stage, "expected_version": run["version"],
+        "idempotency_key": secrets.token_hex(8)}, status=201)
+    assert replay["source_run_id"] == run["id"] and replay["target"]["environment"] == "stage"
+    assert (replay["file_sha256"], replay["test_id"], replay["plan_version"]) == (LIVE_SHA, task["test_id"], 1)
+    assert model_rows(db) == before
+    user.request("POST", f"/api/runs/{replay['id']}/cancel", {
+        "expected_version": replay["version"], "idempotency_key": secrets.token_hex(8)})
+
+
+def running_clarification(db, task_id, index, number=1):
+    research_id = "rsh_" + secrets.token_hex(12)
+    db.execute("""
+        INSERT INTO qa.researches (id, task_id, plan_version, environment, target, status, proposal_id)
+        SELECT %s, id, plan_version, 'demo-a', target, 'running', (SELECT id FROM qa.proposals WHERE task_id = %s)
+        FROM qa.tasks WHERE id = %s
+    """, (research_id, task_id, task_id))
+    request = {"index": index, "operation": STEPS[index - 1], "reason": "ambiguous", "candidates": [], "elements": [],
+               "number": number}
+    db.execute("INSERT INTO qa.clarifications (research_id, number, request) VALUES (%s, %s, %s)",
+               (research_id, number, Jsonb(request)))
+    return research_id
+
+
+def close(db, task_id, research_id):
+    db.execute("UPDATE qa.researches SET status = 'cancelled', finished_at = now(), lease_until = NULL WHERE id = %s",
+               (research_id,))
+    db.execute("UPDATE qa.tasks SET status = 'cancelled' WHERE id = %s", (task_id,))
+
+
+def test_clarification_does_not_repeat_open(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 6, DATA)
+    restarted, replacement = answer(STEPS), answer(STEPS[2:])
+    model = Model(answer(STEPS), restarted, replacement)
+    advance(flow_repos, task_id, model)
+    research_id = running_clarification(db, task_id, 3)
+    assert advance(flow_repos, task_id, model)[:2] == ("generating", "research")
+    row = db.execute("SELECT status, operations FROM qa.clarifications WHERE research_id = %s",
+                     (research_id,)).fetchone()
+    assert row == ("answered", STEPS[2:])
+    rows = details(db, task_id)
+    assert [item[:3] for item in rows] == [("research", "ok", None), ("research", "failed", "invalid_response"),
+                                           ("research", "ok", None)]
+    assert rows[1][3] == ("invalid_response: open допускается только первым шагом, ответ на уточнение не повторяет "
+                          "open и выполненные операции")
+    assert model.requests[1]["data"]["clarification"]["index"] == 3
+    close(db, task_id, research_id)
+
+
+def test_second_clarification_counts_executed_operations(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 6, DATA)
+    model = Model(answer(STEPS), answer(STEPS[2:]), answer(STEPS[3:]))
+    advance(flow_repos, task_id, model)
+    research_id = running_clarification(db, task_id, 3)
+    advance(flow_repos, task_id, model)
+    db.execute("INSERT INTO qa.clarifications (research_id, number, request) VALUES (%s, 2, %s)", (research_id, Jsonb({
+        "index": 5, "operation": STEPS[3], "reason": "ambiguous", "candidates": [], "elements": [], "number": 2})))
+    assert advance(flow_repos, task_id, model)[:2] == ("generating", "research")
+    assert db.execute("SELECT status, operations FROM qa.clarifications WHERE research_id = %s AND number = 2",
+                      (research_id,)).fetchone() == ("answered", STEPS[3:])
+    close(db, task_id, research_id)
+
+
+def test_operation_list_follows_protocol_roles():
+    assert set(generator.DESCRIPTIONS) == set(protocol.ACTIONS)
+    for action, (_, roles) in protocol.ACTIONS.items():
+        line, = [item for item in generator.OPERATIONS if item.startswith(action + ":")]
+        if roles:
+            assert line.endswith(f" Роль target: {', '.join(roles)}.")
+    assert "combobox" not in protocol.ACTIONS["value"][1] and "combobox" in protocol.ACTIONS["text"][1]
+
+
+@pytest.mark.parametrize("message", [
+    "получена sk-" + "a" * 24, "получена user@example.com", "получена test-0123456789abcdef",
+    "путь /Users/owner/project", "ключ Bearer " + "b" * 20,
+])
+def test_saved_reason_is_masked(message):
+    assert model_calls.rejection("invalid_response", message) == "invalid_response: " + queries.REDACTED
+
+
+def test_saved_reason_is_short_and_plain():
+    assert model_calls.rejection("invalid_response", None) is None
+    text = model_calls.rejection("invalid_response", "строка\nс\x00управляющими " + "я" * 400)
+    assert len(text) == model_calls.DETAIL_LIMIT and text.endswith("…") and "\n" not in text and "\x00" not in text
+
+
+def test_unsafe_role_in_answer_is_not_stored(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 6, DATA)
+    forged = [*STEPS[:1], op("value", {"role": "owner@example.com", "name": "Модель"}, expected="Авто", criterion=CID)]
+    model = Model(answer(forged), answer(forged))
+    assert advance(flow_repos, task_id, model)[:3] == ("failed", "research", "invalid_response")
+    assert {row[3] for row in details(db, task_id)} == {"invalid_response: " + queries.REDACTED}
+    assert "owner@example.com" not in model.requests[1]["instructions"]

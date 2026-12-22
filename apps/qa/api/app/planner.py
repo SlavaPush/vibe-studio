@@ -51,6 +51,9 @@ MODEL_CHOICES = {
     ),
 }
 MODEL_QUESTION = "После какого действия проверять выбранную модель?"
+VALUE_WORDS = re.compile(r"\b(?:выб(?:ра|ер|ир)|ввод|введ|ввест|впис|набра|набер|переимен)")
+VALUE_QUESTION = "Какое точное значение выбрать или ввести в проверке?"
+MODEL_VALUE_QUESTION = "Какую текстовую модель выбрать в списке «Модель»? Укажите точную подпись пункта, кроме «Авто»."
 OPTION = re.compile(r"\b(?:перв|втор)|\b[12]\b")
 CHANGE_REASONS = (
     "commit_missing", "not_commit", "invalid_sha", "invalid_target", "catalog_missing", "catalog_invalid",
@@ -105,7 +108,8 @@ question = null и options пуст. criteria содержит от 1 до 5 к�
 критерия выбранного сценария каталога, которые проверяются операциями из operations.
 Критерий сохраняет названные автором границы. Не добавляй сетевые запросы, ответы ассистента, состояние сервера
 и другие следствия, которых автор не называл.
-data содержит синтетические значения для операций: вводимый текст, подпись пункта, ожидаемое значение. Имена в data
+data содержит синтетические значения для операций: вводимый текст, подпись пункта, ожидаемое значение. Если ключевое
+действие выбирает или вводит значение, которое автор не назвал, не придумывай его и не добавляй в data. Имена в data
 состоят из строчных латинских букв, цифр и _. Логины и пароли в data не добавляй: тестовых пользователей выдаёт
 исполнитель. scenario_id равен идентификатору сценария каталога с trigger = task или rules, который проверяет задача,
 либо null для нового сценария.
@@ -177,6 +181,9 @@ def interpret(answer, changes, candidates, task):
     if scenario in MODEL_CHOICES and set(MODEL_CHOICES) <= scenarios.keys() and not boundary_chosen(task):
         options = [plain(scenarios[name]["title"], VALUE_LIMIT) for name in MODEL_CHOICES]
         return {"kind": "question", "question": compose("question", MODEL_QUESTION, options)}
+    actions = " ".join(item["action"] for item in criteria).casefold()
+    if not any(data.values()) and VALUE_WORDS.search(actions):
+        return {"kind": "question", "question": MODEL_VALUE_QUESTION if "модел" in actions else VALUE_QUESTION}
     checks, blocks = selection["checks"], selection["blocks_if_missing"]
     if scenario is None:
         checks.insert(1, {"scenario_id": task.id, "selection": "required",

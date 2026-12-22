@@ -18,7 +18,7 @@ from apps.qa.runner import generate as files
 from apps.qa.runner import protocol
 from apps.qa.runner.research import CLARIFICATIONS, plan_error
 from app import actions, model_calls, planner, queries
-from app.db import access_timeout, one
+from app.db import access_timeout, many, one
 from app.errors import Error
 
 LEASE = "15 seconds"
@@ -49,31 +49,41 @@ RESEARCH_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["operations"],
     "properties": {"operations": {"type": "array", "items": OPERATION}},
 }
-OPERATIONS = (
-    "open: открыть чат и дождаться сеанса и каталога моделей; только первым шагом.",
-    "reload: обновить вкладку и дождаться того же.",
-    "click: нажать кнопку, переключатель, вкладку, ссылку, пункт списка или открыть combobox.",
-    "fill: ввести value из data в поле textbox.",
-    "press: нажать key Enter или Escape в поле «Название диалога».",
-    "select: выбрать в combobox пункт option из data по точной подписи.",
-    "visible, hidden: элемент есть или отсутствует на странице.",
-    "text: точный текст элемента равен expected из data.",
-    "value: значение поля равно expected из data.",
-    "checked: переключатель выбран, если expected = true.",
-    "optionsEqualCatalog: группа «Текстовые модели» в combobox «Модель» совпадает с GET /api/models.",
+DESCRIPTIONS = {
+    "open": "открыть чат и дождаться сеанса и каталога моделей; только первым шагом всей последовательности.",
+    "reload": "обновить вкладку и дождаться того же.",
+    "click": "нажать кнопку, переключатель, вкладку, ссылку, пункт списка или открыть combobox.",
+    "fill": "ввести value из data в поле.",
+    "press": "нажать key Enter или Escape в поле «Название диалога».",
+    "select": "выбрать в combobox пункт option из data по точной подписи.",
+    "visible": "элемент есть на странице.",
+    "hidden": "элемент отсутствует на странице.",
+    "text": "точный текст элемента равен expected из data; у combobox это подпись выбранного пункта.",
+    "value": "значение поля ввода равно expected из data.",
+    "checked": "переключатель выбран, если expected = true.",
+    "optionsEqualCatalog": "группа «Текстовые модели» в combobox «Модель» совпадает с GET /api/models.",
+}
+OPERATIONS = tuple(
+    f"{action}: {text}" + (f" Роль target: {', '.join(protocol.ACTIONS[action][1])}." if protocol.ACTIONS[action][1] else "")
+    for action, text in DESCRIPTIONS.items()
+) + (
+    "Операция с ролью target вне её списка отклоняется: выбранный пункт combobox проверяет text, а не value.",
     "Элемент задаётся role и точным name. Если name повторяется, scope перечисляет родительские области.",
     "У каждого утверждения criterion равен id критерия. Отправка сообщения запрещена.",
     "Сохранение состояния проверяется так: проверить исходное значение, изменить его, проверить, reload, проверить снова.",
 )
 RESEARCH_PROMPT = """Ты предлагаешь последовательность операций для исследования интерфейса чата vibe-chat в QA Studio.
 Верни один объект по схеме. operations содержит от 1 до 20 операций из списка operations, первая операция open.
+Роль target каждой операции входит в список ролей этой операции из operations.
 Используй только роли и точные имена элементов из product и clarification.elements. Значения value, option и
 expected для text и value бери только из data. Поля, которые не нужны операции, равны null. scope пуст, если имя
-элемента уникально. Ожидаемый результат бери только из criteria, а не из наблюдений.
+элемента уникально. Ожидаемый результат бери только из criteria, а не из наблюдений. Последовательность выполняет
+ключевое действие каждого критерия и после него проверяет ожидаемый результат.
 Если clarification не равно null, операция clarification.operation не выполнена по причине clarification.reason.
-Тогда верни операции, которые заменяют её и все следующие шаги, с уточнённой областью scope или другим элементом из
-clarification.candidates и clarification.elements. Если previous не равно null, предыдущая попытка отклонена по
-указанной причине: исправь последовательность."""
+Операции до неё уже выполнены. Тогда верни операции, которые заменяют её и все следующие шаги, с уточнённой областью
+scope или другим элементом из clarification.candidates и clarification.elements. Не повторяй open и выполненные
+операции. Если previous не равно null, предыдущая попытка отклонена по указанной причине: исправь
+последовательность."""
 UNSAFE = ("Файл, утверждения или подтверждённый критерий содержат данные, похожие на ключ, учётные данные или путь "
           "на машине. Сверка моделью не выполнялась.")
 SCHEMA = {
@@ -247,7 +257,9 @@ async def generate(conn, task_id, lease_no):
             return False
         try:
             built = files.build(research["result"], plan, task.id)
-        except files.Rejected:
+        except files.Rejected as error:
+            await conn.execute("UPDATE qa.researches SET rejection = %s WHERE id = %s",
+                               (model_calls.rejection(error.code, str(error)), research["id"]))
             await model_calls.fail(conn, task, "generation_failed")
             return False
         if unsafe(built["data"].decode(), built["assertions"], built["observations"]):
@@ -394,7 +406,27 @@ async def verify(conn, context, task_id, lease_no):
     return True
 
 
-def operations_check(plan):
+def operation_error(op, reason):
+    roles = protocol.ACTIONS[op["action"]][1]
+    target = op.get("target")
+    if reason == "invalid_role" and isinstance(target, dict) and target.get("role") not in roles:
+        return f"{reason}: {op['action']} допускает роль target {', '.join(roles)}, получена {target.get('role')}"
+    return reason
+
+
+def sequence_error(steps, plan, task_id):
+    if len(steps) > protocol.LIMITS["operations"]:
+        return f"вместе с выполненными операциями больше {protocol.LIMITS['operations']} шагов"
+    if any(op["action"] == "open" for op in steps[1:]):
+        return "open допускается только первым шагом, ответ на уточнение не повторяет open и выполненные операции"
+    try:
+        files.structure(steps, plan, files.assertions(steps), files.task_scenario(plan, task_id))
+    except files.Rejected as error:
+        return f"последовательность не проверяет критерий ({error.code}): {error}"
+    return None
+
+
+def operations_check(plan, task_id, prefix=()):
     known = SimpleNamespace(criteria=frozenset(item["id"] for item in plan["criteria"]),
                             data=frozenset(plan["data"].values()))
 
@@ -419,7 +451,9 @@ def operations_check(plan):
             raise ChangesError("invalid_response", "число операций вне пределов")
         for index, op in enumerate(result, 1):
             if reason := plan_error(op, known):
-                raise ChangesError("invalid_response", f"операция {index} отклонена: {reason}")
+                raise ChangesError("invalid_response", f"операция {index} отклонена: {operation_error(op, reason)}")
+        if reason := sequence_error([*prefix, *result], plan, task_id):
+            raise ChangesError("invalid_response", reason)
         return result
 
     def check(answer):
@@ -448,6 +482,22 @@ async def research_data(conn, context, task, plan, clarification=None):
         "environment": plan["target"]["environment"], "criteria": plan["criteria"], "data": plan["data"],
         "product": product, "operations": list(OPERATIONS), "previous": previous, "clarification": clarification,
     }
+
+
+async def executed_before(conn, research_id, number):
+    rows = await many(conn, """
+        SELECT p.operations AS proposal, c.number, c.request, c.operations
+        FROM qa.researches r JOIN qa.proposals p ON p.id = r.proposal_id
+        JOIN qa.clarifications c ON c.research_id = r.id AND c.number <= %s
+        WHERE r.id = %s ORDER BY c.number
+    """, (number, research_id))
+    pending = rows[0]["proposal"] if rows else []
+    for row in rows:
+        done = pending[:row["request"]["index"] - row["number"]]
+        if row["number"] == number:
+            return done
+        pending = done + (row["operations"] or [])
+    return pending
 
 
 async def unsaved_call(conn, task, before=None):
@@ -590,7 +640,8 @@ async def research_step(conn, context, task_id, lease_no):
     if unsafe(data) or protocol.LOGIN.search(json.dumps(data, ensure_ascii=False)):
         await fail(conn, task_id, lease_no, "research", "unsafe_content", task.version)
         return False
-    normalize, check = operations_check(plan)
+    prefix = () if clarification is None else await executed_before(conn, clarification["id"], clarification["number"])
+    normalize, check = operations_check(plan, task_id, prefix)
 
     async def apply(conn, current, answer, call):
         operations = Jsonb(normalize(answer))
