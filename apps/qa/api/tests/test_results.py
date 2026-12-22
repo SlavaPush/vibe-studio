@@ -480,6 +480,27 @@ def test_chat_reply_retry_only_after_violation(control, user, db, monkeypatch):
     assert [item["number"] for item in report["attempts"]] == [1, 1, 2]
 
 
+def test_chat_reply_outcome_and_usage(control, user, db, monkeypatch):
+    monkeypatch.setitem(catalog.SCENARIOS, "chat-reply", catalog.Scenario("tests/chat-reply.users.ts", (1,), "", "", ""))
+    add_scenario(db, "chat-reply")
+    credentials = [{"login": "test-" + secrets.token_hex(8), "password": "abcdefghijkmnpqr"}]
+    reason = "Исход запроса на создание задания чата неизвестен."
+    for status, notes, conclusion, usage in (
+        ("passed", [("chat_sent", "1"), ("chat_model", "claude-haiku-5-5"), ("chat_response_ms", "1500")], "pass",
+         {"model": "claude-haiku-5-5", "sent": 1, "response_ms": 1500, "cost_usd": None}),
+        ("failed", [("blocked", reason), ("chat_sent", "unknown")], "blocked",
+         {"model": None, "sent": None, "response_ms": None, "cost_usd": None}),
+    ):
+        base = endpoint(user, "chat-reply")
+        chat = execute(control, monkeypatch, queue.claim(control), playwright_report(commit=STAGE_SHA))
+        result = playwright_report(playwright_test(status, notes=notes), commit=STAGE_SHA)
+        assert execute(control, monkeypatch, chat, result, exit_code=int(status == "failed"), credentials=credentials) is None
+        run, report, rows = summary(user, base)
+        assert run["conclusion"] == conclusion
+        assert report["usage"]["chat"] == [{"attempt_id": chat.lease.attempt_id} | usage]
+    assert reason in run["reasons"] and verdict.NO_CHAT_RETRY in run["reasons"]
+
+
 def test_reports_before_retry(control, user, db):
     add_scenario(db, "login")
     runs = []

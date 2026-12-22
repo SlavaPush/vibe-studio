@@ -249,6 +249,7 @@ def _valid_scenario(item: dict, areas: dict) -> bool:
         and _text(item["title"]) and _text(item["criterion"])
         and type(item["required"]) is bool and type(item["permanent"]) is bool
         and item["trigger"] in TRIGGERS
+        and not (item["trigger"] == "separate_task" and (item["required"] or item["permanent"]))
         and type(item["users"]) is int and item["users"] in (1, 2)
         and isinstance(item["areas"], list) and len(set(item["areas"])) == len(item["areas"])
         and all(isinstance(area, str) and areas.get(area, {}).get("effect") == "scenarios" for area in item["areas"])

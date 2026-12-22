@@ -903,7 +903,7 @@ def test_migration_from_flow_with_data(postgres):
         rows = psql("-A", "-t", "-c", "SELECT name FROM qa.migrations ORDER BY name DESC LIMIT 1; "
                                       "SELECT count(*) FROM qa.explanations; SELECT count(*) FROM qa.runs; "
                                       "SELECT status, conclusion FROM qa.runs WHERE id = 'run_1'").split()
-        assert rows == ["0012_rejection_detail", "0", "2", "finished|fail"]
+        assert rows == ["0013_chat_reply", "0", "2", "finished|fail"]
         privileges = psql("-A", "-t", "-c", """
             SELECT has_table_privilege('qa_api', 'qa.explanations', 'SELECT'),
                    has_table_privilege('qa_api', 'qa.explanations', 'INSERT'),

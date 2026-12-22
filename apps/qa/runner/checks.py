@@ -140,6 +140,15 @@ def failure_details(result, notes):
     return details
 
 
+def chat_details(notes):
+    sent, model, elapsed = notes["chat_sent"], notes.get("chat_model"), notes.get("chat_response_ms")
+    if sent not in ("0", "1", "unknown") or model is not None and not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", model) \
+            or elapsed is not None and not re.fullmatch(r"[0-9]{1,9}", elapsed):
+        raise ValueError
+    return {"chat_sent": None if sent == "unknown" else int(sent), "chat_model": model,
+            "chat_response_ms": None if elapsed is None else int(elapsed)}
+
+
 def parse_report(report: dict, require_version: bool = True) -> dict:
     if not text(report["config"]["version"]).strip():
         raise ValueError
@@ -154,7 +163,9 @@ def parse_report(report: dict, require_version: bool = True) -> dict:
         "attachments": [],
         "skipped": False,
         "details": {},
+        "chat": {},
     }
+    stopped = False
     for title, location, test in walk_tests(report["suites"]):
         name = clean(title, 300)
         notes = {}
@@ -162,6 +173,8 @@ def parse_report(report: dict, require_version: bool = True) -> dict:
             notes.setdefault(text(note["type"]), note.get("description"))
         if "chromium" in notes:
             parsed["chromium"] = clean(text(notes["chromium"]), 50)
+        if "chat_sent" in notes:
+            parsed["chat"] = chat_details(notes)
         commit, instance = notes.get("commit"), notes.get("instance")
         if (commit is None or isinstance(commit, str) and re.fullmatch("[0-9a-f]{40}", commit)) and (
             isinstance(instance, str) and instance.strip() and instance.isprintable() and len(instance) <= 256
@@ -183,6 +196,9 @@ def parse_report(report: dict, require_version: bool = True) -> dict:
                 raise ValueError
         if statuses == ["passed"]:
             parsed["passed"] += 1
+        elif len(statuses) == 1 and statuses[0] in ("failed", "timedOut") and "blocked" in notes:
+            stopped = True
+            parsed["problems"].append(clean(text(notes["blocked"])))
         elif len(statuses) == 1 and statuses[0] in ("failed", "timedOut"):
             error = test["results"][0].get("error") or {}
             if not parsed["failures"]:
@@ -198,7 +214,7 @@ def parse_report(report: dict, require_version: bool = True) -> dict:
         else:
             parsed["skipped"] |= "skipped" in statuses
             parsed["problems"].append(f"тест не выполнен до конца, состояния: {clean(statuses)}")
-    if not parsed["passed"] and not parsed["failures"]:
+    if not parsed["passed"] and not parsed["failures"] and not stopped:
         parsed["problems"].append("в отчёте нет выполненных тестов")
     if require_version and not parsed["versions"]:
         parsed["problems"].append("тест не записал commit и instance среды в отчёт")
