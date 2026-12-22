@@ -283,6 +283,13 @@ function ReleaseItem({
           </a>
         )}
       </div>
+      <StaleConfirmation text={confirmation.stale} />
+      <DecisionMessage
+        notice={decision.notice}
+        readOnly={readOnly}
+        pending={decision.pending}
+        onRetry={(body) => void decision.submit(body)}
+      />
       <dl className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[auto_minmax(0,1fr)]">
         <dt className="text-muted-foreground">Заказчик</dt>
         <dd>{task ? <AuthorTime name={task.owner_name} at={task.created_at} /> : 'Нет данных о заказчике.'}</dd>
@@ -400,13 +407,6 @@ function ReleaseItem({
           </div>
         </div>
       )}
-      <StaleConfirmation text={confirmation.stale} />
-      <DecisionMessage
-        notice={decision.notice}
-        readOnly={readOnly}
-        pending={decision.pending}
-        onRetry={(body) => void decision.submit(body)}
-      />
     </li>
   )
 }

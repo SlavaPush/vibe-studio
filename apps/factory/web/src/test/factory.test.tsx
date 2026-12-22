@@ -1,6 +1,6 @@
 import { act, cleanup as unmountAll, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import type { Run } from '@/api/client'
+import { NETWORK_MESSAGE, type Run } from '@/api/client'
 import type { CheckReport, DecisionRecord, Participant, ReleaseCandidate, ReleaseQueueState, Task, TaskEvent } from '@/api/types'
 import { ReleaseQueue } from '@/components/factory/ReleaseQueue'
 import { TaskCard } from '@/components/factory/TaskCard'
@@ -1441,6 +1441,27 @@ describe('ReleaseQueue', () => {
     await waitFor(() => expect(status).toHaveFocus())
     expect(screen.getByText(/^Подтверждение устарело, решение не отправлено\./)).toHaveTextContent('Откатить можно только опубликованный сейчас выпуск.')
     expect(api.calls).toHaveLength(0)
+  })
+
+  it.each([
+    ['успех', () => json(200, { decision_id: 'dec_30' }), 'Решение записано.'],
+    ['ответ 500', () => apiError(500, 'internal_error', 'Внутренняя ошибка.'), 'Внутренняя ошибка API фабрики'],
+    ['конфликт', () => apiError(409, 'version_mismatch', 'Выпуск изменился.'), 'Выпуск изменился.'],
+    ['нет сети', () => Promise.reject(new TypeError('Failed to fetch')), NETWORK_MESSAGE],
+  ])('результат отката (%s) стоит сразу под статусом выпуска, один раз', async (_, answer, text) => {
+    const api = fakeApi()
+    api.on(`POST /api/releases/${published.id}/decisions`, answer)
+    renderQueue(admin)
+    await confirmRollback()
+    const status = document.getElementById(`release-status-${published.id}`) as HTMLElement
+    await waitFor(() => expect(status).toHaveFocus())
+    const item = status.closest('li') as HTMLElement
+    const message = await within(item).findByText((content) => content.includes(text))
+    expect(within(item).getAllByText((content) => content.includes(text))).toHaveLength(1)
+    const block = status.nextElementSibling as HTMLElement
+    expect(block).toContainElement(message)
+    expect(block.compareDocumentPosition(item.querySelector('dl') as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    if (text === NETWORK_MESSAGE) expect(within(block).getByRole('button', { name: 'Отправить решение повторно' })).toBeEnabled()
   })
 
   it('откат требует подтверждения в диалоге', async () => {
