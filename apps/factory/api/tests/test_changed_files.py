@@ -8,8 +8,6 @@ from test_release_worker import SPEC, setup  # noqa: F401
 from app.schemas import TaskStatus
 from app.workspace import WorkspaceError
 
-pytestmark = pytest.mark.pg
-
 APP = "apps/chat/web/src/App.tsx"
 COPY = "apps/chat/web/src/Copy.tsx"
 OTHER = "apps/chat/web/src/Other.tsx"
