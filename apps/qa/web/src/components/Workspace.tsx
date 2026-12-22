@@ -23,6 +23,7 @@ interface HeaderProps {
 
 export function Header({ participant, theme, stream, leaving, logoutError, onLeave }: HeaderProps) {
   const [profile, setProfile] = useState(false)
+  const [confirming, setConfirming] = useState(false)
   return (
     <header>
       <div className="wrap" id="header">
@@ -42,7 +43,14 @@ export function Header({ participant, theme, stream, leaving, logoutError, onLea
         <Dialog title="Профиль" open={profile} onClose={() => setProfile(false)}>
           <p>{participant.display_name} · QA Studio</p>
           {logoutError && <p role="alert" className="text-destructive">{logoutError}</p>}
-          <Button variant="outline" onClick={onLeave} disabled={leaving}>{leaving ? 'Выходим…' : 'Выйти'}</Button>
+          <Button variant="outline" onClick={() => setConfirming(true)} disabled={leaving}>{leaving ? 'Выходим…' : 'Выйти'}</Button>
+          <Dialog title="Выйти из панели?" open={confirming} onClose={() => setConfirming(false)}>
+            <p>Сеанс Factory и QA Studio в этом браузере завершится. Для повторного входа понадобятся логин и пароль.</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" onClick={() => setConfirming(false)}>Остаться</Button>
+              <Button onClick={() => { setConfirming(false); onLeave() }}>Выйти</Button>
+            </div>
+          </Dialog>
         </Dialog>
       </div>
     </header>
@@ -80,7 +88,7 @@ export function Dialog({ title, open, onClose, children, wide, fallbackFocus }: 
 
   return (
     <dialog ref={dialog} aria-labelledby={id} className={wide ? 'wide' : undefined} onClose={(event) => {
-      if (event.target === event.currentTarget) onClose()
+      if (event.target === event.currentTarget && !event.currentTarget.open) onClose()
     }}>
       <div className="dialoghead">
         <h2 id={id}>{title}</h2>
