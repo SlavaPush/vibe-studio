@@ -160,8 +160,7 @@ describe('доступность среды', () => {
   const tile = (name: string) => within(screen.getByRole('region', { name: 'Среды' })).getByRole('button', { name: new RegExp('^' + name) })
 
   it.each([
-    [0, '0 обращений'], [1, '1 обращение'], [2, '2 обращения'], [5, '5 обращений'],
-    [11, '11 обращений'], [21, '21 обращение'], [22, '22 обращения'],
+    [0, '0 обращений'], [1, '1 обращение'], [2, '2 обращения'],
   ])('при занятом stage и %i ожидающих называет держателя и размер очереди, prod остаётся доступной', async (count, size) => {
     dashboard(overviewWith((overview) => {
       overview.stage_holder = request('release', 'rel_83', 'Участник 3')

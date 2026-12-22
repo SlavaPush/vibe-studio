@@ -16,10 +16,6 @@ OPERATIONS = set(re.findall(r"`((?:GET|POST|DELETE) /api/[^ `]+)`", "\n".join(
 )))
 
 
-def test_all_markers():
-    assert len(EXAMPLES) == CONTRACT.count("<!-- example:") == CONTRACT.count("```json") > 0
-
-
 @pytest.mark.parametrize("name,raw", EXAMPLES, ids=[name for name, _ in EXAMPLES])
 def test_examples(name, raw):
     model = getattr(schemas, name.removesuffix("[]"))

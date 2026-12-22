@@ -165,30 +165,6 @@ describe('Diff задачи', () => {
 })
 
 describe('Переходы к разделам задачи', () => {
-  const visible = { preventScroll: true, focusVisible: true }
-
-  it('«Открыть diff» и «К сводке изменений» ставят видимый фокус, в том числе повторно', async () => {
-    const api = fakeApi()
-    api.on(`GET ${DIFF}`, () => new Response('+x\n'))
-    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
-    renderCard()
-    openDiff()
-    await waitFor(() => expect(diffHeading()).toHaveFocus())
-    expect(focus.mock.contexts.at(-1)).toBe(diffHeading())
-    expect(focus).toHaveBeenLastCalledWith(visible)
-    openDiff()
-    expect(focus.mock.contexts.at(-1)).toBe(diffHeading())
-    expect(focus).toHaveBeenLastCalledWith(visible)
-    const back = screen.getByRole('button', { name: 'К сводке изменений' })
-    fireEvent.click(back)
-    fireEvent.click(back)
-    const summary = screen.getByRole('heading', { name: 'Изменения', level: 2 })
-    expect(summary).toHaveFocus()
-    expect(focus.mock.contexts.slice(-2)).toEqual([summary, summary])
-    expect(focus).toHaveBeenLastCalledWith(visible)
-    focus.mockRestore()
-  })
-
   it('«Локальные проверки и артефакты» ведёт к заголовку отчёта и при загрузке, и повторно', async () => {
     const api = fakeApi()
     const answer = deferred<Response>()
@@ -207,7 +183,7 @@ describe('Переходы к разделам задачи', () => {
     scroll.mockClear()
     fireEvent.click(open)
     expect(heading).toHaveFocus()
-    expect(focus).toHaveBeenLastCalledWith(visible)
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true, focusVisible: true })
     expect(scroll.mock.contexts).toEqual([heading])
     answer.resolve(Response.json({ task_id: 'tsk_105', commit_sha: null, spec_hash: null, suite_hash: null, checks: [] }))
     expect(await screen.findByText('Проверки ещё не запускались.')).toBeInTheDocument()

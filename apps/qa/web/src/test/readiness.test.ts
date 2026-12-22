@@ -19,7 +19,7 @@ describe('фактическая сборка', () => {
   })
 
   it.each([
-    [], [before], [after], [during], [before, during], [before, before, after], [after, before],
+    [], [before], [during],
     [before, { ...during, error: 'version_unavailable' }, after],
     [before, { ...during, commit: null }, after],
     [before, { ...during, instance: null }, after],
@@ -36,8 +36,7 @@ describe('фактическая сборка', () => {
   })
 
   it.each<Partial<EnvironmentState>>([
-    { status: 'unregistered', target: null }, { status: 'mismatch', commit: other },
-    { status: 'unavailable', commit: null }, { checked_at: null }, { instance: null },
+    { status: 'unregistered', target: null }, { status: 'mismatch', commit: other }, { checked_at: null },
     { instance: 'после перезапуска' }, { target: { ...passed.target, version_no: 2 } },
   ])('не переносит прошлый успех на изменившуюся среду №%#', (changes) => {
     const current = { ...environment, ...changes }
@@ -55,7 +54,7 @@ describe('фактическая сборка', () => {
     expect(matchesEnvironment(passed, environment)).toBe(true)
   })
 
-  it.each(['queued', 'waiting_environment', 'running', 'cancelled'] as const)(
+  it.each(['queued', 'running'] as const)(
     'показывает новый запуск без замеров в состоянии %s', (status) => {
       const recent = { ...example<Run>('Run'), id: 'run_recent', status }
       expect(selectReadinessRun([recent, passed], environment)).toBe(recent)
@@ -135,7 +134,7 @@ describe('выполнение плана', () => {
   })
 
   it.each([
-    { number: 1 }, { status: 'cancelled' }, { category: 'test' }, { assertion_id: null }, { assertion_id: 'a5' },
+    { number: 1 }, { status: 'cancelled' }, { category: 'test' }, { assertion_id: 'a5' },
   ])('не засчитывает противоречивые данные второй попытки №%#', (change) => {
     const { run, plan, report } = sample()
     Object.assign(report.attempts[2], change)

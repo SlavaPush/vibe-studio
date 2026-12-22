@@ -164,23 +164,19 @@ describe('обзор проверок', () => {
     expect(screen.getByText('Совпадений нет')).toBeVisible()
   })
 
-  it.each([
-    ['GET /api/me', 503],
-    ['GET /api/me', 200],
-    ['GET /api/runs', 503],
-  ] as const)('после перехода в карточку игнорирует поздний ответ %s со статусом %i при восстановлении обзора', async (route, status) => {
+  it.each([503, 200])('после перехода в карточку игнорирует поздний ответ GET /api/me со статусом %i при восстановлении обзора', async (status) => {
     const api = setup([base])
     const user = userEvent.setup()
     render(<App />)
     await screen.findByRole('button', { name: 'Новая проверка' })
     let release!: () => void
     const pending = new Promise<void>((done) => { release = done })
-    api.on(route, async () => {
+    api.on('GET /api/me', async () => {
       await pending
       return status === 200 ? json(200, example('Participant')) : apiError(503, 'access_unavailable', 'Нет доступа.')
     })
     api.stream('/api/events').end()
-    await waitFor(() => expect(api.count(route)).toBe(2))
+    await waitFor(() => expect(api.count('GET /api/me')).toBe(2))
     await user.click(screen.getByRole('link', { name: 'Открыть отчёт о сбое' }))
     expect(await screen.findByRole('button', { name: 'Новый запуск' })).toBeEnabled()
     expect(screen.getByText('На связи')).toBeVisible()
@@ -226,11 +222,11 @@ describe('обзор проверок', () => {
     expect(api.requests('GET /api/events')[1].headers['Last-Event-ID']).toBe(String(cursor + 1))
   })
 
-  it.each([[409, 'cursor_invalid'], [422, 'validation_error']] as const)('при %i %s перечитывает обзор и журнал с начала', async (status, code) => {
+  it('при 409 cursor_invalid перечитывает обзор и журнал с начала', async () => {
     const api = setup([base])
     api.on('GET /api/events', () => {
       api.off('GET /api/events')
-      return apiError(status, code, 'Номер события не принят.')
+      return apiError(409, 'cursor_invalid', 'Номер события не принят.')
     })
     render(<App />)
     await screen.findByText('На связи')

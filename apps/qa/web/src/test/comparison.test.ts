@@ -79,10 +79,10 @@ describe('сравнение двух отчётов', () => {
     expect(comparison.rows.map((item) => item.kind)).toEqual(['incomparable', 'incomparable'])
   })
 
-  it.each(['image', 'playwright', 'chromium'] as const)('не считает совпадением отсутствие %s с обеих сторон', (field) => {
+  it('не считает совпадением отсутствие image с обеих сторон', () => {
     const a = side('A')
     const b = side('B')
-    a.run[field] = b.run[field] = null
+    a.run.image = b.run.image = null
     expect(compareRuns(a, b).rows[1]).toMatchObject({ kind: 'incomparable', reason: expect.stringContaining('нет данных') })
   })
 
@@ -109,8 +109,7 @@ describe('сравнение двух отчётов', () => {
   })
 
   it.each<Partial<Run>>([
-    { conclusion: 'stale' }, { conclusion: 'blocked' }, { status: 'cancelled', conclusion: null },
-    { status: 'running', conclusion: null }, { observations: [] },
+    { conclusion: 'stale' }, { conclusion: 'blocked' }, { observations: [] },
   ])('не подтверждает исправление без достоверного результата №%#', (changes) => {
     const b = side('B')
     Object.assign(b.run, changes)

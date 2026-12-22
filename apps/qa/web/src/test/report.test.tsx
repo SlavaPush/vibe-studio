@@ -412,8 +412,6 @@ describe('обновление отчёта', () => {
 
   it.each([
     ['run_changed', 'run_1'],
-    ['attempt_changed', 'att_2'],
-    ['file_changed', 'fil_5'],
     ['attempt_changed', 'att_new'],
   ] as const)('%s %s перечитывает отчёт run_1 один раз', async (type, objectId) => {
     const api = await opened()

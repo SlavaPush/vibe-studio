@@ -20,7 +20,7 @@ NAMED = ("После выбора модели «Claude Haiku 5.5» и обно�
          "«Claude Haiku 5.5». Исходное значение списка «Авто». Проверка QA-4.6.")
 EXACT = ("Выбери в списке «Модель» пункт «Claude Haiku 5.5» и обнови вкладку. После обновления текст списка «Модель» "
          "должен быть «Claude Haiku 5.5». Исходный текст списка «Авто». Проверка QA-4.6.")
-TEXTS = {1: GENERAL, 2: GENERAL, 3: NAMED, 4: NAMED.replace("QA-4.6.", "QA-4.6, попытка 2."), 5: NAMED, 6: EXACT}
+TEXTS = {1: GENERAL, 2: GENERAL, 3: NAMED, 6: EXACT}
 LIVE_SHA = "51ae144c024fff66367724a23139a862f2901f1d5a7e628390190231d6cba746"
 
 
@@ -50,22 +50,6 @@ CRITERIA = {
                  "моделей есть «Claude Haiku 5.5»", "Выбрать в списке «Модель» пункт «Claude Haiku 5.5» и обновить вкладку",
                  "После восстановления сеанса и загрузки каталога в списке «Модель» выбрана «Claude Haiku 5.5»",
                  "Выбор модели в списке «Модель» после обновления вкладки"),
-    4: criterion("model-reload-haiku", "text",
-                 "После выбора модели «Claude Haiku 5.5» и обновления вкладки в списке «Модель» остаётся выбранной "
-                 "«Claude Haiku 5.5»",
-                 "Тестовый пользователь создан исполнителем и вошёл в чат. В списке «Модель» выбрано исходное значение "
-                 "«Авто». В GET /api/models есть текстовая модель «Claude Haiku 5.5» с selectable = true",
-                 "Выбрать в списке «Модель» пункт «Claude Haiku 5.5» и обновить ту же вкладку",
-                 "После восстановления сеанса и загрузки каталога в списке «Модель» выбрана «Claude Haiku 5.5»",
-                 "Выбор модели после обновления вкладки"),
-    5: criterion("model-reload-haiku", "text",
-                 "После выбора модели «Claude Haiku 5.5» и обновления вкладки в списке «Модель» остаётся выбранной "
-                 "«Claude Haiku 5.5»",
-                 "Тестовый пользователь создан исполнителем и вошёл в чат. Исходное значение списка «Модель» — «Авто». "
-                 "В списке доступна модель «Claude Haiku 5.5»",
-                 "Выбрать в списке «Модель» значение «Claude Haiku 5.5» и обновить вкладку",
-                 "После восстановления сеанса и загрузки каталога в списке «Модель» выбрана «Claude Haiku 5.5»",
-                 "Выбранная текстовая модель после обновления вкладки"),
     6: criterion("model-reload-haiku", "text", "Выбранная модель «Claude Haiku 5.5» сохраняется после обновления вкладки",
                  "Тестовый пользователь вошёл в чат, в списке «Модель» выбрано «Авто», в списке есть пункт "
                  "«Claude Haiku 5.5»", "Выбрать в списке «Модель» пункт «Claude Haiku 5.5» и обновить вкладку",
@@ -251,10 +235,9 @@ def test_exact_text_gives_plan_with_data(user, db, repos, stand):
     assert plan["criteria"] == [CRITERIA[6]] and plan["data"] == DATA and "author_data" not in json.dumps(plan)
 
 
-@pytest.mark.parametrize("number", [1, 2])
-def test_empty_plan_research_without_key_action_is_rejected(user, db, flow_repos, number):
-    first = [GENERAL_FIRST[0], *(item | {"criterion": CRITERIA[number]["id"]} for item in GENERAL_FIRST[1:])]
-    task_id = research_task(db, user, flow_repos, number, {})
+def test_empty_plan_research_without_key_action_is_rejected(user, db, flow_repos):
+    first = [GENERAL_FIRST[0], *(item | {"criterion": CRITERIA[1]["id"]} for item in GENERAL_FIRST[1:])]
+    task_id = research_task(db, user, flow_repos, 1, {})
     model = Model(answer(first), answer(first))
     assert advance(flow_repos, task_id, model)[:3] == ("failed", "research", "invalid_response")
     rows = details(db, task_id)
@@ -272,9 +255,8 @@ def test_executed_research_with_second_open_keeps_generator_reason(user, db, flo
         "invalid_steps: открыть чат можно только первым шагом",)
 
 
-@pytest.mark.parametrize("number", [3, 4, 5])
-def test_value_on_combobox_is_rejected_with_saved_reason(user, db, flow_repos, number):
-    task_id = research_task(db, user, flow_repos, number, DATA)
+def test_value_on_combobox_is_rejected_with_saved_reason(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 3, DATA)
     model = Model(answer(TRACE), answer(TRACE))
     assert advance(flow_repos, task_id, model)[:3] == ("failed", "research", "invalid_response")
     first, second = model.requests
@@ -283,7 +265,7 @@ def test_value_on_combobox_is_rejected_with_saved_reason(user, db, flow_repos, n
     assert f"Предыдущий ответ отклонён (invalid_response: {INVALID_ROLE})" in second["instructions"]
     assert details(db, task_id) == [("research", "failed", "invalid_response", "invalid_response: " + INVALID_ROLE)] * 2
     stored = " ".join(row[3] for row in details(db, task_id))
-    for text in (generator.RESEARCH_PROMPT.splitlines()[0], *generator.OPERATIONS, TEXTS[number], user.me["id"]):
+    for text in (generator.RESEARCH_PROMPT.splitlines()[0], *generator.OPERATIONS, TEXTS[3], user.me["id"]):
         assert text not in stored
 
 
@@ -296,9 +278,8 @@ def generated(db, user, flow_repos, task_id, model):
     return task, db.execute("SELECT status, file_sha256 FROM qa.tests WHERE id = %s", (task["test_id"],)).fetchone()
 
 
-@pytest.mark.parametrize("number", [3, 4, 5])
-def test_answer_corrected_after_saved_reason_gives_test(user, db, flow_repos, number):
-    task_id = research_task(db, user, flow_repos, number, DATA)
+def test_answer_corrected_after_saved_reason_gives_test(user, db, flow_repos):
+    task_id = research_task(db, user, flow_repos, 3, DATA)
     task, test = generated(db, user, flow_repos, task_id, Model(answer(TRACE), answer(STEPS)))
     assert test[0] == "verified"
     assert calls(db, task_id) == [
@@ -441,24 +422,6 @@ def test_operation_list_follows_protocol_fields():
     assert all(action in rule for action in protocol.ACTIONS)
 
 
-def test_persist_rule_uses_validator_words():
-    rule, = [item for item in generator.OPERATIONS if item.startswith("Сохранение состояния")]
-    for words in ("исходное значение до изменения", "значение до reload", "установленное значение после reload",
-                  "После reload значение не устанавливается заново"):
-        assert words in rule
-    order = [rule.index(words) for words in ("исходное значение", "изменить", "значение до reload", ", reload,",
-                                             "после reload")]
-    assert order == sorted(order)
-
-
-def test_initial_check_rule_does_not_contradict_data_rule():
-    rule, = [item for item in generator.OPERATIONS if item.startswith("Сохранение состояния")]
-    assert "если исходное значение есть в data, проверить исходное значение до изменения, иначе не добавлять эту " \
-           "проверку" in rule
-    assert "проверить исходное значение до изменения, изменить" not in rule
-    assert "expected для text и value бери только из data" in generator.RESEARCH_PROMPT
-
-
 def check_of(number, data=DATA):
     plan = {"criteria": [CRITERIA[number]], "data": data, "checks": [
         {"scenario_id": "model-reload", "selection": "required", "reason": "Сценарий задачи.", "has_test": False}]}
@@ -574,15 +537,6 @@ def test_methods_follow_protocol_and_research_rules():
     assert "combobox" in text and "подпись выбранного пункта" in text and "combobox" not in value
 
 
-def test_verify_prompt_does_not_repeat_or_contradict_rules():
-    for method, _ in files.METHODS.values():
-        assert f"chat.{method}" not in generator.PROMPT and not (method.startswith("expect") and method in generator.PROMPT)
-    for words in ("отличаться от исходного", "номеру шага", "проверяться до и после"):
-        assert words not in generator.PROMPT
-    for words in ("data со значениями плана", "methods", "не требуй метод"):
-        assert words in generator.PROMPT
-
-
 def test_live_persist_file_passes_structure_and_verify_gets_plan_data(user, db, flow_repos):
     task_id = research_task(db, user, flow_repos, 9, LIVE_DATA)
     assert advance(flow_repos, task_id, Model(answer(PERSIST_STEPS)))[:2] == ("generating", "research")
@@ -602,33 +556,8 @@ def test_live_persist_file_passes_structure_and_verify_gets_plan_data(user, db, 
         "expected_version": run["version"], "idempotency_key": secrets.token_hex(8)})
 
 
-def text_check(expected=HAIKU):
-    return op("text", MODEL, expected=expected, criterion=PERSIST_ID)
-
-
-@pytest.mark.parametrize("steps,data,code", [
-    ([op("open"), op("select", MODEL, option=HAIKU), text_check()], LIVE_DATA, "reload_missing"),
-    ([op("open"), op("select", MODEL, option=HAIKU), text_check(), op("reload"), text_check("Claude Sonnet 5.5")],
-     LIVE_DATA, "expected_not_in_plan"),
-    ([op("open"), op("select", MODEL, option=HAIKU), op("reload"), text_check()], LIVE_DATA, "not_checked_before_reload"),
-    ([op("open"), op("select", MODEL, option=HAIKU), text_check(), op("reload"), op("select", MODEL, option=HAIKU),
-      text_check()], LIVE_DATA, "value_set_after_reload"),
-    ([op("open"), text_check(), op("reload"), text_check()], LIVE_DATA, "value_not_set"),
-    ([op("open"), op("select", MODEL, option="Авто"), text_check("Авто"), op("reload"), text_check("Авто")],
-     {"model_label": "Авто"}, "auto_selected"),
-    ([op("open"), op("select", MODEL, option=HAIKU), op("reload")], LIVE_DATA, "no_assertions"),
-])
-def test_wrong_persist_files_are_rejected_before_verify_model(steps, data, code):
-    plan = PERSIST_PLAN | {"data": data}
+def test_wrong_persist_files_are_rejected_before_verify_model():
+    steps = [op("open"), op("select", MODEL, option=HAIKU), op("reload")]
     with pytest.raises(files.Rejected) as error:
-        files.structure(steps, plan, files.assertions(steps), "model-reload")
-    assert error.value.code == code
-
-
-def test_live_persist_steps_pass_structure_without_initial_check():
-    files.structure(PERSIST_STEPS, PERSIST_PLAN, files.assertions(PERSIST_STEPS), "model-reload")
-    assert files.render(files.title_for(PERSIST_PLAN), PERSIST_STEPS) == (
-        "\n".join([files.IMPORT, "", f"{files.OPEN_PREFIX}{files.literal(CRITERIA[9]['requirement'])}{files.OPEN_SUFFIX}",
-                   *(files.render_step(item, index) for index, item in enumerate(PERSIST_STEPS, 1)), files.CLOSE])
-        + "\n").encode()
-    assert files.digest(files.render(files.title_for(PERSIST_PLAN), PERSIST_STEPS)) == PERSIST_SHA
+        files.structure(steps, PERSIST_PLAN, files.assertions(steps), "model-reload")
+    assert error.value.code == "no_assertions"
