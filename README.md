@@ -66,7 +66,7 @@ uv run --no-project --python 3.12 python -B -m unittest apps.qa.changes.tests.te
 uv run --directory infra/local --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' python -B -m unittest test_build_tests test_run_attempt
 ```
 
-Тест Caddy стенда `infra/local/test_caddy.py` в CI не входит. Caddyfile передаёт запросы `/api` на `host.docker.internal`: это имя задаёт Docker Desktop, а Docker на Linux-раннере GitHub его не знает. Тест запускает собственный контейнер с образом Caddy из `infra/local/compose.yaml` и не загружает образ. Все тесты стенда на Mac:
+Тест Caddy стенда `infra/local/test_caddy.py` в CI не входит. Caddyfile передаёт запросы `/qa/api/…` и `/factory/…` на `host.docker.internal`: это имя задаёт Docker Desktop, а Docker на Linux-раннере GitHub его не знает. Тест запускает собственный контейнер с образом Caddy из `infra/local/compose.yaml` и не загружает образ. Все тесты стенда на Mac:
 
 ```bash
 uv run --directory infra/local --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' python -B -m unittest
@@ -236,7 +236,7 @@ UI-библиотеки панелей. Версии и лицензии све�
 3. Шаблоны `.env.example`: у ключей, паролей и строк подключения значение пустое. Команда должна вывести `0` для каждого файла.
 
    ```bash
-   grep -cE '^(ANTHROPIC_API_KEY|OPENAI_API_KEY|RENDER_API_KEY|FACTORY_REGISTRY_URL|POSTGRES_PASSWORD|CHAT_STAGE_PASSWORD|CHAT_DEMO_A_PASSWORD|REGISTRY_ADMIN_PASSWORD|QA_API_PASSWORD|QA_RUNNER_PASSWORD|QA_ANTHROPIC_API_KEY|QA_OPENAI_API_KEY|CHAT_ANTHROPIC_API_KEY|CHAT_OPENAI_API_KEY|REGISTRY_ADMIN_URL)=.+' apps/factory/.env.example infra/local/.env.example access/admin/.env.example
+   grep -cE '^(ANTHROPIC_API_KEY|OPENAI_API_KEY|RENDER_API_KEY|FACTORY_REGISTRY_URL|POSTGRES_PASSWORD|CHAT_STAGE_PASSWORD|CHAT_PROD_PASSWORD|FACTORY_DB_PASSWORD|REGISTRY_ADMIN_PASSWORD|QA_API_PASSWORD|QA_RUNNER_PASSWORD|QA_ANTHROPIC_API_KEY|QA_OPENAI_API_KEY|CHAT_ANTHROPIC_API_KEY|CHAT_OPENAI_API_KEY|REGISTRY_ADMIN_URL)=.+' apps/factory/.env.example infra/local/.env.example access/admin/.env.example
    ```
 
 4. Личные данные: адреса почты в отслеживаемых файлах. Допустимы только служебные и тестовые адреса (`git@github.com`, адреса в тестовых данных и строках подключения локальной БД).

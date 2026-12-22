@@ -68,7 +68,7 @@ describe('карточка запуска', () => {
     const dialog = within(screen.getByRole('dialog', { name: 'Сведения о попытке' }))
     expect(await dialog.findByText(/<script>example<\/script>/)).toBeVisible()
     expect(document.querySelector('script')).toBeNull()
-    expect(dialog.getByRole('link', { name: /Скачать файл/ })).toHaveAttribute('href', '/api/runs/run_1/files/fil_1')
+    expect(dialog.getByRole('link', { name: /Скачать файл/ })).toHaveAttribute('href', '/qa/api/runs/run_1/files/fil_1')
     await user.click(dialog.getByRole('button', { name: 'Закрыть' }))
     await user.click(about.getByRole('button', { name: 'Версии и идентификаторы' }))
     const version = within(screen.getByRole('dialog', { name: 'Версия проверки' }))

@@ -46,7 +46,7 @@ from app.schemas import (
     TaskCreate,
     TaskDecisionRequest,
 )
-from app.sessions import Session, SessionStore, client_address, unauthorized
+from app.sessions import SESSION_SECONDS, Session, SessionStore, client_address, unauthorized
 from app.tasks import IntakeOutcome, TaskStore
 from app.work_access import Verdict, WorkAccess
 from app.workspace import Workspace
@@ -233,7 +233,7 @@ def create_app(
         response.set_cookie(
             sessions.cookie,
             token,
-            max_age=settings.session_ttl_hours * 3600,
+            max_age=SESSION_SECONDS,
             path="/",
             secure=sessions.secure,
             httponly=True,

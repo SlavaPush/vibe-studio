@@ -72,8 +72,8 @@ class ContractExamples(unittest.TestCase):
         by_name = {env["environment"]: env for env in offline["environments"]}
         self.assertEqual(by_name["stage"]["status"], "unavailable")
         self.assertIsNotNone(by_name["stage"]["target"])
-        self.assertEqual(by_name["demo-a"]["status"], "unregistered")
-        self.assertIsNone(by_name["demo-a"]["target"])
+        self.assertEqual(by_name["prod"]["status"], "unregistered")
+        self.assertIsNone(by_name["prod"]["target"])
         for env in by_name.values():
             for field in ("commit", "instance", "checked_at"):
                 self.assertIsNone(env[field])

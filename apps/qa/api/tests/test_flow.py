@@ -515,7 +515,7 @@ def test_demo_research_is_claimed_while_stage_waits(user, db, flow_repos):
     target = registry.run("qa_runner", """
         SELECT jsonb_build_object('environment', environment, 'version_no', version_no, 'commit_sha', commit_sha,
                                   'base_sha', base_sha, 'release_ref', release_ref)
-        FROM environments.current() WHERE environment = 'demo-a'
+        FROM environments.current() WHERE environment = 'prod'
     """)[0][0]
     db.execute("UPDATE qa.plans SET target = %s WHERE task_id = %s", (Jsonb(target), demo))
     db.execute("UPDATE qa.tasks SET target = %s WHERE id = %s", (Jsonb(target), demo))

@@ -21,7 +21,7 @@ const REGISTERING = 'Реестр сред недоступен, шаг «рег
 function renderReleases(list: ReleaseCandidate[]) {
   render(
     <ReleaseQueue releases={list} tasks={tasks} queue={freeQueue} participant={maria} run={direct}
-      onRefresh={vi.fn()} onOpenTask={vi.fn()} qa="https://qa.example/" />,
+      onRefresh={vi.fn()} onOpenTask={vi.fn()} />,
   )
 }
 
@@ -64,7 +64,7 @@ describe('доступ к stage в карточке выпуска', () => {
 })
 
 function summary(list: ReleaseCandidate[], queue: ReleaseQueueState = freeQueue) {
-  return render(<ReleaseSummary releases={list} tasks={tasks} queue={queue} updatedAt={NOW} qa="https://qa.example/" />)
+  return render(<ReleaseSummary releases={list} tasks={tasks} queue={queue} updatedAt={NOW} />)
 }
 
 const aside = () => screen.getByRole('complementary', { name: 'Очередь выпусков' })

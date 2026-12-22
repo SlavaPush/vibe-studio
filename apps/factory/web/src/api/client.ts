@@ -78,10 +78,12 @@ async function toError(response: Response): Promise<ApiRequestError> {
   )
 }
 
+export const apiUrl = (path: string) => import.meta.env.BASE_URL + path.slice(1)
+
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
   let response: Response
   try {
-    response = await fetch(path, { ...init, credentials: 'same-origin' })
+    response = await fetch(apiUrl(path), { ...init, credentials: 'same-origin' })
   } catch {
     throw new ApiRequestError(0, 'network', NETWORK_MESSAGE)
   }

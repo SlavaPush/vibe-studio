@@ -1,3 +1,4 @@
+import { apiUrl } from '@/api/client'
 import type { TaskEvent } from '@/api/types'
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000]
@@ -77,7 +78,7 @@ export function connectFactoryEvents({ resync, onEvent, onState }: FactoryEvents
       return
     }
     if (closed) return
-    const current = new EventSource('/api/events')
+    const current = new EventSource(apiUrl('/api/events'))
     source = current
     current.addEventListener('open', () => {
       if (closed || source !== current) return
@@ -125,7 +126,7 @@ export function openTaskEvents(
 
   const open = () => {
     if (closed) return
-    const current = new EventSource(`/api/tasks/${encodeURIComponent(taskId)}/events`)
+    const current = new EventSource(apiUrl(`/api/tasks/${encodeURIComponent(taskId)}/events`))
     source = current
     listen(current, (event) => {
       if (!closed && source === current) onEvent(event)

@@ -40,8 +40,9 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:?}
       PGDATABASE: vibe
       CHAT_STAGE_PASSWORD: ${CHAT_STAGE_PASSWORD:?}
-      CHAT_DEMO_A_PASSWORD: ${CHAT_DEMO_A_PASSWORD:?}
+      CHAT_PROD_PASSWORD: ${CHAT_PROD_PASSWORD:?}
       REGISTRY_ADMIN_PASSWORD: ${REGISTRY_ADMIN_PASSWORD:?}
+      FACTORY_DB_PASSWORD: ${FACTORY_DB_PASSWORD:-}
       QA_API_PASSWORD: ${QA_API_PASSWORD:?}
       QA_RUNNER_PASSWORD: ${QA_RUNNER_PASSWORD:-}
     volumes:
@@ -61,13 +62,13 @@ services:
     ports:
       - "127.0.0.1:8002:10000"
 
-  demo-a:
+  prod:
     <<: *chat
     environment:
-      APP_ENVIRONMENT: demo-a
-      ALLOWED_ORIGINS: https://demo-a.test
+      APP_ENVIRONMENT: prod
+      ALLOWED_ORIGINS: https://prod.test
       TRUST_PROXY_HEADERS: "true"
-      DATABASE_URL: postgresql://chat_demo_a:${CHAT_DEMO_A_PASSWORD:?}@postgres:5432/vibe
+      DATABASE_URL: postgresql://chat_prod:${CHAT_PROD_PASSWORD:?}@postgres:5432/vibe
     ports:
       - "127.0.0.1:8004:10000"
 
@@ -81,9 +82,10 @@ services:
       - ../../apps/qa/web/dist:/srv/qa:ro
     environment:
       QA_API_PORT: ${QA_API_PORT:-8003}
+      FACTORY_API_PORT: ${FACTORY_API_PORT:-8001}
     networks:
       default:
-        aliases: [stage.test, demo-a.test]
+        aliases: [stage.test, prod.test]
     healthcheck:
       test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
       interval: 2s

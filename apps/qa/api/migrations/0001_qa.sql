@@ -15,7 +15,7 @@ CREATE TABLE qa.sessions (
 );
 
 CREATE TABLE qa.measurements (
-  environment text PRIMARY KEY CHECK (environment IN ('stage', 'demo-a')),
+  environment text PRIMARY KEY CHECK (environment IN ('stage', 'prod')),
   version_no integer NOT NULL CHECK (version_no >= 1),
   commit_sha text CHECK (commit_sha ~ '^[0-9a-f]{40}$'),
   instance text CHECK (instance <> ''),

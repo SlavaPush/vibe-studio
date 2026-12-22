@@ -91,7 +91,7 @@ async def runs(conn, task_id, commit_sha):
 ENVIRONMENTS = """
     SELECT e.environment, v.version_no, v.commit_sha, v.base_sha, v.release_ref,
            m.commit_sha AS commit, m.instance, m.checked_at
-    FROM (VALUES ('stage'), ('demo-a')) AS e(environment)
+    FROM (VALUES ('stage'), ('prod')) AS e(environment)
     LEFT JOIN environments.current() v USING (environment)
     LEFT JOIN qa.measurements m ON m.environment = e.environment AND m.version_no = v.version_no
 """
@@ -142,8 +142,8 @@ COVERAGE = """
     )) FROM qa.catalog c LIMIT 1
 """
 EXAMPLES = [
-    {"text": "Проверь сохранение модели", "environment": "demo-a"},
-    {"text": "После обновления вкладки должна остаться выбранная текстовая модель.", "environment": "demo-a"},
+    {"text": "Проверь сохранение модели", "environment": "prod"},
+    {"text": "После обновления вкладки должна остаться выбранная текстовая модель.", "environment": "prod"},
     {"text": "Неотправленный текст в поле «Сообщение» должен остаться после обновления вкладки.", "environment": "stage"},
     {"text": "Проверь, что чат правильно отвечает на вопросы", "environment": "stage"},
 ]
@@ -170,7 +170,7 @@ async def overview(conn, participant_id):
                    (SELECT jsonb_build_object('left_run_id', a.id, 'right_run_id', b.id)
                     FROM qa.runs b JOIN qa.runs a ON a.id = b.source_run_id
                     WHERE b.id = %s AND a.status = 'finished' AND b.status = 'finished'
-                      AND a.target->>'environment' = 'demo-a' AND b.target->>'environment' = 'stage') AS comparison,
+                      AND a.target->>'environment' <> b.target->>'environment') AS comparison,
                    ARRAY(SELECT to_jsonb(v) FROM versions v ORDER BY environment DESC) AS environments,
                    CASE WHEN heartbeat IS NULL OR heartbeat < statement_timestamp() - interval '10 seconds'
                           THEN 'offline'
@@ -217,7 +217,8 @@ async def facts(conn, run_id):
         raise Error("not_found")
     attempts = await many(conn, """
         SELECT id, run_id, scenario_id, number, status, result, started_at, finished_at, duration_ms,
-               assertion_id, expected, actual, category, reasons, steps, omission
+               assertion_id, expected, actual, category, reasons, steps, omission,
+               chat_sent, chat_model, chat_response_ms
         FROM qa.attempts WHERE run_id = %s ORDER BY started_at, id
     """, (run_id,))
     results = verdict.results(
@@ -290,8 +291,13 @@ async def report(conn, run_id):
     state, reason = explanation_state(row, attempts)
     analysis = {"human_review": human_review(results), "failures": failures(row["checks"], attempts, results),
                 "explanation_state": state, "explanation_reason": reason}
+    chat = []
     for attempt in attempts:
         del attempt["omission"]
+        call = {"attempt_id": attempt["id"], "model": attempt.pop("chat_model"), "sent": attempt.pop("chat_sent"),
+                "response_ms": attempt.pop("chat_response_ms"), "cost_usd": None}
+        if attempt["scenario_id"] == "chat-reply" and attempt["status"] != "running":
+            chat.append(call)
     files = await many(conn, """
         SELECT id, run_id, attempt_id, kind, size_bytes, sha256, created_at, available_at, expires_at, status, reason,
                expires_at <= statement_timestamp() AS expired
@@ -312,7 +318,7 @@ async def report(conn, run_id):
         run_id=run_id, attempts=attempts, results=results, files=files,
         explanation=REDACTED if text and unsafe(text) else text, analysis=analysis,
         usage={"calls": calls, "cost_usd": None if None in costs else sum(costs),
-               "chat": [] if row["scenario_id"] == "chat-reply" else None},
+               "chat": chat if row["scenario_id"] == "chat-reply" else None},
         timing={"queue_ms": row["queue_ms"], "generation_ms": unmeasured, "execution_ms": row["execution_ms"],
                 "human_wait_ms": unmeasured},
     )

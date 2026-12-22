@@ -116,7 +116,7 @@ class Fixture(unittest.TestCase):
 
     def target(self, **changes):
         return {
-            "environment": "demo-a", "version_no": 1, "commit_sha": self.commit,
+            "environment": "prod", "version_no": 1, "commit_sha": self.commit,
             "base_sha": self.base, "release_ref": None,
         } | changes
 
@@ -193,7 +193,7 @@ class Changes(Fixture):
 
     def test_invalid_target(self):
         for changes in (
-            {"environment": "prod"}, {"version_no": 0}, {"version_no": True}, {"release_ref": "x"},
+            {"environment": "production"}, {"version_no": 0}, {"version_no": True}, {"release_ref": "x"},
             {"base_sha": None, "commit_sha": None}, {"base_sha": self.commit},
         ):
             with self.subTest(changes):
@@ -266,6 +266,7 @@ class Catalog(Fixture):
                 broken(test_file="tests/../x.spec.ts", status="automated"),
                 broken(test_file="tests/alpha.ts", status="automated"),
                 broken(users=3), broken(users=True), broken(required=1), broken(trigger="always"),
+                broken(trigger="separate_task", required=False), broken(trigger="separate_task", permanent=False),
                 broken(areas=["models", "shared"]), broken(areas=["models", "unknown"]),
                 broken(areas=["models", "models"]), broken(preconditions=[]), broken(preconditions=[""]),
                 broken(scenario_id="--help"), broken(criterion=" "), broken(title=None),

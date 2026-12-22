@@ -4,7 +4,7 @@ import { NETWORK_MESSAGE } from '@/api/client'
 import type { Participant, Task } from '@/api/types'
 import App from '@/App'
 import { CHECK_AGAIN, COOKIE_MISSING } from '@/components/factory/AccessGate'
-import { qaUrl, taskUrl } from '@/lib/factory-state'
+import { taskUrl } from '@/lib/factory-state'
 import { blockedRelease, participants, releaseQueue, releases, tasks } from '@/mocks/data'
 import {
   FakeEventSource,
@@ -1374,16 +1374,6 @@ describe('обзор Factory', () => {
     await waitFor(() => expect(decision).toHaveFocus())
     expect(within(decision).getByRole('alert')).toHaveTextContent(/^Подтверждение устарело, решение не отправлено\. /)
     expect(api.calls.every((call) => call.method === 'GET')).toBe(true)
-  })
-
-  it('проверяет адрес QA и исключает учётные данные, относительные и невалидные адреса', () => {
-    expect(qaUrl('https://qa.example/')).toBe('https://qa.example/')
-    expect(qaUrl('http://127.0.0.1:18439')).toBe('http://127.0.0.1:18439/')
-    for (const value of [
-      undefined, '', '/qa', '//qa.example/', 'https:///qa', 'https://host/some path',
-      'https://user@qa.example', 'https://user:pass@qa.example', 'ftp://qa.example',
-      'https://qa.example:65536', 'https://qa.example\\other', 'javascript:alert(1)',
-    ]) expect(qaUrl(value)).toBeNull()
   })
 })
 

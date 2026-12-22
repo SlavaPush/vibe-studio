@@ -31,6 +31,8 @@ METHODS = {
     "value": ("expectValue", ("assertion", "criterion", "target", "expected")),
     "checked": ("expectChecked", ("assertion", "criterion", "target", "expected")),
     "optionsEqualCatalog": ("expectOptionsEqualCatalog", ("assertion", "criterion", "target")),
+    "send": ("send", ()),
+    "replyReceived": ("expectReplyReceived", ("assertion", "criterion")),
 }
 ACTIONS = ("click", "fill", "press", "select")
 CHECKER = "generated/check.mjs"
@@ -47,8 +49,9 @@ REPLY_WORDS = re.compile(r"\b(?:ответ(?!ствен)|отвеча)", re.I)
 SEND_WORDS = re.compile(r"\b(?:отправ|сообщени)", re.I)
 TOGGLES = ("checkbox", "radio", "switch")
 AUTO = "Авто"
-SCENARIO_KINDS = {"model-reload": "persist", "model-catalog": "catalog", "chat-reply": "reply"}
-ASSERTIONS = protocol.ASSERTIONS + ("replyReceived",)
+CHAT_REPLY = "chat-reply"
+SCENARIO_KINDS = {"model-reload": "persist", "model-catalog": "catalog", CHAT_REPLY: "reply"}
+ASSERTIONS = protocol.ASSERTIONS
 
 
 class Rejected(Exception):
@@ -401,9 +404,11 @@ def check_catalog(steps):
             raise Rejected("catalog_value_changed", f"шаг {index}: проверка каталога нажимает другой элемент")
 
 
-def check_reply(steps):
+def check_reply(steps, scenario):
     sends = [index for index, op in enumerate(steps) if op["action"] == "send"]
     replies = [index for index, op in enumerate(steps) if op["action"] == "replyReceived"]
+    if scenario != CHAT_REPLY and (sends or replies):
+        raise Rejected("reply_scenario", f"отправка сообщения разрешена только в сценарии {CHAT_REPLY}")
     if len(sends) != 1:
         raise Rejected("send_count", "для ответа чата нужен ровно один send")
     if len(replies) != 1:
@@ -416,11 +421,12 @@ def check_reply(steps):
         if op["action"] == "press" and key(op) == MESSAGE_FIELD:
             raise Rejected("plain_send", f"шаг {index}: Enter в поле «Сообщение» запрещён")
     send = sends[0]
-    previous = [op for op in steps[:send] if op["action"] != "value"]
-    if not previous or previous[-1]["action"] != "fill" or key(previous[-1]) != MESSAGE_FIELD:
-        raise Rejected("send_without_fill", "send разрешён только после fill в «Сообщение»")
     if any(op["action"] != "replyReceived" for op in steps[send + 1:]):
         raise Rejected("own_message_checked", "после send проверяется не ответ, а собственное сообщение или страница")
+    fill, value = steps[max(send - 2, 0)], steps[send - 1]
+    if fill["action"] != "fill" or key(fill) != MESSAGE_FIELD or not fill["value"].strip() \
+            or value["action"] != "value" or not same(value, fill) or value["expected"] != fill["value"]:
+        raise Rejected("send_without_fill", "перед send нужны fill в «Сообщение» и value с тем же текстом")
 
 
 def violations(steps: list[dict], plan: dict, stored: list[dict], scenario: str, observations=()):
@@ -435,7 +441,7 @@ def violations(steps: list[dict], plan: dict, stored: list[dict], scenario: str,
     found = kinds(steps, plan, scenario)
     checks = [(check_links, steps, plan, stored), (check_data, steps, plan), (check_after_action, steps, plan)]
     if "reply" in found:
-        checks.append((check_reply, steps))
+        checks.append((check_reply, steps, scenario))
     if "catalog" in found:
         checks.append((check_catalog, steps))
     if "persist" in found:

@@ -42,7 +42,7 @@ CREATE TRIGGER revoke_attempt AFTER INSERT ON qa.cancellations
 CREATE TABLE qa.attempt_users (
   account_id uuid PRIMARY KEY,
   attempt_id text NOT NULL,
-  environment text NOT NULL CHECK (environment IN ('stage', 'demo-a')),
+  environment text NOT NULL CHECK (environment IN ('stage', 'prod')),
   expires_at timestamptz NOT NULL,
   revoked_at timestamptz
 );

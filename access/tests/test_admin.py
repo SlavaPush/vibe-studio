@@ -282,7 +282,7 @@ class ListAndLog(AdminCase):
         test_login, test_id = create_test_record("stage")
         run("registry_owner", "UPDATE access.accounts SET created_at = '2025-06-01 08:00:00+00' WHERE id = %s", (first_id,))
         expected = []
-        for number, role in enumerate(("chat_stage", "chat_demo_a", "factory", "qa_api"), 1):
+        for number, role in enumerate(("chat_stage", "chat_prod", "factory", "qa_api"), 1):
             for at in (f"2026-01-01 10:0{number}:0{number}+00", "2025-12-31 09:00:00+00"):
                 last = last_event_id()
                 finish(role, first_id, 1, True)
@@ -296,7 +296,7 @@ class ListAndLog(AdminCase):
         registry.set_state(second, "suspend")
         done = self.admin("list")
         self.assertEqual(done.stdout.splitlines()[0].split(), [
-            "логин", "имя", "состояние", "создана", "chat", "stage", "chat", "demo-a", "factory", "qa",
+            "логин", "имя", "состояние", "создана", "chat", "stage", "chat", "prod", "factory", "qa",
         ])
         listed = {row[0]: row for row in rows_of(done.stdout)}
         self.assertNotIn(test_login, listed)
@@ -408,18 +408,18 @@ class Env(AdminCase):
         done = self.env("stage", self.url, sha)
         self.assertRegex(done.stdout, r"\Astage: версия [0-9]+\n\Z")
         version = int(done.stdout.split()[-1])
-        done = self.env("demo-a", self.url, sha, "--base", base)
-        demo_version = int(done.stdout.split()[-1])
+        done = self.env("prod", self.url, sha, "--base", base)
+        prod_version = int(done.stdout.split()[-1])
         current = self.admin("env").stdout
         self.assertRegex(current, rf"stage +{version} +{re.escape(self.url)} +{sha} ")
-        self.assertRegex(current, rf"demo-a +{demo_version} +{re.escape(self.url)} +{sha} +{base} +register ")
+        self.assertRegex(current, rf"prod +{prod_version} +{re.escape(self.url)} +{sha} +{base} +register ")
         rows = run(
             "registry_owner",
             "SELECT environment, url, commit_sha, base_sha, change, source FROM environments.versions"
             " WHERE commit_sha = %s ORDER BY environment",
             (sha,),
         )
-        self.assertEqual(rows[0], ("demo-a", self.url, sha, base, "register", "admin"))
+        self.assertEqual(rows[0], ("prod", self.url, sha, base, "register", "admin"))
         self.assertEqual(rows[1][:3], ("stage", self.url, sha))
 
     def test_factory_waits_for_stage(self):
@@ -462,13 +462,12 @@ class Env(AdminCase):
         done = self.admin("env", "stage", self.url, sha, code=7)
         self.assertIn("TLS", done.stderr)
         for args in (
-            ("demo-a", self.url, sha),
             ("stage", self.url.replace("https", "http"), sha),
             ("stage", self.url + "/path", sha),
             ("stage", self.url, sha.upper()),
             ("stage", self.url, sha[:7]),
             ("stage", self.url, sha, "--base", sha),
-            ("prod", self.url, sha),
+            ("production", self.url, sha),
             ("stage", self.url),
         ):
             with self.subTest(args):

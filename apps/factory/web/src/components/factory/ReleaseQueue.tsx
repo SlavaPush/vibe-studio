@@ -54,14 +54,12 @@ interface ReleaseQueueProps {
   onRefresh: (release: ReleaseCandidate) => void
   onOpenTask: (id: string) => void
   readOnly?: boolean
-  qa?: string | null
 }
 
 interface ReleaseItemProps {
   release: ReleaseCandidate
   task: Task | undefined
   tasks: Task[]
-  qa: string | null
   queue: ReleaseQueueState | null
   releases: ReleaseCandidate[]
   participant: Participant
@@ -117,25 +115,25 @@ function unconfirmedReason(release: ReleaseCandidate): string {
   return 'Версия ещё не подтверждена проверкой после деплоя.'
 }
 
-function QaBuildLink({ qa, sha, label = 'Проверки этой сборки' }: { qa: string | null; sha: string; label?: string }) {
-  const href = qaBuildUrl(qa, sha)
-  if (!href) return <span className="text-muted-foreground">{qa ? 'Полный SHA неизвестен.' : 'Адрес QA Studio не настроен.'}</span>
+function QaBuildLink({ sha, label = 'Проверки этой сборки' }: { sha: string; label?: string }) {
+  const href = qaBuildUrl(sha)
+  if (!href) return <span className="text-muted-foreground">Полный SHA неизвестен.</span>
   return (
-    <a className="tap-target underline" href={href} referrerPolicy="no-referrer" title={sha}>
+    <a className="tap-target underline" href={href} title={sha}>
       {label} <code>{sha.slice(0, 7)}</code>
     </a>
   )
 }
 
-function QaChecks({ release, qa }: { release: ReleaseCandidate; qa: string | null }) {
+function QaChecks({ release }: { release: ReleaseCandidate }) {
   const sha = confirmedSha(release)
   const restored = release.rollback ? verifiedSha(release.rollback.verify, release.rollback.target_sha) : null
   return (
     <>
       <dt className="text-muted-foreground">Проверки в QA Studio</dt>
       <dd className="grid gap-1">
-        {sha ? <QaBuildLink qa={qa} sha={sha} /> : <span className="text-muted-foreground">Ссылки нет. {unconfirmedReason(release)}</span>}
-        {restored && <QaBuildLink qa={qa} sha={restored} label="Версия после отката" />}
+        {sha ? <QaBuildLink sha={sha} /> : <span className="text-muted-foreground">Ссылки нет. {unconfirmedReason(release)}</span>}
+        {restored && <QaBuildLink sha={restored} label="Версия после отката" />}
       </dd>
     </>
   )
@@ -220,7 +218,6 @@ function ReleaseItem({
   release,
   task,
   tasks,
-  qa,
   queue,
   releases,
   participant,
@@ -318,7 +315,7 @@ function ReleaseItem({
           </>
         )}
         <Composition release={release} releases={releases} tasks={tasks} onOpenTask={onOpenTask} />
-        <QaChecks release={release} qa={qa} />
+        <QaChecks release={release} />
         {release.deploy && (
           <>
             <dt className="text-muted-foreground">Деплой Render</dt>
@@ -539,7 +536,7 @@ const REVERT_LABELS: Record<NonNullable<ReleaseCandidate['revert']>['status'], s
   merged: 'кандидат исправления создан',
 }
 
-export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefresh, onOpenTask, readOnly, qa = null }: ReleaseQueueProps) {
+export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefresh, onOpenTask, readOnly }: ReleaseQueueProps) {
   const pending = pendingReleases(releases, queue)
   const history = releases.filter((release) => !QUEUE_STATUSES.includes(release.status))
   const isAdmin = participant.role === 'admin'
@@ -557,7 +554,6 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
       release={release}
       task={tasks.find((task) => task.id === release.task_id)}
       tasks={tasks}
-      qa={qa}
       queue={queue}
       releases={releases}
       participant={participant}
@@ -629,10 +625,9 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
 interface ReleaseSummaryProps extends Pick<ReleaseQueueProps, 'releases' | 'tasks' | 'queue'> {
   updatedAt: string
   mergeQueue?: MergeQueueState | null
-  qa?: string | null
 }
 
-export function ReleaseSummary({ releases, tasks, queue, updatedAt, mergeQueue = null, qa = null }: ReleaseSummaryProps) {
+export function ReleaseSummary({ releases, tasks, queue, updatedAt, mergeQueue = null }: ReleaseSummaryProps) {
   const pending = pendingReleases(releases, queue)
   const active = pending.find((item) => item.id === queue?.active_release_id)
   const published = releases.find((item) => item.is_published)
@@ -721,7 +716,7 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt, mergeQueue =
         <div className="external">
           Опубликовано сейчас <code title={published.commit_sha}>{published.commit_sha.slice(0, 7)}</code>
           {confirmedSha(published)
-            ? qaBuildUrl(qa, published.commit_sha) && <QaBuildLink qa={qa} sha={published.commit_sha} label="Проверки в QA Studio" />
+            ? <QaBuildLink sha={published.commit_sha} label="Проверки в QA Studio" />
             : published.verify && <span>Сборка не подтверждена проверкой</span>}
         </div>
       )}

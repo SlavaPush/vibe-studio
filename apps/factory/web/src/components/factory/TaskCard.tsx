@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  apiUrl,
   asApiError,
   decideTask,
   isStale,
@@ -852,7 +853,7 @@ function ReportView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
                   {check.artifact_urls.map((url) => (
                     <div key={url}>
                       <a
-                        href={url}
+                        href={apiUrl(url)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="tap-target underline underline-offset-4"

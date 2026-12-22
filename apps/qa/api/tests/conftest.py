@@ -19,7 +19,7 @@ from access.tests import test_registry as registry
 from app.main import create_app
 
 ROOT = Path(__file__).resolve().parents[4]
-ORIGIN = "https://qa.test"
+ORIGIN = "https://vibe.test"
 STAGE_SHA = "b" * 40
 DEMO_SHA = "a" * 40
 TEST_SHA = "c" * 40
@@ -52,7 +52,7 @@ def postgres():
                 time.sleep(0.25)
         registry.prepare()
         with registry.connect("postgres") as conn:
-            for role in ("qa_api", "qa_runner"):
+            for role in ("qa_api", "qa_runner", "factory"):
                 conn.execute(sql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(
                     sql.Identifier(role), sql.Literal(registry.PASSWORDS[role]),
                 ))
@@ -111,15 +111,15 @@ def db(postgres):
     with registry.connect("postgres") as conn:
         conn.execute("""
             TRUNCATE qa.profiles, qa.saved_scenarios, qa.measurements, environments.versions,
-                     access.accounts, access.events CASCADE
+                     access.accounts, access.events, access.login_attempts CASCADE
         """)
         conn.execute("UPDATE access.settings SET paid_allowed = true")
         registry.register("registry_admin", "stage", "https://stage.test", STAGE_SHA)
         registry.register("registry_admin", "stage", "https://stage.test", STAGE_SHA)
-        registry.register("registry_admin", "demo-a", "https://demo-a.test", DEMO_SHA, STAGE_SHA)
+        registry.register("registry_admin", "prod", "https://prod.test", DEMO_SHA, STAGE_SHA)
         conn.execute("""
             INSERT INTO qa.measurements (environment, version_no, commit_sha, instance)
-            VALUES ('stage', 2, %s, 'process-1'), ('demo-a', 1, %s, 'process-2')
+            VALUES ('stage', 2, %s, 'process-1'), ('prod', 1, %s, 'process-2')
         """, (STAGE_SHA, DEMO_SHA))
         add_scenario(conn)
         yield conn
@@ -140,7 +140,7 @@ class Client:
 
     @contextmanager
     def connect(self, method, path, body=None, **headers):
-        defaults = {"Host": "qa.test", "Origin": ORIGIN, "X-Forwarded-For": self.address}
+        defaults = {"Host": "vibe.test","Origin": ORIGIN, "X-Forwarded-For": self.address}
         if self.cookie:
             defaults["Cookie"] = self.cookie
         if body is not None:
