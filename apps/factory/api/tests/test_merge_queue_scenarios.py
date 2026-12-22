@@ -8,7 +8,7 @@ from test_merge_queue import (  # noqa: F401
 from test_release_worker import Crash, setup  # noqa: F401
 from test_suspension_release import login_of
 
-from app.release import ReleaseWorker
+from app.release import PR_REVIEW, ReleaseWorker
 from app.sandbox import suite_steps
 from app.schemas import MergeQueueState, TaskEventType, TaskStatus
 from app.secret_scan import scan_range
@@ -422,6 +422,24 @@ def test_retry_after_cancelled_checks_never_calls_reviewer_past_limit(queue, mon
     assert "Предел обращений агента ревью PR исчерпан" in answer.text
     run(queue, 8)
     assert len(queue.gateway.role_calls("pr_reviewer", second)) == limit
+
+
+def test_review_started_marker_matches_only_this_task_and_head(queue):
+    worker = queue.worker()
+    other, _ = add_task(queue, {"apps/chat/web/src/Other.tsx": "export const other = true\n"})
+    head = "a" * 40
+    worker.ops.begin(PR_REVIEW, f"{PR_REVIEW}:{other}:{head}", other, None)
+    worker.ops.begin(PR_REVIEW, f"{PR_REVIEW}:{queue.task_id}:{'b' * 40}", queue.task_id, None)
+    worker.ops.begin(PR_REVIEW, f"{PR_REVIEW}:rel-1:{'c' * 40}", queue.task_id, "rel-1")
+    worker.ops.begin("merge_pr", f"merge_pr:{queue.task_id}:{'d' * 40}", queue.task_id, None)
+    with queue.store.db.connection() as conn:
+        def started(task_id, sha):
+            return queue.store.pr_review_started(conn, task_id, sha)
+
+        assert started(other, head) and not started(queue.task_id, head)
+        assert started(queue.task_id, "b" * 40) and not started(queue.task_id, "b" * 39)
+        assert not started(queue.task_id, "c" * 40) and not started(queue.task_id, "d" * 40)
+        assert not started(queue.task_id, None)
 
 
 def test_owner_wait_frees_slot_and_keeps_ready_order(queue):
