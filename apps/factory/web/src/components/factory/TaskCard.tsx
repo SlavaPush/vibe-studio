@@ -22,7 +22,7 @@ import {
   type TaskEvent,
   type TaskStatus,
 } from '@/api/types'
-import { ConfirmButton, DecisionMessage } from '@/components/factory/DecisionControls'
+import { ConfirmButton, DecisionMessage, StaleConfirmation, useConfirmation } from '@/components/factory/DecisionControls'
 import { TaskHistoryDialog } from '@/components/factory/DecisionHistory'
 import { EventFeed, NowLine, PipelineBoard } from '@/components/factory/PipelineBoard'
 import { ChangesSummary, ChecksSummary, Versions } from '@/components/factory/TaskSummary'
@@ -152,6 +152,11 @@ export function TaskCard({
   const retry = canAct(participant, task, 'retry')
   const roleCanRetry = participant.id === task.owner_id || retry.allowed
   const showCancel = !readOnly && task.owner_id === participant.id && TASK_DECISION_STATUSES.cancel.includes(task.status)
+  const cancelConfirm = useConfirmation(
+    showCancel && cancel.allowed,
+    readOnly ? 'Связь с Factory потеряна.' : cancel.allowed ? '' : cancel.reason,
+    'task-decision',
+  )
   const changes = task.changed_files.length > 0 || task.branch || task.head_sha || task.merge_sha
   const checks = task.head_sha || task.merge_sha || task.checks || task.pr_review
   const activeRelease = releases.find((item) => item.id === queue?.active_release_id)
@@ -289,6 +294,7 @@ export function TaskCard({
               </>
             )}
             {(task.rework_count > 0 || task.rework_reason) && <ReworkPanel task={task} />}
+            <StaleConfirmation text={cancelConfirm.stale} />
             <DecisionMessage
               notice={decision.notice}
               pending={decision.pending}
@@ -460,7 +466,8 @@ export function TaskCard({
           {showCancel && (
             <div className="cancel">
               <ConfirmButton
-                key={task.version}
+                open={cancelConfirm.open}
+                onOpenChange={cancelConfirm.onOpenChange}
                 label={DECISION_LABELS.cancel}
                 title="Отменить задачу?"
                 description={

@@ -1428,6 +1428,21 @@ describe('ReleaseQueue', () => {
     expect(screen.getByRole('button', { name: 'Откатить' })).toBeEnabled()
   })
 
+  it('подтверждение отката переживает новую версию и закрывается с причиной, когда откат стал недоступен', async () => {
+    const api = fakeApi()
+    const { rerender } = renderQueue(admin)
+    fireEvent.click(screen.getByRole('button', { name: 'Откатить' }))
+    const dialog = await screen.findByRole('alertdialog', { name: `Откатить выпуск ${published.id}?` })
+    rerender(releases.map((item) => (item.id === published.id ? { ...item, version: item.version + 1 } : item)))
+    expect(screen.getByRole('alertdialog')).toBe(dialog)
+    rerender(releases.map((item) => (item.id === published.id ? { ...item, version: item.version + 2, is_published: false } : item)))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    const status = document.getElementById(`release-status-${published.id}`) as HTMLElement
+    await waitFor(() => expect(status).toHaveFocus())
+    expect(screen.getByText(/^Подтверждение устарело, решение не отправлено\./)).toHaveTextContent('Откатить можно только опубликованный сейчас выпуск.')
+    expect(api.calls).toHaveLength(0)
+  })
+
   it('откат требует подтверждения в диалоге', async () => {
     const api = fakeApi()
     api.on(`POST /api/releases/${published.id}/decisions`, { decision_id: 'dec_10' })

@@ -11,7 +11,7 @@ import type {
   Task,
   VerifyResult,
 } from '@/api/types'
-import { ConfirmButton, DecisionMessage } from '@/components/factory/DecisionControls'
+import { ConfirmButton, DecisionMessage, StaleConfirmation, useConfirmation } from '@/components/factory/DecisionControls'
 import { AuthorTime, RecordedDecision, ReleaseOrigin } from '@/components/factory/DecisionHistory'
 import { Icon } from '@/components/factory/Icon'
 import { MergeQueueSummary } from '@/components/factory/MergeQueue'
@@ -244,6 +244,12 @@ function ReleaseItem({
   const active = queue?.active_release_id === release.id
   const halted = action === 'resume_releases' && !!release.blocked_reason
   const statusId = `release-status-${release.id}`
+  const permission = canAct(participant, release, action, queue)
+  const confirmation = useConfirmation(
+    !readOnly && permission.allowed && !queued,
+    readOnly ? 'Связь с Factory потеряна.' : !permission.allowed ? permission.reason : 'Откат этого выпуска уже в очереди.',
+    statusId,
+  )
 
   return (
     <li className="grid gap-2 rounded-md border p-3 text-sm">
@@ -360,7 +366,7 @@ function ReleaseItem({
           </>
         )}
       </dl>
-      {!readOnly && canAct(participant, release, action, queue).allowed && (
+      {!readOnly && permission.allowed && (
         <div className="grid gap-2">
           {action === 'rollback' && (
             <>
@@ -376,7 +382,8 @@ function ReleaseItem({
           )}
           <div>
             <ConfirmButton
-              key={release.version}
+              open={confirmation.open}
+              onOpenChange={confirmation.onOpenChange}
               label={DECISION_LABELS[action]}
               title={action === 'rollback' ? `Откатить выпуск ${release.id}?` : `Возобновить выпуск ${release.id}?`}
               description={
@@ -393,6 +400,7 @@ function ReleaseItem({
           </div>
         </div>
       )}
+      <StaleConfirmation text={confirmation.stale} />
       <DecisionMessage
         notice={decision.notice}
         readOnly={readOnly}
@@ -419,6 +427,11 @@ function ResumeForm({ release, run, onRefresh, readOnly }: Pick<BlockedProps, 'r
   const valid = FIX_SHA.test(fixSha)
   const revert = release.revert
   const retry = revert?.status === 'needs_attention' && !(revert.source === 'auto' && revert.fix_sha)
+  const confirmation = useConfirmation(
+    !readOnly && retry,
+    readOnly ? 'Связь с Factory потеряна.' : `Повтор revert-PR больше не требуется: ${revert ? REVERT_LABELS[revert.status] : 'revert-PR нет'}.`,
+    `release-status-${release.id}`,
+  )
   return (
     <form
       hidden={readOnly}
@@ -443,7 +456,8 @@ function ResumeForm({ release, run, onRefresh, readOnly }: Pick<BlockedProps, 'r
         </Button>
         {!readOnly && retry && (
           <ConfirmButton
-            key={release.version}
+            open={confirmation.open}
+            onOpenChange={confirmation.onOpenChange}
             label="Повторить revert-PR"
             title={`Повторить revert-PR выпуска ${release.id}?`}
             description="Фабрика закроет прежний revert-PR, если он открыт, заново создаст revert слияний фабрики от текущего main и откроет новый PR. Блокировка сохраняется до публикации исправления."
@@ -452,6 +466,7 @@ function ResumeForm({ release, run, onRefresh, readOnly }: Pick<BlockedProps, 'r
           />
         )}
       </div>
+      <StaleConfirmation text={confirmation.stale} />
       <DecisionMessage
         notice={decision.notice}
         readOnly={readOnly}
