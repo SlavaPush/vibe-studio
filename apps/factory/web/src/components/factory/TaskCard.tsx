@@ -741,8 +741,15 @@ function DiffView({ task, run }: Pick<TaskCardProps, 'task' | 'run'>) {
 
 function DiffText({ text }: { text: string }) {
   const [full, setFull] = useState(false)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const collapsed = useRef(false)
   const id = useId()
   const lines = text.replace(/\n$/, '').split('\n').length
+  useLayoutEffect(() => {
+    if (!collapsed.current) return
+    collapsed.current = false
+    toggle.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [full])
   return (
     <>
       <p className="text-sm text-muted-foreground">Строк в diff: {lines}.</p>
@@ -754,7 +761,10 @@ function DiffText({ text }: { text: string }) {
       >
         {text}
       </pre>
-      <button type="button" className="textlink justify-self-start" aria-controls={id} aria-expanded={full} onClick={() => setFull(!full)}>
+      <button ref={toggle} type="button" className="textlink justify-self-start" aria-controls={id} aria-expanded={full} onClick={() => {
+        collapsed.current = full
+        setFull(!full)
+      }}>
         {full ? 'Свернуть diff' : 'Показать diff полностью'}
       </button>
     </>
