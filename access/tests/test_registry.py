@@ -575,7 +575,7 @@ class LoginAttempts(RegistryCase):
     def end(self, role, attempt_id, outcome):
         run(role, "SELECT access.login_end(%s, %s)", (attempt_id, outcome))
 
-    def fail(self, role, pair=None):
+    def deny(self, role, pair=None):
         attempt_id, retry_after = self.begin(role, pair)
         self.assertIsNone(retry_after)
         self.end(role, attempt_id, "denied")
@@ -588,7 +588,7 @@ class LoginAttempts(RegistryCase):
 
     def test_panels_share_pair_limit(self):
         for role in ("factory", "qa_api", "factory", "factory", "qa_api"):
-            self.fail(role)
+            self.deny(role)
         self.assertLimited()
         self.assertIsNotNone(self.begin("qa_api", secrets.token_bytes(32))[0])
         run("registry_owner", "UPDATE access.login_attempts SET at = at - interval '15 minutes' WHERE pair_hash = %s",
@@ -597,19 +597,26 @@ class LoginAttempts(RegistryCase):
 
     def test_panels_share_source_limit(self):
         for index in range(30):
-            self.fail(("factory", "qa_api")[index % 2], secrets.token_bytes(32))
+            self.deny(("factory", "qa_api")[index % 2], secrets.token_bytes(32))
         self.assertLimited(secrets.token_bytes(32))
 
     def test_success_clears_pair_but_not_source(self):
         for _ in range(4):
-            self.fail("factory")
+            self.deny("factory")
         self.end("qa_api", self.begin("qa_api")[0], "ok")
         for _ in range(5):
-            self.fail("factory")
+            self.deny("factory")
         self.assertLimited()
         for _ in range(21):
-            self.fail("qa_api", secrets.token_bytes(32))
+            self.deny("qa_api", secrets.token_bytes(32))
         self.assertLimited(secrets.token_bytes(32))
+
+    def test_success_keeps_failures_of_other_login(self):
+        for _ in range(4):
+            self.deny("factory")
+        self.end("qa_api", self.begin("qa_api", secrets.token_bytes(32))[0], "ok")
+        self.deny("factory")
+        self.assertLimited()
 
     def test_simultaneous_attempts_take_places(self):
         with ThreadPoolExecutor(8) as workers:
