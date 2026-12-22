@@ -416,6 +416,9 @@ class ReleaseCandidate(ContractModel):
     revert: RevertResult | None
     reason: str | None = None
     decisions: list[DecisionRecord] = Field(default_factory=list)
+    stage_state: Literal["requesting", "waiting", "held", "released"] | None = None
+    stage_wait: str | None = None
+    stage_initiator: str | None = None
 
 
 class ReleaseQueueState(ContractModel):
