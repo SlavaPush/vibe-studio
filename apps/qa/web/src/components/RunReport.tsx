@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import { ApiRequestError, asApiError, downloadFile, fileUrl } from '@/api/client'
+import { ApiRequestError, apiUrl, asApiError, downloadFile, fileUrl } from '@/api/client'
 import type { Attempt, Evidence, Report, Run, ScenarioResult } from '@/api/types'
 import { Button, Muted } from '@/components/ui'
 import { attemptFailure, reasonText } from '@/lib/describe'
@@ -175,7 +175,7 @@ export function FileAction({ file, onStale }: { file: Evidence; onStale: () => v
   if (file.status === 'available') {
     action = (
       <a
-        href={fileUrl(file.run_id, file.id)}
+        href={apiUrl(fileUrl(file.run_id, file.id))}
         download
         className="underline"
         aria-label={`Скачать файл ${file.id}: ${EVIDENCE_KIND[file.kind] ?? file.kind}`}

@@ -14,7 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 IMAGE = re.search(r"image: (caddy:\S+)", (HERE / "compose.yaml").read_text())[1]
 LABEL = "codex.qa-2-9"
-NAMES = ("stage.test", "prod.test", "qa.test")
+NAMES = ("stage.test", "prod.test", "vibe.test")
 PANEL = b"<!doctype html><title>QA Studio</title>"
 
 
@@ -42,7 +42,7 @@ class Upstream(BaseHTTPRequestHandler):
             self.server.release.wait(10)
             self.close_connection = True
             return
-        data = json.dumps({"path": self.path}).encode()
+        data = json.dumps({"app": self.server.app, "path": self.path}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -69,7 +69,7 @@ class Caddy(unittest.TestCase):
         cls.ca = root / "ca.pem"
         key = root / "key.pem"
         subprocess.run([
-            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=qa.test",
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=vibe.test",
             "-addext", "subjectAltName=" + ",".join(f"DNS:{name}" for name in NAMES),
             "-keyout", key, "-out", cls.ca,
         ], check=True, capture_output=True)
@@ -80,19 +80,23 @@ class Caddy(unittest.TestCase):
             path.chmod(0o755 if path.is_dir() else 0o644)
         root.chmod(0o755)
 
-        cls.upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
-        cls.upstream.daemon_threads = True
-        cls.upstream.seen = []
-        cls.upstream.release = threading.Event()
-        threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
-        cls.addClassCleanup(cls.upstream.server_close)
-        cls.addClassCleanup(cls.upstream.shutdown)
-        cls.addClassCleanup(cls.upstream.release.set)
+        cls.seen = []
+        cls.release = threading.Event()
+        ports = {}
+        for app in ("qa", "factory"):
+            upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+            upstream.daemon_threads = True
+            upstream.app, upstream.seen, upstream.release = app, cls.seen, cls.release
+            threading.Thread(target=upstream.serve_forever, daemon=True).start()
+            cls.addClassCleanup(upstream.server_close)
+            cls.addClassCleanup(upstream.shutdown)
+            ports[app] = upstream.server_address[1]
+        cls.addClassCleanup(cls.release.set)
 
         cls.container = docker(
             "run", "-d", "--pull", "never", "--label", LABEL,
             "-p", "127.0.0.1::443", "-p", "127.0.0.1::8443", "-p", "127.0.0.1::8444",
-            "-e", f"QA_API_PORT={cls.upstream.server_address[1]}",
+            "-e", f"QA_API_PORT={ports['qa']}", "-e", f"FACTORY_API_PORT={ports['factory']}",
             "-v", f"{HERE / 'Caddyfile'}:/etc/caddy/Caddyfile:ro",
             "-v", f"{root / 'certs'}:/certs:ro", "-v", f"{root / 'site'}:/srv/qa:ro",
             IMAGE,
@@ -113,10 +117,10 @@ class Caddy(unittest.TestCase):
                 time.sleep(0.2)
 
     def setUp(self):
-        self.upstream.seen.clear()
+        self.seen.clear()
 
     @classmethod
-    def connect(cls, sni="qa.test", port=443):
+    def connect(cls, sni="vibe.test", port=443):
         context = ssl.create_default_context(cafile=cls.ca)
         sock = socket.create_connection(("127.0.0.1", cls.ports[port]), timeout=5)
         connection = http.client.HTTPConnection(sni, timeout=5)
@@ -124,7 +128,7 @@ class Caddy(unittest.TestCase):
         return connection
 
     @classmethod
-    def request(cls, method, path, *, sni="qa.test", host=None, port=443, headers=None, body=None):
+    def request(cls, method, path, *, sni="vibe.test", host=None, port=443, headers=None, body=None):
         connection = cls.connect(sni, port)
         connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
         connection.putheader("Host", host or sni)
@@ -140,59 +144,78 @@ class Caddy(unittest.TestCase):
         return response, data
 
     def test_panel_from_build(self):
-        response, data = self.request("GET", "/")
+        response, data = self.request("GET", "/qa/")
         self.assertEqual((response.status, data), (200, PANEL))
-        response, _ = self.request("GET", "/missing.js")
-        self.assertEqual(response.status, 404)
-        self.assertEqual(self.upstream.seen, [])
+        for path in ("/qa/missing.js", "/", "/api/me", "/qaz/"):
+            with self.subTest(path=path):
+                response, _ = self.request("GET", path)
+                self.assertEqual(response.status, 404)
+        self.assertEqual(self.seen, [])
 
-    def test_api_keeps_path_host_and_origin(self):
+    def test_panel_address_without_slash(self):
+        for app in ("qa", "factory"):
+            with self.subTest(app=app):
+                response, _ = self.request("GET", f"/{app}")
+                self.assertEqual((response.status, response.getheader("Location")), (302, f"/{app}/"))
+
+    def test_api_gets_path_without_prefix(self):
         body = '{"login":"a","password":"b"}'
-        response, data = self.request("POST", "/api/session?x=1", body=body, headers={
-            "Origin": "https://qa.test", "X-Forwarded-For": "203.0.113.9", "X-Forwarded-Proto": "http",
-        })
-        self.assertEqual((response.status, json.loads(data)), (200, {"path": "/api/session?x=1"}))
-        [seen] = self.upstream.seen
-        self.assertEqual(seen["method"], "POST")
-        self.assertEqual(seen["body"], body)
-        self.assertEqual(seen["host"], ["qa.test"])
-        self.assertEqual(seen["origin"], ["https://qa.test"])
-        self.assertEqual(seen["proto"], ["https"])
-        [address] = seen["forwarded_for"]
-        self.assertNotIn("203.0.113.9", address)
-        self.assertNotIn(",", address)
+        for app in ("qa", "factory"):
+            with self.subTest(app=app):
+                self.seen.clear()
+                response, data = self.request("POST", f"/{app}/api/session?x=1", body=body, headers={
+                    "Origin": "https://vibe.test", "X-Forwarded-For": "203.0.113.9", "X-Forwarded-Proto": "http",
+                })
+                self.assertEqual((response.status, json.loads(data)), (200, {"app": app, "path": "/api/session?x=1"}))
+                [seen] = self.seen
+                self.assertEqual(seen["method"], "POST")
+                self.assertEqual(seen["body"], body)
+                self.assertEqual(seen["host"], ["vibe.test"])
+                self.assertEqual(seen["origin"], ["https://vibe.test"])
+                self.assertEqual(seen["proto"], ["https"])
+                [address] = seen["forwarded_for"]
+                self.assertNotIn("203.0.113.9", address)
+                self.assertNotIn(",", address)
+
+    def test_factory_serves_its_panel(self):
+        for path in ("/", "/assets/index.js"):
+            with self.subTest(path=path):
+                response, data = self.request("GET", f"/factory{path}")
+                self.assertEqual((response.status, json.loads(data)), (200, {"app": "factory", "path": path}))
 
     def test_events_are_not_buffered(self):
-        self.upstream.release.clear()
-        connection = self.connect()
-        try:
-            connection.request("GET", "/api/events", headers={"Accept": "text/event-stream"})
-            started = time.monotonic()
-            response = connection.getresponse()
-            self.assertEqual(response.status, 200)
-            self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
-            self.assertEqual(response.readline(), b"id: 1\n")
-            self.assertLess(time.monotonic() - started, 3)
-        finally:
-            self.upstream.release.set()
-            connection.close()
+        for app in ("qa", "factory"):
+            with self.subTest(app=app):
+                self.release.clear()
+                connection = self.connect()
+                try:
+                    connection.request("GET", f"/{app}/api/events", headers={"Accept": "text/event-stream"})
+                    started = time.monotonic()
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
+                    self.assertEqual(response.readline(), b"id: 1\n")
+                    self.assertLess(time.monotonic() - started, 3)
+                finally:
+                    self.release.set()
+                    connection.close()
 
     def test_name_and_host_must_match(self):
-        for sni, host in (("qa.test", "stage.test"), ("stage.test", "qa.test"), ("qa.test", "factory.test")):
+        for sni, host in (("vibe.test", "stage.test"), ("stage.test", "vibe.test"), ("vibe.test", "qa.test")):
             with self.subTest(sni=sni, host=host):
-                response, _ = self.request("GET", "/api/me", sni=sni, host=host)
+                response, _ = self.request("GET", "/qa/api/me", sni=sni, host=host)
                 self.assertEqual(response.status, 421)
-        self.assertEqual(self.upstream.seen, [])
+        self.assertEqual(self.seen, [])
 
     def test_chat_ports_do_not_serve_panel(self):
         for port in (8443, 8444):
             with self.subTest(port=port):
                 try:
-                    response, data = self.request("GET", "/api/me", port=port)
+                    response, data = self.request("GET", "/qa/api/me", port=port)
                 except (ssl.SSLError, ConnectionError):
                     continue
                 self.assertEqual(data, b"")
-        self.assertEqual(self.upstream.seen, [])
+        self.assertEqual(self.seen, [])
 
 
 if __name__ == "__main__":

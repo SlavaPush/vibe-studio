@@ -12,14 +12,15 @@ from app.errors import Error
 from app.schemas import Event
 
 PING_SECONDS = 15
+CHECK_SECONDS = 5
 
 
 async def watch_session(request):
     deadline = time.monotonic()
     while True:
-        deadline += auth.STATUS_TTL
+        deadline += CHECK_SECONDS
         await asyncio.sleep(max(0, deadline - time.monotonic()))
-        await auth.session(request, fresh=True)
+        await auth.session(request)
 
 
 async def messages(request, task_id, cursor):

@@ -42,7 +42,7 @@ export function fakeApi() {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const call: Call = {
       method: init?.method ?? 'GET',
-      path: String(input),
+      path: String(input).replace('/factory/api/', '/api/'),
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
     }
     calls.push(call)
@@ -87,7 +87,7 @@ export class FakeEventSource {
   }
 
   static all(url: string) {
-    return FakeEventSource.instances.filter((source) => source.url === url)
+    return FakeEventSource.instances.filter((source) => source.url === `/factory${url}`)
   }
 
   static last(url: string) {

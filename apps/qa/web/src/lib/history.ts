@@ -85,13 +85,3 @@ export function utcTime(value: string, now?: number, seconds = false) {
   const sameDay = now !== undefined && at.toISOString().slice(0, 10) === new Date(now).toISOString().slice(0, 10)
   return `${sameDay ? '' : date.format(at) + ', '}${at.toISOString().slice(11, seconds ? 19 : 16)}`
 }
-
-export function factoryUrl(value: string | undefined): string | null {
-  if (!value || /[\\\s]/.test(value) || !/^https?:\/\/[^/?#]/i.test(value)) return null
-  try {
-    const url = new URL(value)
-    return url.username || url.password ? null : url.href
-  } catch {
-    return null
-  }
-}

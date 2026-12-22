@@ -51,11 +51,13 @@ def end_attempt(conn, run, result, reasons, data=None):
     row = conn.execute("""
         UPDATE qa.attempts SET status = %s, result = %s, reasons = %s,
                category = %s, assertion_id = %s, expected = %s, actual = %s, steps = %s, omission = %s,
+               chat_sent = %s, chat_model = %s, chat_response_ms = %s,
                finished_at = clock_timestamp(), lease_until = NULL
         WHERE run_id = %s AND status = 'running'
         RETURNING id, scenario_id, number, status, result, category, assertion_id, reasons, omission
     """, (status, result, reasons, category, details.get("assertion_id"), details.get("expected"),
-          details.get("actual"), details.get("steps", []), details.get("omission"), run["id"])).fetchone()
+          details.get("actual"), details.get("steps", []), details.get("omission"),
+          details.get("chat_sent"), details.get("chat_model"), details.get("chat_response_ms"), run["id"])).fetchone()
     if row:
         event(conn, run, result or reasons[0], attempt=row["id"], status=status)
         if data:

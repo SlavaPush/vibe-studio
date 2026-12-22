@@ -257,7 +257,7 @@ describe('файлы доказательств', () => {
     signedIn(api)
     const section = await files(api)
     const links = within(section).getAllByRole('link', { name: /^Скачать файл/ })
-    expect(links.map((link) => link.getAttribute('href'))).toEqual(['/api/runs/run_1/files/fil_1', '/api/runs/run_1/files/fil_5'])
+    expect(links.map((link) => link.getAttribute('href'))).toEqual(['/qa/api/runs/run_1/files/fil_1', '/qa/api/runs/run_1/files/fil_5'])
     expect(links.map((link) => link.getAttribute('aria-label'))).toEqual([
       'Скачать файл fil_1: Сведения о попытке',
       'Скачать файл fil_5: Trace Playwright',

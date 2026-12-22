@@ -32,9 +32,10 @@ ACTIONS = {
     "value": (("target", "expected", "criterion"), ("textbox",)),
     "checked": (("target", "expected", "criterion"), ("checkbox", "radio", "switch")),
     "optionsEqualCatalog": (("target", "criterion"), ("combobox",)),
+    "send": ((), ()),
+    "replyReceived": (("criterion",), ()),
 }
-ASSERTIONS = ("visible", "hidden", "text", "value", "checked", "optionsEqualCatalog")
-FORBIDDEN_ACTIONS = ("send", "replyReceived")
+ASSERTIONS = ("visible", "hidden", "text", "value", "checked", "optionsEqualCatalog", "replyReceived")
 SEND_NAMES = ("Отправить", "В очередь")
 PRESS_FIELD = "Название диалога"
 PRESS_KEYS = ("Enter", "Escape")
@@ -115,18 +116,15 @@ def check_operation(op):
     action = op.get("action")
     if type(action) is not str:
         fail("unknown_action")
-    if action in FORBIDDEN_ACTIONS:
-        fail("forbidden_action")
     if action not in ACTIONS:
         fail("unknown_action")
     names, roles = ACTIONS[action]
     fields(op, ("action", *names))
-    if "target" not in names:
-        return
-    check_target(op["target"])
-    target = op["target"]
-    if target["role"] not in roles:
-        fail("invalid_role")
+    target = op.get("target")
+    if "target" in names:
+        check_target(target)
+        if target["role"] not in roles:
+            fail("invalid_role")
     if "criterion" in names and (type(op["criterion"]) is not str or not CRITERION.fullmatch(op["criterion"])):
         fail("invalid_value")
     if action == "click" and target["role"] == "button" and target["name"] in SEND_NAMES:

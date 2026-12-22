@@ -29,7 +29,7 @@ describe('клиент API', () => {
     api.on('GET /api/tasks', [])
     await expect(listTasks()).resolves.toEqual([])
     expect(api.fetch).toHaveBeenCalledWith(
-      '/api/tasks',
+      '/factory/api/tasks',
       expect.objectContaining({ credentials: 'same-origin' }),
     )
   })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Run } from '@/api/types'
-import { buildFromPath, buildPath, comparisonFromPath, comparisonPath, defaultFilters, factoryUrl, range, runSelection } from '@/lib/history'
+import { buildFromPath, buildPath, comparisonFromPath, comparisonPath, defaultFilters, range, runSelection } from '@/lib/history'
 import { example } from '@/test/fake-api'
 
 describe('границы истории в UTC', () => {
@@ -60,18 +60,5 @@ describe('переходы к сборке и сравнению', () => {
     expect(result.shown).toEqual([])
     expect(runSelection([changed], { ...filters, status: 'queued' }, now).selected).toEqual([changed])
     expect(runSelection([changed], { ...filters, env: 'stage' }, now).selected).toEqual([])
-  })
-})
-
-describe('переход в Factory', () => {
-  it.each([undefined, '', '/', 'https://', 'http:///admin', 'https://?url=x', 'https://#x',
-    'https://example.test/a b', 'http://example.test/\\factory', 'https://name:pass@example.test/',
-    'javascript:alert(1)', 'file:///factory', '//example.test'])('скрывает непригодный адрес %s', (address) => {
-    expect(factoryUrl(address)).toBeNull()
-  })
-
-  it('сохраняет абсолютный адрес приложения', () => {
-    expect(factoryUrl('https://factory.example.test')).toBe('https://factory.example.test/')
-    expect(factoryUrl('http://127.0.0.1:18440/factory/')).toBe('http://127.0.0.1:18440/factory/')
   })
 })

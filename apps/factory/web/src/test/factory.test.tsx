@@ -843,7 +843,7 @@ describe('TaskCard: вкладки', () => {
     renderCard(maria)
     openTab('Проверки')
     const link = await screen.findByRole('link', { name: 'build.log' })
-    expect(link).toHaveAttribute('href', '/api/tasks/tsk_101/artifacts/build.log')
+    expect(link).toHaveAttribute('href', '/factory/api/tasks/tsk_101/artifacts/build.log')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
     expect(screen.getAllByText('нет данных', { exact: true })).toHaveLength(2)

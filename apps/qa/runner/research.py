@@ -316,7 +316,7 @@ def answer(channel: Channel, deadline: float, tick, users: list[dict]) -> dict:
 
 
 def source_of(op: dict) -> str | None:
-    if op["action"] == "optionsEqualCatalog":
+    if op["action"] in ("optionsEqualCatalog", "replyReceived"):
         return "api"
     if op["action"] in ("text", "value"):
         return "plan"

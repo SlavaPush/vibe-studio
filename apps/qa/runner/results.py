@@ -4,6 +4,7 @@ import shutil
 import unicodedata
 
 from . import files
+from .generate import CHAT_REPLY
 
 
 def attachments(data):
@@ -69,6 +70,9 @@ def collect(root, data, users):
         if data["scenario_id"] == "smoke":
             for kind, artifact, reason in attachments(data):
                 register(kind, artifact, reason)
+    if data["scenario_id"] == CHAT_REPLY:
+        chat = {} if report_error else data.get("chat", {})
+        details |= {"chat_sent": None if users else 0} | chat
     if (attempt_error or report_error) and data["result"] != "stale":
         data = data | {"result": "blocked"}
     return data | {"details": details, "problems": problems, "files": records}

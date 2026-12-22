@@ -69,7 +69,7 @@ class EventStream(StreamingResponse):
             deadline += self.check_seconds
             await asyncio.sleep(max(0.0, deadline - time.monotonic()))
             try:
-                active = await asyncio.wait_for(asyncio.to_thread(self.guard.recheck), self.check_limit)
+                active = await asyncio.wait_for(asyncio.to_thread(self.guard.ready), self.check_limit)
             except TimeoutError:
                 active = False
             if not active:

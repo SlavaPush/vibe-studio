@@ -50,7 +50,6 @@ class Settings:
     anthropic_base_url: str = "https://api.anthropic.com"
     models_policy: Path = POLICIES_DIR / "models.yaml"
     intake_policy: Path = POLICIES_DIR / "intake.yaml"
-    session_ttl_hours: int = 168
     tasks_per_hour: int = 5
     intake_timeout_seconds: float = 30.0
     sse_ping_seconds: float = 15.0

@@ -182,7 +182,7 @@ def test_preview_and_confirmation_on_local_git(user, clients, db, repos):
     assert preview["diff"].count("diff --git ") == 1 and added(preview["diff"]).encode() == content
     changes, data, commit = reproduce(repos, preview, committed_at(db, run_id, repos["sha"]))
     assert (changes, data, commit) == (f"A\t{PATH}", content, preview["commit_sha"])
-    report_url = f"{ORIGIN}/#/tasks/{task['id']}/runs/{run_id}"
+    report_url = f"{ORIGIN}/qa/#/tasks/{task['id']}/runs/{run_id}"
     assert preview["pr_title"] == f"QA {task['id']}: {TITLE}"
     assert preview["commit_message"] == (f"{preview['pr_title']}\n\nСценарий: model-reload\nФайл: {PATH}\n"
                                          f"SHA-256 файла: {preview['file_sha256']}\n")

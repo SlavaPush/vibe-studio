@@ -327,8 +327,6 @@ class Refusals(ResearchCase):
         before = self.control()
         for operations, reason in (
             ([OPEN, op("click", "button", "Отправить")], "send_forbidden"),
-            ([OPEN, {"action": "send"}], "forbidden_action"),
-            ([OPEN, {"action": "replyReceived"}], "forbidden_action"),
             ([OPEN, op("press", "textbox", "Сообщение", key="Enter")], "invalid_target"),
             ([OPEN, {"action": "evaluate", "code": "1"}], "unknown_action"),
             ([{"action": "open", "url": "https://prod.test"}], "unknown_field"),
@@ -346,6 +344,17 @@ class Refusals(ResearchCase):
                 if reason:
                     self.assertIn(reason, done["reasons"][0])
                 self.assertFalse(done["result"]["browser_started"])
+        self.assertEqual(self.control()["runs"], before["runs"])
+
+    def test_reply_steps_do_not_send(self):
+        before = self.control()
+        reply = [{"action": "send"}, {"action": "replyReceived", "criterion": "c1"}]
+        done = self.explore([OPEN, op("fill", "textbox", "Сообщение", value=TITLE),
+                             op("value", "textbox", "Сообщение", expected=TITLE), *reply])
+        self.assertEqual(done["outcome"], "done", done["reasons"])
+        self.assertEqual(self.statuses(done)[-2:], [("send", "ok", None), ("replyReceived", "ok", None)])
+        done = self.explore([OPEN, *reply])
+        self.assertEqual(self.statuses(done)[1], ("send", "unresolved", "disabled"))
         self.assertEqual(self.control()["runs"], before["runs"])
 
     def test_hidden_send_is_blocked(self):
