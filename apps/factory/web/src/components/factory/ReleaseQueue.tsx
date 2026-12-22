@@ -15,7 +15,7 @@ import { ConfirmButton, DecisionMessage, StaleConfirmation, useConfirmation } fr
 import { AuthorTime, RecordedDecision, ReleaseOrigin } from '@/components/factory/DecisionHistory'
 import { Icon } from '@/components/factory/Icon'
 import { MergeQueueSummary } from '@/components/factory/MergeQueue'
-import { confirmedSha, qaBuildUrl, stageHolder, stageReleasing, taskUrl, verifiedSha } from '@/lib/factory-state'
+import { confirmedSha, focusWhenUnavailable, qaBuildUrl, stageHolder, stageReleasing, taskUrl, verifiedSha } from '@/lib/factory-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -411,6 +411,8 @@ function ReleaseItem({
   )
 }
 
+type Confirmation = ReturnType<typeof useConfirmation>
+
 interface BlockedProps {
   readOnly?: boolean
   blocked: ReleaseCandidate | undefined
@@ -418,27 +420,29 @@ interface BlockedProps {
   participant: Participant
   run: Run
   onRefresh: (release: ReleaseCandidate) => void
+  retryConfirm: Confirmation
+  onDraft: (filled: boolean) => void
 }
 
-function ResumeForm({ release, run, onRefresh, readOnly }: Pick<BlockedProps, 'run' | 'onRefresh' | 'readOnly'> & { release: ReleaseCandidate }) {
+function needsRetry(revert: ReleaseCandidate['revert']) {
+  return revert?.status === 'needs_attention' && !(revert.source === 'auto' && revert.fix_sha)
+}
+
+function ResumeForm({ release, run, onRefresh, readOnly, retryConfirm, onDraft }: Pick<BlockedProps, 'run' | 'onRefresh' | 'readOnly' | 'retryConfirm' | 'onDraft'> & { release: ReleaseCandidate }) {
   const id = useId()
   const [fixSha, setFixSha] = useState('')
   const decision = useReleaseDecision('fix', release, run, onRefresh)
   const valid = FIX_SHA.test(fixSha)
-  const revert = release.revert
-  const retry = revert?.status === 'needs_attention' && !(revert.source === 'auto' && revert.fix_sha)
-  const confirmation = useConfirmation(
-    !readOnly && retry,
-    readOnly ? 'Связь с Factory потеряна.' : `Повтор revert-PR больше не требуется: ${revert ? REVERT_LABELS[revert.status] : 'revert-PR нет'}.`,
-    `release-status-${release.id}`,
-  )
+  const retry = needsRetry(release.revert)
   return (
     <form
       hidden={readOnly}
       className="grid gap-2"
       onSubmit={(event) => {
         event.preventDefault()
-        if (valid && !decision.pending && !readOnly) void decision.submit({ ...newDecision('resume_releases', release.version), fix_sha: fixSha })
+        if (!valid || decision.pending || readOnly) return
+        onDraft(false)
+        void decision.submit({ ...newDecision('resume_releases', release.version), fix_sha: fixSha })
       }}
     >
       <Label htmlFor={id}>Исправляющий commit в main (fix_sha, 40 символов)</Label>
@@ -448,25 +452,29 @@ function ResumeForm({ release, run, onRefresh, readOnly }: Pick<BlockedProps, 'r
           id={id}
           className="max-w-md font-mono"
           value={fixSha}
-          onChange={(event) => setFixSha(event.target.value.trim().toLowerCase())}
+          onChange={(event) => {
+            const value = event.target.value.trim().toLowerCase()
+            setFixSha(value)
+            onDraft(value !== '')
+          }}
           aria-invalid={fixSha !== '' && !valid}
         />
-        <Button type="submit" disabled={readOnly || !valid || decision.pending}>
+        <Button ref={focusWhenUnavailable('release-blocked-heading')} type="submit" disabled={readOnly || !valid || decision.pending}>
           {DECISION_LABELS.resume_releases}
         </Button>
         {!readOnly && retry && (
           <ConfirmButton
-            open={confirmation.open}
-            onOpenChange={confirmation.onOpenChange}
+            open={retryConfirm.open}
+            onOpenChange={retryConfirm.onOpenChange}
             label="Повторить revert-PR"
             title={`Повторить revert-PR выпуска ${release.id}?`}
             description="Фабрика закроет прежний revert-PR, если он открыт, заново создаст revert слияний фабрики от текущего main и откроет новый PR. Блокировка сохраняется до публикации исправления."
             disabled={decision.pending}
+            focusOnConfirm="release-blocked-heading"
             onConfirm={() => void decision.submit(newDecision('resume_releases', release.version))}
           />
         )}
       </div>
-      <StaleConfirmation text={confirmation.stale} />
       <DecisionMessage
         notice={decision.notice}
         readOnly={readOnly}
@@ -482,11 +490,11 @@ function revertNeedsOwner(revert: ReleaseCandidate['revert']) {
     revert.owner_review?.state === 'requested' && revert.owner_review.head_sha === revert.head_sha
 }
 
-function BlockedNotice({ blocked, queue, participant, run, onRefresh, readOnly }: BlockedProps) {
+function BlockedNotice({ blocked, queue, participant, run, onRefresh, readOnly, retryConfirm, onDraft }: BlockedProps) {
   const revert = blocked?.revert
   return (
     <section aria-labelledby="release-blocked-heading" className="grid gap-2 rounded-md border border-destructive p-3 text-sm">
-      <h3 id="release-blocked-heading" className="font-medium text-destructive">
+      <h3 id="release-blocked-heading" tabIndex={-1} className="font-medium text-destructive">
         Выпуск заблокирован после отката {queue.release_blocked_by}
       </h3>
       <p>{queue.blocked_reason}</p>
@@ -518,7 +526,7 @@ function BlockedNotice({ blocked, queue, participant, run, onRefresh, readOnly }
         </p>
       )}
       {blocked && canAct(participant, blocked, 'resume_releases', queue).allowed && (
-        <ResumeForm key={blocked.id} readOnly={readOnly} release={blocked} run={run} onRefresh={onRefresh} />
+        <ResumeForm key={blocked.id} readOnly={readOnly} release={blocked} run={run} onRefresh={onRefresh} retryConfirm={retryConfirm} onDraft={onDraft} />
       )}
     </section>
   )
@@ -535,6 +543,14 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
   const pending = pendingReleases(releases, queue)
   const history = releases.filter((release) => !QUEUE_STATUSES.includes(release.status))
   const isAdmin = participant.role === 'admin'
+  const blocked = queue?.release_blocked_by ? releases.find((release) => release.id === queue.release_blocked_by) : undefined
+  const resumable = !!blocked && canAct(participant, blocked, 'resume_releases', queue).allowed
+  const reason = readOnly ? 'Связь с Factory потеряна.'
+    : !queue?.release_blocked_by ? 'Блокировка выпусков снята.'
+    : !resumable ? 'Возобновление выпуска недоступно.'
+    : `Повтор revert-PR больше не требуется: ${blocked?.revert ? REVERT_LABELS[blocked.revert.status] : 'revert-PR нет'}.`
+  const retryConfirm = useConfirmation(!readOnly && resumable && needsRetry(blocked?.revert), reason, 'releases-heading')
+  const draft = useConfirmation(resumable, reason, 'releases-heading')
   const item = (release: ReleaseCandidate) => (
     <ReleaseItem
       key={release.id}
@@ -569,13 +585,16 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
         {queue?.release_blocked_by && (
           <BlockedNotice
             readOnly={readOnly}
-            blocked={releases.find((release) => release.id === queue.release_blocked_by)}
+            blocked={blocked}
             queue={queue}
             participant={participant}
             run={run}
             onRefresh={onRefresh}
+            retryConfirm={retryConfirm}
+            onDraft={draft.onOpenChange}
           />
         )}
+        <StaleConfirmation text={retryConfirm.stale ?? draft.stale} />
         {queue?.published_sha && (
           <p className="text-sm">
             {'Опубликована версия вне фабрики: '}

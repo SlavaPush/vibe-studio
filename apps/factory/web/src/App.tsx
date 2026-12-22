@@ -127,6 +127,11 @@ function App() {
   const mergeSeq = useRef(0)
   const slotsSeq = useRef(0)
   const stream = useRef<FactoryEvents | null>(null)
+  const logoutButton = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (logoutError) logoutButton.current?.focus({ focusVisible: true })
+  }, [logoutError])
 
   const detail = hash.startsWith('#/tasks/')
   const spec = detail && hash.endsWith('/spec')
@@ -494,7 +499,7 @@ function App() {
                 <AboutDialog />
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
-                    <Button type="button" variant="outline" disabled={leaving}>
+                    <Button ref={logoutButton} type="button" variant="outline" disabled={leaving} aria-describedby={logoutError ? 'logout-error' : undefined}>
                       {leaving ? 'Выходим…' : 'Выйти'}
                     </Button>
                   </AlertDialogTrigger>
@@ -511,7 +516,7 @@ function App() {
                     </AlertDialogFooter>
                   </AlertDialogContent>
                 </AlertDialog>
-                {logoutError && <p role="alert" className="text-sm text-destructive">{logoutError}</p>}
+                {logoutError && <p id="logout-error" role="alert" className="text-sm text-destructive">{logoutError}</p>}
                 <DialogClose asChild><Button type="button">Закрыть</Button></DialogClose>
               </DialogContent>
             </Dialog>

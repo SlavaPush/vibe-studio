@@ -1066,6 +1066,7 @@ describe('TaskCard: вкладки', () => {
     fireEvent.click(button)
     expect(feed.scrollTop).toBe(0)
     expect(screen.queryByRole('button', { name: /Новые события/ })).not.toBeInTheDocument()
+    expect(feed).toHaveFocus()
 
     feed.scrollTop = 300
     emit(roleEvent('role_finished', 'critic', { step: 'review', outcome: 'ok', summary: 'pass' }))
@@ -1344,6 +1345,64 @@ describe('ReleaseQueue', () => {
     const [body] = api.bodies(`POST /api/releases/${stopped.id}/decisions`) as Record<string, unknown>[]
     expect(body).toMatchObject({ decision: 'resume_releases', expected_version: stopped.version })
     expect(body).not.toHaveProperty('fix_sha')
+    await waitFor(() => expect(screen.getByRole('heading', { name: /^Выпуск заблокирован после отката/ })).toHaveFocus())
+  })
+
+  describe('блокировка снята во время решения', () => {
+    const stopped: ReleaseCandidate = {
+      ...blockedRelease,
+      revert: { ...blockedRelease.revert!, status: 'needs_attention', reason: 'Конфликт revert.' },
+    }
+    const view = (list: ReleaseCandidate[], queue: ReleaseQueueState) => (
+      <ReleaseQueue releases={list} tasks={tasks} queue={queue} participant={admin} run={direct} onRefresh={vi.fn()} onOpenTask={vi.fn()} />
+    )
+    const unblocked = { ...releaseQueue, release_blocked_by: null, blocked_reason: null }
+    const lifted = { ...stopped, version: stopped.version + 1, revert: { ...stopped.revert!, status: 'merged' as const } }
+
+    it('открытое подтверждение повтора revert-PR закрывается с причиной без запроса', async () => {
+      const api = fakeApi()
+      const { rerender } = render(view([...releases, stopped], releaseQueue))
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить revert-PR' }))
+      await screen.findByRole('alertdialog')
+      rerender(view([...releases, lifted], unblocked))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+      expect(screen.getByRole('alert')).toHaveTextContent('Подтверждение устарело, решение не отправлено. Блокировка выпусков снята.')
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Выпуски vibe-chat' })).toHaveFocus())
+      expect(api.calls).toHaveLength(0)
+    })
+
+    it('введённый fix_sha не пропадает молча', async () => {
+      const api = fakeApi()
+      const { rerender } = render(view([...releases, stopped], releaseQueue))
+      fireEvent.change(screen.getByLabelText('Исправляющий commit в main (fix_sha, 40 символов)'), { target: { value: 'a'.repeat(40) } })
+      rerender(view([...releases, lifted], unblocked))
+      expect(screen.queryByLabelText('Исправляющий commit в main (fix_sha, 40 символов)')).not.toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent('Подтверждение устарело, решение не отправлено. Блокировка выпусков снята.')
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Выпуски vibe-chat' })).toHaveFocus())
+      expect(api.calls).toHaveLength(0)
+    })
+
+    it('пустая форма и обычное обновление сообщения не дают', () => {
+      fakeApi()
+      const { rerender } = render(view([...releases, stopped], releaseQueue))
+      rerender(view([...releases, { ...stopped, version: stopped.version + 1 }], releaseQueue))
+      rerender(view([...releases, lifted], unblocked))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+  })
+
+  it('после отправки fix_sha фокус переходит на заголовок блокировки', async () => {
+    const api = fakeApi()
+    const answer = deferred<Response>()
+    api.on(`POST /api/releases/${blockedRelease.id}/decisions`, () => answer.promise)
+    renderQueue(admin, [...releases, blockedRelease], releaseQueue)
+    fireEvent.change(screen.getByLabelText('Исправляющий commit в main (fix_sha, 40 символов)'), { target: { value: 'b'.repeat(40) } })
+    const button = screen.getByRole('button', { name: 'Возобновить выпуск' })
+    button.focus()
+    fireEvent.click(button)
+    await waitFor(() => expect(screen.getByRole('heading', { name: /^Выпуск заблокирован после отката/ })).toHaveFocus())
+    answer.resolve(json(200, { decision_id: 'dec_15' }))
+    expect(await screen.findByText('Решение записано.')).toBeInTheDocument()
   })
 
   it('повтор revert-PR недоступен, пока revert выполняется', () => {
