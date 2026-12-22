@@ -401,7 +401,8 @@ describe('карточка задачи', () => {
     expect(api.requests(`GET ${TASK_EVENTS}`)[1].headers['Last-Event-ID']).toBe('12')
     api.stream(TASK_EVENTS).send(events[11])
     api.stream(TASK_EVENTS).send({ ...events[11], event_id: 13, seq: 13, type: 'run_changed', object_id: 'run_1', status: 'finished', detail: 'Готово.' })
-    expect(await screen.findByText('События подключены.')).toBeInTheDocument()
+    expect(await screen.findByText('Связь восстановлена. Изменения снова доступны.')).toBeVisible()
+    expect(screen.queryByText(/Данные могут устареть/)).toBeNull()
     await waitFor(() => expect(within(log).getAllByRole('listitem')).toHaveLength(13))
   })
 

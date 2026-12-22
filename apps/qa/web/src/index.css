@@ -270,6 +270,7 @@
   .records .signal { white-space: nowrap }
   .note { display: flex; align-items: center; gap: .5rem .72rem; padding: .95rem 1.15rem; margin-bottom: var(--gap); font-size: .92rem; border-radius: .75rem; background: var(--accent); color: var(--ink) }
   .note.warn { color: var(--amber); background: var(--amber-bg) }
+  .note.stream { position: sticky; top: .75rem; z-index: 2 }
   .note .textlink { margin-left: auto }
   .about dl { display: grid; gap: .76rem; margin-block: 1rem 1.25rem }
   .about dl div { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; font-size: .9rem }

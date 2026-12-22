@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { ApiRequestError } from '@/api/client'
 import type { EnvironmentName, EnvironmentState } from '@/api/types'
 import { Button, fieldClass } from '@/components/ui'
@@ -14,11 +14,28 @@ const STREAM_TEXT: Record<StreamState, string> = {
 }
 
 export function StreamStatus({ state }: { state: StreamState }) {
-  if (state === 'open' || state === 'connecting') return <span role="status" className="sr-only">{STREAM_TEXT[state]}</span>
+  const lost = state === 'lost' || state === 'unavailable'
+  const [down, setDown] = useState(lost)
+  const [restored, setRestored] = useState(false)
+  if (lost && !down) {
+    setDown(true)
+    setRestored(false)
+  } else if (state === 'open' && down) {
+    setDown(false)
+    setRestored(true)
+  }
+  useEffect(() => {
+    if (!restored) return
+    const timer = setTimeout(() => setRestored(false), 6000)
+    return () => clearTimeout(timer)
+  }, [restored])
+  if (!lost && !down) return restored
+    ? <div role="status" className="note stream">Связь восстановлена. Изменения снова доступны.</div>
+    : <span role="status" className="sr-only">{STREAM_TEXT[state]}</span>
   return (
-    <div role="status" className="note warn">
+    <div role="status" className="note warn stream">
       <span>{STREAM_TEXT[state]}</span>
-      Данные могут устареть. Изменения временно недоступны.
+      Данные могут устареть. Новые проверки, решения, отмена и повтор запусков недоступны до восстановления связи.
     </div>
   )
 }
