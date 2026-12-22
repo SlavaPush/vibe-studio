@@ -11,6 +11,7 @@ import {
 } from '@/api/client'
 import {
   type CheckReport,
+  type MergeQueueState,
   type Participant,
   type PullRequestCheck,
   type PullRequestReview,
@@ -30,7 +31,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { openTaskEvents, type StreamState } from '@/lib/events'
-import { focusSection, focusWhenUnavailable } from '@/lib/factory-state'
+import { focusSection, focusWhenUnavailable, mergeEntry } from '@/lib/factory-state'
 import {
   CHECKLIST_LABELS,
   CHECK_STATUS_LABELS,
@@ -44,6 +45,7 @@ import {
   stageLabel,
   failureLabel,
   formatDateTime,
+  mergeLine,
 } from '@/lib/labels'
 import { TASK_DECISION_STATUSES, canAct, hasRelease, reviewAccess } from '@/lib/permissions'
 import { buildPipeline, currentActivity, isLive } from '@/lib/pipeline'
@@ -58,6 +60,7 @@ interface TaskCardProps {
   lastEventId?: number
   releases?: ReleaseCandidate[]
   queue?: ReleaseQueueState | null
+  mergeQueue?: MergeQueueState | null
   onOpenQueue?: () => void
   readOnly?: boolean
 }
@@ -105,9 +108,11 @@ export function TaskCard({
   lastEventId = 0,
   releases = NO_RELEASES,
   queue,
+  mergeQueue,
   onOpenQueue,
   readOnly = false,
 }: TaskCardProps) {
+  const merge = mergeEntry(mergeQueue, task.id)
   const [tab, setTab] = useState('spec')
   const [seen, setSeen] = useState(lastEventId)
   const [events, setEvents] = useState<TaskEvent[]>([])
@@ -235,6 +240,12 @@ export function TaskCard({
                     : task.merge_pending ? 'Идёт слияние PR или уточняется его результат.'
                     : task.pr_url ? 'Factory сверяет проверки и решения по текущей редакции PR.'
                     : 'Factory готовит ветку и PR.'}</p>
+                )}
+                {merge && (
+                  <p>Очередь слияний: {mergeLine(merge)}.{merge.wait_reason && ` ${merge.wait_reason}`}</p>
+                )}
+                {task.status === 'awaiting_integration' && mergeQueue?.release_blocked_by && (
+                  <p>Слияния ждут проверки revert-PR после отката {mergeQueue.release_blocked_by}.</p>
                 )}
                 {task.status === 'failed' && task.failure_kind && (
                   <p className="text-sm text-destructive">Причина ошибки: {failureLabel(task)}</p>

@@ -1,4 +1,12 @@
-import type { DecisionRecord, ReleaseCandidate, ReleaseQueueState, Slots, Task } from '@/api/types'
+import type {
+  DecisionRecord,
+  MergeQueueState,
+  ReleaseCandidate,
+  ReleaseQueueState,
+  Slots,
+  Task,
+  VerifyResult,
+} from '@/api/types'
 import type { StreamState } from '@/lib/events'
 
 export interface FactoryState {
@@ -6,6 +14,8 @@ export interface FactoryState {
   releases: ReleaseCandidate[]
   queue: ReleaseQueueState | null
   queueSeq: number
+  mergeQueue: MergeQueueState | null
+  mergeQueueSeq: number
   slots: Slots | null
   slotsSeq: number
   updatedAt: string | null
@@ -17,6 +27,7 @@ export type FactoryAction =
   | { type: 'tasks'; tasks: Task[] }
   | { type: 'releases'; releases: ReleaseCandidate[] }
   | { type: 'queue'; seq: number; queue: ReleaseQueueState }
+  | { type: 'merge_queue'; seq: number; mergeQueue: MergeQueueState }
   | { type: 'slots'; seq: number; slots: Slots }
   | { type: 'updated'; at: string }
   | { type: 'stream'; stream: StreamState }
@@ -26,6 +37,8 @@ export const initialFactoryState: FactoryState = {
   releases: [],
   queue: null,
   queueSeq: 0,
+  mergeQueue: null,
+  mergeQueueSeq: 0,
   slots: null,
   slotsSeq: 0,
   updatedAt: null,
@@ -65,6 +78,10 @@ export function factoryReducer(state: FactoryState, action: FactoryAction): Fact
       return action.seq > state.queueSeq
         ? { ...state, queue: action.queue, queueSeq: action.seq }
         : state
+    case 'merge_queue':
+      return action.seq > state.mergeQueueSeq
+        ? { ...state, mergeQueue: action.mergeQueue, mergeQueueSeq: action.seq }
+        : state
     case 'slots':
       return action.seq > state.slotsSeq
         ? { ...state, slots: action.slots, slotsSeq: action.seq }
@@ -97,6 +114,25 @@ export function focusWhenUnavailable(id?: string) {
       })
     }
   }
+}
+
+export function mergeEntry(queue: MergeQueueState | null | undefined, taskId: string) {
+  return queue?.entries.find((entry) => entry.task_id === taskId)
+}
+
+export function verifiedSha(verify: VerifyResult | null | undefined, sha: string): string | null {
+  return verify?.ok && verify.expected_sha === sha && !!verify.version && sha.startsWith(verify.version) ? sha : null
+}
+
+export function confirmedSha(release: ReleaseCandidate): string | null {
+  return verifiedSha(release.verify, release.commit_sha)
+}
+
+export function qaBuildUrl(qa: string | null, sha: string): string | null {
+  if (!qa || !/^[0-9a-f]{40}$/.test(sha)) return null
+  const url = new URL(qa)
+  url.hash = `/?sha=${sha}`
+  return url.href
 }
 
 export function qaUrl(value: string | undefined): string | null {

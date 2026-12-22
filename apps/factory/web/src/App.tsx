@@ -3,6 +3,7 @@ import {
   ApiRequestError,
   STALE_MESSAGE,
   asApiError,
+  getMergeQueue,
   getSlots,
   getReleaseQueue,
   getTask,
@@ -73,6 +74,18 @@ const RELEASE_EVENTS = new Set<TaskEvent['type']>([
   'external_publish',
 ])
 
+const MERGE_EVENTS = new Set<TaskEvent['type']>([
+  'pr_merged',
+  'checks_status',
+  'owner_review',
+  'release_blocked',
+  'release_unblocked',
+])
+
+function touchesMergeQueue(event: TaskEvent): boolean {
+  return MERGE_EVENTS.has(event.type) || (event.type === 'role_finished' && event.payload.step === 'merge_queue')
+}
+
 function touchesReleases(event: TaskEvent): boolean {
   if (RELEASE_EVENTS.has(event.type)) return true
   if ('release_id' in event.payload || 'revert_of' in event.payload) return true
@@ -103,6 +116,7 @@ function App() {
   const generation = useRef(0)
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const queueSeq = useRef(0)
+  const mergeSeq = useRef(0)
   const slotsSeq = useRef(0)
   const stream = useRef<FactoryEvents | null>(null)
 
@@ -285,6 +299,12 @@ function App() {
     ])
   }, [load])
 
+  const loadMergeQueue = useCallback(() => {
+    mergeSeq.current += 1
+    const seq = mergeSeq.current
+    return load(getMergeQueue, (mergeQueue) => dispatch({ type: 'merge_queue', seq, mergeQueue }))
+  }, [load])
+
   const loadSlots = useCallback(() => {
     slotsSeq.current += 1
     const seq = slotsSeq.current
@@ -297,11 +317,12 @@ function App() {
       await Promise.all([
         load(listTasks, (tasks) => dispatch({ type: 'tasks', tasks })),
         loadReleases(),
+        loadMergeQueue(),
         loadSlots(),
       ])
       if (started === generation.current) dispatch({ type: 'updated', at: new Date().toISOString() })
     },
-    [load, loadReleases, loadSlots],
+    [load, loadReleases, loadMergeQueue, loadSlots],
   )
 
   const schedule = useCallback(
@@ -328,8 +349,9 @@ function App() {
       schedule(`task:${event.task_id}`, () => loadTask(event.task_id))
       if (event.type === 'status_changed') schedule('slots', loadSlots)
       if (touchesReleases(event)) schedule('releases', loadReleases)
+      if (touchesMergeQueue(event)) schedule('merge_queue', loadMergeQueue)
     },
-    [schedule, loadTask, loadSlots, loadReleases],
+    [schedule, loadTask, loadSlots, loadReleases, loadMergeQueue],
   )
 
   useEffect(() => {
@@ -526,6 +548,8 @@ function App() {
                 participant={participant}
                 releases={state.releases}
                 queue={state.queue}
+                mergeQueue={state.mergeQueue}
+                qa={qa}
                 updatedAt={state.updatedAt}
                 readOnly={readOnly}
               />
@@ -539,6 +563,7 @@ function App() {
                   onRefresh={releaseChanged}
                   onOpenTask={openTask}
                   readOnly={readOnly}
+                  qa={qa}
                 />
               </div>
             </div>
@@ -557,6 +582,7 @@ function App() {
                     releases={state.releases.filter((release) => release.task_id === task.id)}
                     readOnly={readOnly}
                     queue={state.queue}
+                    mergeQueue={state.mergeQueue}
                     onOpenQueue={() => { queueOrigin.current = hash }}
                   />
                 ) : (

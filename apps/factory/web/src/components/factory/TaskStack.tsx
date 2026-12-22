@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import {
   SLOT_STATUSES,
   TASK_STATUSES,
+  type MergeQueueState,
   type Participant,
   type ReleaseCandidate,
   type ReleaseQueueState,
@@ -32,6 +33,8 @@ interface TaskStackProps {
   participant: Participant
   releases: ReleaseCandidate[]
   queue: ReleaseQueueState | null
+  mergeQueue?: MergeQueueState | null
+  qa?: string | null
   updatedAt: string
   readOnly: boolean
 }
@@ -97,7 +100,7 @@ function Waiting({ task, participant, readOnly, releases }: Pick<TaskStackProps,
   )
 }
 
-export function TaskStack({ tasks, slots, pulses, participant, releases, queue, updatedAt, readOnly }: TaskStackProps) {
+export function TaskStack({ tasks, slots, pulses, participant, releases, queue, mergeQueue, qa, updatedAt, readOnly }: TaskStackProps) {
   const now = useNow(tasks.some((task) => isLive(task.status) && pulses[task.id]))
   const [stage, setStage] = useState('')
   const [owner, setOwner] = useState('')
@@ -125,7 +128,7 @@ export function TaskStack({ tasks, slots, pulses, participant, releases, queue, 
           <Waiting key={task.id} task={task} participant={participant} releases={releases} readOnly={readOnly} />
         ))}
       </section>
-      <ReleaseSummary releases={releases} tasks={tasks} queue={queue} updatedAt={updatedAt} />
+      <ReleaseSummary releases={releases} tasks={tasks} queue={queue} mergeQueue={mergeQueue} qa={qa} updatedAt={updatedAt} />
       <section aria-labelledby="tasks-heading" className="panel listing">
         <div className="sectionhead">
           <h2 id="tasks-heading">Все задачи</h2>

@@ -3,6 +3,7 @@ import type {
   CheckReport,
   Decision,
   FactorySessionRequest,
+  MergeQueueState,
   Participant,
   ReleaseCandidate,
   ReleaseDecisionRequest,
@@ -144,4 +145,6 @@ export const decideRelease = (id: string, body: ReleaseDecisionRequest) =>
 
 export const getReleaseQueue = () => getJson<ReleaseQueueState>('/api/release-queue')
 
-export const getSlots = () => getJson<Slots>('/api/slots')
+export const getMergeQueue = () => getJson<MergeQueueState>('/api/merge-queue')
+
+export const getSlots =() => getJson<Slots>('/api/slots')

@@ -332,6 +332,26 @@ export interface ReleaseQueueState {
   published_sha: string | null
 }
 
+export const MERGE_QUEUE_STATES = ['active', 'merging', 'verifying', 'waiting', 'awaiting_owner'] as const
+export type MergeQueueEntryState = (typeof MERGE_QUEUE_STATES)[number]
+
+export interface MergeQueueEntry {
+  task_id: string
+  state: MergeQueueEntryState
+  position: number | null
+  wait_reason: string | null
+  ready_at: string | null
+  base_sha: string | null
+  head_sha: string | null
+  merge_sha: string | null
+}
+
+export interface MergeQueueState {
+  slot_task_id: string | null
+  release_blocked_by: string | null
+  entries: MergeQueueEntry[]
+}
+
 export interface ReleaseCandidate {
   id: string
   task_id: string

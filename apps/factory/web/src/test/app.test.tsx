@@ -31,6 +31,7 @@ function backend(participant: Participant | null = maria) {
   api.on('GET /api/tasks', tasks)
   api.on('GET /api/releases', releases)
   api.on('GET /api/release-queue', { ...releaseQueue, release_blocked_by: null, blocked_reason: null })
+  api.on('GET /api/merge-queue', { slot_task_id: null, release_blocked_by: null, entries: [] })
   api.on('GET /api/slots', { used: 2, total: 3 })
   for (const task of tasks) api.on(`GET /api/tasks/${task.id}`, task)
   return api

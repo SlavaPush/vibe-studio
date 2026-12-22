@@ -2,6 +2,8 @@ import type {
   AgentRole,
   Contour,
   FailureKind,
+  MergeQueueEntry,
+  MergeQueueEntryState,
   ReleaseDecision,
   ReleaseOrigin,
   ReleaseStatus,
@@ -36,6 +38,18 @@ export const RELEASE_STATUS_LABELS: Record<ReleaseStatus, string> = {
   superseded: 'В составе нового выпуска',
   revoked: 'Отозван',
   rolled_back: 'Откачен',
+}
+
+export const MERGE_STATE_LABELS: Record<MergeQueueEntryState, string> = {
+  active: 'Обновление и проверка ветки',
+  merging: 'Слияние PR',
+  verifying: 'Проверка после слияния',
+  waiting: 'Ждёт места',
+  awaiting_owner: 'Ждёт владельца',
+}
+
+export function mergeLine(entry: MergeQueueEntry): string {
+  return (entry.position ? `№${entry.position} · ` : '') + MERGE_STATE_LABELS[entry.state]
 }
 
 export const RELEASE_ORIGIN_LABELS: Record<ReleaseOrigin, string> = {
