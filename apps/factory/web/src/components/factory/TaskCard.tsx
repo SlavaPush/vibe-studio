@@ -372,7 +372,7 @@ export function TaskCard({
                       ? <> Версия в PR может отличаться: <a className="underline" href={task.pr_url} target="_blank" rel="noopener noreferrer">PR{task.pr_number && ` №${task.pr_number}`} на GitHub</a>.</>
                       : ' PR ещё не открыт.'}
                   </p>
-                  <DiffView task={task} run={run} />
+                  <DiffView key={task.base_sha} task={task} run={run} />
                   {changes && (
                     <button type="button" className="textlink justify-self-start" onClick={() => focusSection('task-changes-heading')}>
                       К сводке изменений<Icon name="next" />
@@ -382,7 +382,7 @@ export function TaskCard({
               </TabsContent>
 
               <TabsContent value="checks" className={`grid gap-3 ${panelClass}`}>
-                <ReportView task={task} run={run} />
+                <ReportView key={`${task.merge_sha || task.head_sha}:${task.spec?.spec_hash}`} task={task} run={run} />
               </TabsContent>
 
               <TabsContent value="usage" className={panelClass}>

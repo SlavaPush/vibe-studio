@@ -187,6 +187,23 @@ describe('Обновление задачи во время просмотра',
     expect(pre).not.toHaveClass('max-h-96')
   })
 
+  it('смена исходной версии убирает прежний diff до получения нового', async () => {
+    const api = fakeApi()
+    const next = deferred<Response>()
+    let reads = 0
+    api.on(`GET ${DIFF}`, () => (++reads === 1 ? new Response('+first\n') : next.promise))
+    const view = renderCard()
+    openDiff()
+    await screen.findByLabelText('Unified diff')
+    view.rerender(<TaskCard task={{ ...tsk105, version: tsk105.version + 1, base_sha: '6'.repeat(40) }} participant={maria} run={direct} onRefresh={vi.fn()} />)
+    expect(screen.queryByLabelText('Unified diff')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Загружаем diff…')
+    expect(screen.getByRole('region', { name: 'Diff рабочей копии' })).toHaveTextContent('относительно 6666666')
+    next.resolve(new Response('+second\n'))
+    expect(await screen.findByLabelText('Unified diff')).toHaveTextContent('+second')
+    expect(reads).toBe(2)
+  })
+
   it('новая версия перечитывает отчёт проверок, не убирая таблицу с экрана', async () => {
     const api = fakeApi()
     const next = deferred<Response>()
