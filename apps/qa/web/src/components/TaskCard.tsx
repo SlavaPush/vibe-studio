@@ -36,6 +36,7 @@ import {
   formatTime,
   shortSha,
 } from '@/lib/labels'
+import { showTarget } from '@/lib/focus'
 import { canCancelTask, isAuthor, taskCancelPossible } from '@/lib/permissions'
 import { runPath, taskPath, taskTitle } from '@/lib/history'
 import type { StreamSession, StreamState } from '@/lib/stream'
@@ -156,7 +157,7 @@ function SimpleDecision({ task, me, onDone, onRefresh, body, label, sending, don
   const decision = useAction<TaskDecision, Task>(`${body.action}:${task.id}`, (value) => decideTask(task.id, value), () => {
     if (body.action === 'approve' && window.location.hash === taskPath(task.id)
       && (controls.current?.contains(document.activeElement) || document.activeElement === document.body)) {
-      document.getElementById('task-title')?.focus()
+      showTarget(document.getElementById('task-title'))
     }
     onDone(done)
   })
@@ -448,7 +449,7 @@ function RunItem({ run, first, repeats, me, overview, tick, writable, onChanged,
           run={run}
           me={me}
           onDone={() => {
-            heading.current?.focus()
+            showTarget(heading.current)
             onChanged(`Отмена запуска ${run.id} принята.`)
           }}
           onRefresh={() => onChanged('')}
@@ -696,7 +697,7 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
             task={task}
             me={me}
             onDone={() => {
-              document.getElementById('task-title')?.focus()
+              showTarget(document.getElementById('task-title'))
               changed('Отмена задачи принята.')
             }}
             onRefresh={() => changed('')}

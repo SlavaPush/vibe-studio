@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
-import { flushSync } from 'react-dom'
 import { ENVIRONMENTS, type Overview, type Run, type Task, type RunStatus } from '@/api/types'
 import { Icon, type IconName } from '@/components/Icon'
+import { showAfter, showTarget } from '@/lib/focus'
 import { buildPath, defaultFilters, outcome, outcomes, periods, range, runPath, runSelection, taskPath, taskTitle, utcTime, type Filters } from '@/lib/history'
 import { RUN_STATUS, TASK_STATUS, formatTime, shortSha } from '@/lib/labels'
 import { observedShas } from '@/lib/readiness'
@@ -12,7 +12,7 @@ export function BuildLink({ sha }: { sha: string }) {
     <a href={href} className="inline-action" title={sha} aria-label={`Все запуски сборки ${shortSha(sha)}`}
       onClick={(event) => {
         event.currentTarget.closest('dialog')?.close()
-        if (window.location.hash === href) document.getElementById('runs-title')?.focus()
+        if (window.location.hash === href) showTarget(document.getElementById('runs-title'))
       }}>
       <code>{shortSha(sha)}</code>
     </a>
@@ -106,8 +106,7 @@ function Reset({ filters, setFilters, focus }: FilterProps & { focus: keyof Filt
   const active = filters.env || filters.sha || filters.status || filters.result || filters.period !== 'day'
   return (
     <button className="textlink" disabled={!active} onClick={() => {
-      flushSync(() => setFilters(defaultFilters))
-      document.querySelector<HTMLSelectElement>(`select[name="${focus}"]`)?.focus()
+      showAfter(() => document.querySelector<HTMLSelectElement>(`select[name="${focus}"]`), () => setFilters(defaultFilters))
     }}>Сбросить фильтры</button>
   )
 }
@@ -147,7 +146,7 @@ export function RunHistory({ data, name, choose, build, selection, ...props }: R
   const title = useRef<HTMLHeadingElement>(null)
   const counts = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (build && filters.sha === build) title.current?.focus()
+    if (build && filters.sha === build) showTarget(title.current)
   }, [build, filters.sha])
   const first = runs.at(-1)
   const last = runs[0]
