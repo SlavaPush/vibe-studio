@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, useSyncExternalStore } from 'react'
 import { asApiError, logout, me, onUnauthorized } from '@/api/client'
 import type { Participant } from '@/api/types'
 import { Dashboard } from '@/components/Dashboard'
@@ -12,6 +12,7 @@ import { buildFromPath, comparisonFromPath, defaultFilters, taskPath, type Filte
 import { newMemory, type StreamMemory, type StreamState } from '@/lib/stream'
 import { clearPendingActions } from '@/lib/use-action'
 import { clearPublicationKeys } from '@/lib/publication-key'
+import { useStablePosition } from '@/lib/focus'
 
 export const SESSION_EXPIRED = 'Сеанс не найден или истёк. Войдите по логину и паролю.'
 
@@ -37,6 +38,10 @@ function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
   const [stream, setStream] = useState<StreamState>('connecting')
   const [filters, setFilters] = useState(defaultFilters)
   const [visit, setVisit] = useState<ComparisonView & { returning?: boolean }>()
+  const [linked, setLinked] = useState<string>()
+  const [arrival, setArrival] = useState(0)
+  const area = useRef<HTMLElement>(null)
+  useStablePosition(area)
   const build = buildFromPath(hash)
 
   if (visit && hash !== (visit.returning ? visit.pair : visit.report)) {
@@ -48,9 +53,19 @@ function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
   } else if (build && (filters.sha !== build || filters.period !== 'all' || filters.env || filters.status || filters.result)) {
     setFilters({ ...defaultFilters, period: 'all', sha: build })
   }
+  if (build && linked !== build) {
+    setLinked(build)
+  } else if (!build && linked) {
+    setLinked(undefined)
+    setFilters(defaultFilters)
+    setArrival(arrival + 1)
+  }
 
   const changeFilters = (next: Filters) => {
-    if (build) window.history.replaceState(window.history.state, '', '#/')
+    if (build) {
+      window.history.replaceState(window.history.state, '', '#/')
+      setLinked(undefined)
+    }
     setFilters(next)
   }
 
@@ -84,7 +99,7 @@ function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
   return (
     <>
       <Header participant={participant} theme={theme} stream={stream} leaving={leaving} logoutError={logoutError} onLeave={() => void leave()} />
-      <main className="wrap">
+      <main className="wrap" ref={area}>
         {route ? (
           <TaskCard
             key={route[1]}
@@ -107,6 +122,7 @@ function Workspace({ participant, changeSession, theme }: WorkspaceProps) {
             filters={filters}
             setFilters={changeFilters}
             build={build}
+            arrival={arrival}
             comparison={comparisonFromPath(hash)}
             navigation={{
               restore: visit?.returning ? visit : undefined,

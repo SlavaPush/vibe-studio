@@ -6,6 +6,7 @@ import { BuildLink, Conclusion, type HistoryData } from '@/components/RunHistory
 import { ReportStatus } from '@/components/RunReport'
 import { Dialog } from '@/components/Workspace'
 import { compareRuns, type ComparisonKind, type ComparisonSide } from '@/lib/comparison'
+import { showTarget } from '@/lib/focus'
 import { comparisonPath, outcome, outcomes, runPath } from '@/lib/history'
 import { CRITERION_SOURCE, formatTime, shortSha } from '@/lib/labels'
 import { matchesEnvironment, observedSha, observedShas } from '@/lib/readiness'
@@ -190,7 +191,7 @@ function PairResults({ left, right, overview, navigation, pairKey, children }: P
     const link = [...links].find((item) => item.hash === restore.report &&
       item.closest<HTMLDetailsElement>('details.case')?.dataset.scenario === restore.scenario)
     if (!link) {
-      document.getElementById('results-title')?.focus()
+      showTarget(document.getElementById('results-title'))
       return
     }
     const conditions = document.querySelector('.conditions')?.closest('details')
@@ -236,7 +237,7 @@ function PairResults({ left, right, overview, navigation, pairKey, children }: P
     <>
       {summary && <button className="textlink jump" aria-controls="results-title" onClick={() => {
         const title = document.getElementById('results-title')
-        title?.focus()
+        showTarget(title)
         title?.scrollIntoView?.({ block: 'start' })
       }}>{summary}<Icon name="down" /></button>}
       {cards}

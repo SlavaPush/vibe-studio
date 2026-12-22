@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import type { Target } from '@/api/types'
 import { Button } from '@/components/ui'
+import { showTarget } from '@/lib/focus'
 import { shortSha } from '@/lib/labels'
 import type { useCheckTarget } from '@/lib/use-check-target'
 
@@ -34,7 +35,7 @@ export function CheckTarget({ choice, locked }: { choice: Choice; locked: boolea
           </div>
           {!locked && (available ? (
             <Button variant="outline" key={`${target?.version_no}:${target?.commit_sha}:${saved?.test_sha}`}
-              onClick={() => { choice.accept(); box.current?.focus() }}>Принять новую цель</Button>
+              onClick={() => { choice.accept(); showTarget(box.current) }}>Принять новую цель</Button>
           ) : <p>Измените выбор или дождитесь обновления данных.</p>)}
         </>
       ) : (

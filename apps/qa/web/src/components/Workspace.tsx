@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { Participant } from '@/api/types'
 import { Brand, Icon } from '@/components/Icon'
 import { Button } from '@/components/ui'
+import { showTarget } from '@/lib/focus'
 import { factoryUrl } from '@/lib/history'
 import type { StreamState } from '@/lib/stream'
 
@@ -73,7 +74,7 @@ export function Dialog({ title, open, onClose, children, wide, fallbackFocus }: 
     return () => {
       if (fallbackFocus && node?.open && node.contains(document.activeElement)) {
         queueMicrotask(() => {
-          if (document.activeElement === document.body) document.getElementById(fallbackFocus)?.focus()
+          if (document.activeElement === document.body) showTarget(document.getElementById(fallbackFocus))
         })
       }
     }

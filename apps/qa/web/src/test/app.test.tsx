@@ -102,6 +102,23 @@ describe('смена сеанса при восстановлении событ
     expect(api.calls.every((request) => request.method === 'GET')).toBe(true)
   })
 
+  it('после отмены запуска в отчёте поднимает страницу к сообщению и заголовку', async () => {
+    const api = fakeApi()
+    signedIn(api, participant2)
+    const run = { ...runExample('run_2', 'running'), cancel: null }
+    card(api, [run])
+    api.on('POST /api/runs/run_2/cancel', { ...run, version: run.version + 1, cancel: { actor: participant2, at: run.created_at, reason: 'user_cancelled' } })
+    window.location.hash = '#/tasks/tsk_1/runs/run_2'
+    render(<App />)
+    const user = userEvent.setup()
+    const button = await screen.findByRole('button', { name: 'Отменить запуск' })
+    document.documentElement.scrollTop = 900
+    await user.click(button)
+    expect(await screen.findByText('Отмена запуска принята.')).toBeVisible()
+    expect(document.documentElement.scrollTop).toBe(0)
+    expect(screen.getByRole('heading', { level: 1 })).toHaveFocus()
+  })
+
   it.each([
     participant2,
     { ...example<Participant>('Participant'), expires_at: '2026-12-25T18:00:00Z' },
@@ -401,7 +418,8 @@ describe('карточка задачи', () => {
     expect(api.requests(`GET ${TASK_EVENTS}`)[1].headers['Last-Event-ID']).toBe('12')
     api.stream(TASK_EVENTS).send(events[11])
     api.stream(TASK_EVENTS).send({ ...events[11], event_id: 13, seq: 13, type: 'run_changed', object_id: 'run_1', status: 'finished', detail: 'Готово.' })
-    expect(await screen.findByText('События подключены.')).toBeInTheDocument()
+    expect(await screen.findByText('Связь восстановлена. Изменения снова доступны.')).toBeVisible()
+    expect(screen.queryByText(/Данные могут устареть/)).toBeNull()
     await waitFor(() => expect(within(log).getAllByRole('listitem')).toHaveLength(13))
   })
 

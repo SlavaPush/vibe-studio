@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ENVIRONMENTS, type EnvironmentName, type EnvironmentState, type Overview, type Run, type StageRequest, type Task } from '@/api/types'
 import { Icon, type IconName } from '@/components/Icon'
 import { BuildLink, type HistoryData } from '@/components/RunHistory'
 import { CopyLine, Dialog } from '@/components/Workspace'
 import { describeRequest, reasonText, stageBusy } from '@/lib/describe'
+import { showTarget } from '@/lib/focus'
 import { runPath, taskPath, taskTitle, utcTime } from '@/lib/history'
 import { CONCLUSION, ENVIRONMENT_STATUS, QUEUE_KIND, RUNNER, RUN_STATUS, TASK_STATUS, formatTime, shortSha } from '@/lib/labels'
 
@@ -84,7 +85,7 @@ function availability(item: EnvironmentState, overview: Overview, outdated: bool
   const busy = stageBusy(overview)
   if (outdated || overview.runner === 'offline') return {
     kind: 'neutral', icon: 'inbox', label: 'Данные устарели',
-    reason: outdated ? 'Нет связи с сервером. Дождитесь восстановления.' : 'Исполнитель не подключён, замеры среды не обновляются.',
+    reason: outdated ? undefined : 'Исполнитель не подключён, замеры среды не обновляются.',
   }
   if (item.status !== 'ready') return { kind: 'warn', icon: 'alert', label: ENVIRONMENT_STATUS[item.status] }
   if (item.environment === 'stage' && busy) return { kind: 'warn', icon: 'pending', label: 'Занят', reason: `Занимает: ${busy}` }
@@ -150,14 +151,21 @@ export function Environments({ data, outdated, onFilter }: { data: HistoryData; 
 export function BuildRecord({ data, sha, outdated }: { data: HistoryData; sha: string; outdated: boolean }) {
   const environments = data.overview.environments.toSorted((a, b) => ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment))
   const matched = environments.filter((env) => env.target?.commit_sha === sha)
+  const kind = outdated ? 'outdated' : matched.length ? 'matched' : 'missing'
+  const shown = useRef<string>(undefined)
+  useLayoutEffect(() => {
+    if (shown.current === sha && document.activeElement !== document.body) return
+    shown.current = sha
+    showTarget(document.getElementById('build-record'))
+  }, [sha, kind])
   if (outdated) return (
-    <div className="note warn" role="status">
+    <div className="note warn" role="status" id="build-record" tabIndex={-1}>
       <div><strong>Нет актуальных данных о средах</strong>
         <p>Сборка <code>{sha}</code> будет сверена с реестром после восстановления связи.</p></div>
     </div>
   )
   if (!matched.length) return (
-    <div className="note warn" role="status">
+    <div className="note warn" role="status" id="build-record" tabIndex={-1}>
       <div>
         <strong>Сборки нет в текущих записях сред</strong>
         <p>SHA <code>{sha}</code>. Ниже только сохранённые результаты этой сборки.</p>
@@ -168,10 +176,11 @@ export function BuildRecord({ data, sha, outdated }: { data: HistoryData; sha: s
       <a className="textlink" href="#/">Открыть общий обзор<Icon name="arrow" /></a>
     </div>
   )
-  return matched.map((env) => {
+  return matched.map((env, index) => {
     const confirmed = env.status === 'ready' && env.commit === sha && env.checked_at
     return (
-      <div key={env.environment} className={`note ${confirmed ? '' : 'warn'}`} role="status">
+      <div key={env.environment} className={`note ${confirmed ? '' : 'warn'}`} role="status"
+        id={index ? undefined : 'build-record'} tabIndex={index ? undefined : -1}>
         <div>
           <strong>{confirmed ? `Текущая сборка ${env.environment}` : `Сборка ${env.environment} не подтверждена`}</strong>
           <p>

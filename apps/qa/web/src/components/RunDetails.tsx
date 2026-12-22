@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { Attempt, Participant, Report, Run, TestRecord } from '@/api/types'
 import { Proofs } from '@/components/Evidence'
 import { Icon } from '@/components/Icon'
@@ -268,7 +269,12 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
             <div><dt>Последний замер</dt><dd>{observed?.commit ? <code>{shortSha(observed.commit)}</code> : 'Нет данных'}</dd></div>
           </dl>
           <VersionDialog run={run} />
-          <a href={taskPath(task.id)} className="textlink">Задача и все запуски<Icon name="next" /></a>
+          <a href={taskPath(task.id)} className="textlink" onClick={(event) => {
+            if (event.button || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
+            event.preventDefault()
+            window.location.hash = taskPath(task.id)
+            window.history.replaceState({ ...window.history.state, section: 'runs' }, '')
+          }}>Задача и все запуски<Icon name="next" /></a>
           {related.map((item) => (
             <a href={runPath(item)} className="textlink" key={item.id}>
               {item.id === run.source_run_id ? 'Исходный запуск' : 'Повтор'} · {formatTime(item.created_at)}<Icon name="next" />
@@ -283,10 +289,12 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
             </div>
           )}
           {writable && (
-            <RunCancel run={run} me={me} compact onRefresh={() => onChanged('')} onDone={() => {
-              document.querySelector('h1')?.focus()
-              onChanged('Отмена запуска принята.')
-            }} />
+            <RunCancel run={run} me={me} compact onRefresh={() => onChanged('')}
+              onDone={() => {
+                flushSync(() => onChanged('Отмена запуска принята.'))
+                document.documentElement.scrollTop = 0
+                document.querySelector('h1')?.focus({ preventScroll: true })
+              }} />
           )}
         </aside>
       </div>

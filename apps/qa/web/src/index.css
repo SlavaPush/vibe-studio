@@ -270,6 +270,7 @@
   .records .signal { white-space: nowrap }
   .note { display: flex; align-items: center; gap: .5rem .72rem; padding: .95rem 1.15rem; margin-bottom: var(--gap); font-size: .92rem; border-radius: .75rem; background: var(--accent); color: var(--ink) }
   .note.warn { color: var(--amber); background: var(--amber-bg) }
+  .note.stream { position: sticky; top: .75rem; z-index: 2 }
   .note .textlink { margin-left: auto }
   .about dl { display: grid; gap: .76rem; margin-block: 1rem 1.25rem }
   .about dl div { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; font-size: .9rem }
@@ -399,7 +400,7 @@
   .compared h3 { margin: .85rem 0 .3rem }
   .compared h2 { font-size: 1.14rem }
   .textlink.jump { display: none }
-  #results-title { scroll-margin-top: 1rem }
+  #results-title,#task-runs-title { scroll-margin-top: 1rem }
   .conditions { margin-top: .8rem; table-layout: fixed; width: 100%; text-align: left; color: var(--body); font-size: .9rem }
   .conditions td,.conditions th { border-block-start: 1px solid var(--line); padding: .56rem; vertical-align: top }
   .changes { display: flex; flex-wrap: wrap; gap: .2rem; background: var(--shade); border-radius: .6rem; padding: .22rem }

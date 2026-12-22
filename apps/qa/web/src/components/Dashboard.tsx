@@ -11,6 +11,7 @@ import { OverviewFilters, RunHistory, TaskHistory, type FilterProps, type Histor
 import { BackLink, Dialog, PageTitle } from '@/components/Workspace'
 import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui'
 import { stageBusy } from '@/lib/describe'
+import { showAfter } from '@/lib/focus'
 import { comparisonPath, defaultFilters, runSelection, taskTitle, updatedAt } from '@/lib/history'
 import { formatTime, shortSha } from '@/lib/labels'
 import type { StreamSession, StreamState } from '@/lib/stream'
@@ -252,11 +253,12 @@ interface DashboardProps extends FilterProps, StreamSession {
   stream: StreamState
   onOpenTask: (task: Task) => void
   build?: string | null
+  arrival: number
   comparison: Comparison | null
   navigation: ComparisonNavigation
 }
 
-export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, filters, setFilters, build, comparison, navigation }: DashboardProps) {
+export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, filters, setFilters, build, arrival, comparison, navigation }: DashboardProps) {
   const live = useLive(loadDashboard, { path: '/api/events', memory, cursor: lastEventId, onState, checkSession })
   const [creating, setCreating] = useState(false)
   const [choosing, setChoosing] = useState(false)
@@ -286,7 +288,7 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
       {comparison && <BackLink />}
       <div className={comparison ? 'topline detail-title' : 'topline'}>
         <div>
-          <PageTitle key={comparison ? comparisonPath(comparison) : 'overview'} title={comparison ? 'Сравнение запусков' : 'Проверки'} />
+          <PageTitle key={comparison ? comparisonPath(comparison) : `overview:${arrival}`} title={comparison ? 'Сравнение запусков' : 'Проверки'} />
           {data && <div className="stamp">
             {comparison && sample && comparisonPath(sample) === comparisonPath(comparison) && 'Сохранённый образец · '}
             Обновлено · {updatedAt(data.now)}
@@ -312,13 +314,12 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
               outdated={outdated} />
             <div className="column context">
               <Environments data={data} outdated={outdated} onFilter={(env) => {
-                setFilters({ ...defaultFilters, env })
-                document.querySelector<HTMLSelectElement>('.toolbar select[name="env"]')?.focus()
+                showAfter(() => document.getElementById('runs-title'), () => setFilters({ ...defaultFilters, env }))
               }} />
               <Sample data={data} name={name} />
             </div>
             <Attention data={data} name={name} />
-            <RunHistory data={data} filters={filters} setFilters={setFilters} name={name} choose={choose} selection={selection} build={build} />
+            <RunHistory data={data} filters={filters} setFilters={setFilters} name={name} choose={choose} selection={selection} />
             <Runner data={data} name={name}><Limits overview={data.overview} /></Runner>
           </div>
           <TaskHistory {...data} />
