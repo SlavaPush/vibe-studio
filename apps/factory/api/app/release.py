@@ -598,6 +598,8 @@ class ReleaseWorker:
             head = self.workspace.head(c.tree)
         except WorkspaceError as error:
             return self._halt(c, f"Рабочая копия задачи недоступна: {error}")
+        if c.release_id is not None and c.head_sha == head and not self.workspace.is_ancestor(c.base_sha, head):
+            return self._update_revert(c, c.base_sha)
         if c.head_sha != head:
             return self._push(c, head)
         if c.pr_number is None:
@@ -1139,6 +1141,11 @@ class ReleaseWorker:
             with self.store.db.connection() as conn:
                 if self.merges.merging(conn) is not None:
                     return False
+            main = self._main()
+            if main is None:
+                return False
+            if main != c.base_sha:
+                return self._update_revert(c, main)
             return self._merge(c, review)
         main = self._main()
         if main is None:
@@ -1155,6 +1162,33 @@ class ReleaseWorker:
         if self._updated(c) and c.merge_check.get("suite") != c.head_sha:
             return self._premerge_suite(c)
         return self._merge(c, review)
+
+    def _update_revert(self, c: Carrier, main: str) -> bool:
+        if main != c.base_sha:
+            with self.store.db.locked_transaction() as conn:
+                current = self._carrier_in(conn, c)
+                if not self._active_in(conn, c) or (current.base_sha, current.head_sha) != (c.base_sha, c.head_sha):
+                    return False
+                self._save_in(conn, c, base_sha=main)
+                self._event(
+                    conn, c, TaskEventType.role_finished,
+                    {
+                        "step": REVERT, "outcome": "ok",
+                        "summary": f"main изменился до {main[:7]}: revert-ветка {c.branch} обновляется, "
+                        "обязательные проверки PR повторяются на новом head.",
+                    },
+                )
+        try:
+            self.workspace.update_branch(c.tree, c.head_sha, main)
+        except MergeConflict as error:
+            return self._halt(
+                c, f"Revert-ветка {c.branch} не обновлена до main {main[:7]}: {error}. Решение «Возобновить выпуск» "
+                "создаёт revert от текущего main или принимает fix_sha.",
+                step=REVERT,
+            )
+        except WorkspaceError as error:
+            return self._halt(c, f"Revert-ветка {c.branch} не обновлена до main {main[:7]}: {error}", step=REVERT)
+        return True
 
     def _request_update(self, c: Carrier, main: str) -> bool:
         with self.store.db.locked_transaction() as conn:
@@ -1402,11 +1436,22 @@ class ReleaseWorker:
         else:
             reason = f"GitHub отклонил слияние PR #{c.pr_number}: HTTP {status}."
         main = None
-        if status == 405 and c.release_id is None and pr is not None and pr.get("state") == "open" and head == reviewed:
+        if status == 405 and pr is not None and pr.get("state") == "open" and head == reviewed:
             main = self._main()
         if main is not None and main != c.base_sha:
             with self.store.db.locked_transaction() as conn:
                 self.ops.finish(conn, operation, OpStatus.failed, detail=f"HTTP {status}")
+                if c.release_id is not None:
+                    if not self._active_in(conn, c):
+                        return False
+                    self._event(
+                        conn, c, TaskEventType.role_finished,
+                        {
+                            "step": REVERT, "outcome": "ok",
+                            "summary": f"{reason} main изменился до {main[:7]}: revert-ветка {c.branch} обновляется ещё раз.",
+                        },
+                    )
+                    return True
                 return self._request_update_in(
                     conn, c, main,
                     f"{reason} main изменился до {main[:7]}: ветка {c.branch} обновляется ещё раз.",

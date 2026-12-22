@@ -868,7 +868,7 @@ class FakeGitHub:
         self.lose_merge = False
         self.hang_merge = False
         self.garble_merge = False
-        self.strict = False
+        self.strict = True
         self.status: dict[tuple[str, str], int] = {}
         self.jwts: list[str] = []
         self.lock = threading.Lock()

@@ -17,7 +17,6 @@ SUMMARY = "Схема БД дополнена таблицей notes. Реком
 @pytest.fixture
 def queue(setup):
     setup.suite = FakeSuite(setup.store, setup.workspace)
-    setup.fake.strict = True
     return setup
 
 

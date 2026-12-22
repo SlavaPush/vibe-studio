@@ -1,16 +1,18 @@
 from datetime import timedelta
+from functools import partial
 
 import pytest
 from conftest import CI_JOBS, git, pr_review_answer
 from test_merge_queue import (  # noqa: F401
-    SUMMARY, add_task, events, green, main_line, merge_title, owner_push, pr_of, queue, run, task,
+    SUMMARY, add_task, events, green, has_runs, main_line, merge_title, owner_push, pr_of, queue, run, task,
 )
 from test_release_worker import Crash, setup  # noqa: F401
 from test_suspension_release import login_of
 
+from app.decisions import decide_release
 from app.release import PR_REVIEW, ReleaseWorker
 from app.sandbox import suite_steps
-from app.schemas import MergeQueueState, TaskEventType, TaskStatus
+from app.schemas import MergeQueueState, Participant, ReleaseDecisionRequest, TaskEventType, TaskStatus
 from app.secret_scan import scan_range
 from app.workspace import WorkspaceError
 
@@ -829,29 +831,291 @@ def test_crash_inside_refusal_transaction_keeps_both_records_unchanged(queue, mo
     assert len(puts(queue, 2)) == 1 and queue.fake.prs[2]["merged"] is False
 
 
-def test_refused_revert_pr_on_changed_main_is_not_updated(queue, monkeypatch):
-    log = trace(queue, monkeypatch)
+def revert_number(setup):
+    return next((n for n, pr in setup.fake.prs.items() if pr["head"]["ref"].startswith("factory/revert-")), None)
+
+
+def revert_of(setup, number):
+    release_id = setup.fake.prs[number]["head"]["ref"].removeprefix("factory/revert-")
+    return release_id, setup.store.get_candidate(release_id).revert
+
+
+def revert_merges(setup, release_id):
+    with setup.store.db.connection() as conn:
+        rows = conn.fetchall(
+            "SELECT status FROM operations WHERE release_id = :id AND kind = 'merge_pr' ORDER BY started_at, id",
+            {"id": release_id},
+        )
+    return [row["status"] for row in rows]
+
+
+def revert_commit(setup):
+    for sha in git(setup.origin.bare, "rev-list", "--first-parent", "main").split():
+        if git(setup.origin.bare, "log", "-1", "--format=%s", sha).startswith("Revert: выпуск"):
+            return sha
+    return None
+
+
+def show(setup, sha, path):
+    return git(setup.origin.bare, "show", f"{sha}:{path}")
+
+
+def failed_first(queue):
+    before = show(queue, "main", APP)
     second, _ = add_task(queue, {COPY: "export const copy = true\n"})
     run(queue, 4, push=False)
     first = task(queue, queue.task_id)
-    assert first.merge_sha is not None
+    assert first.merge_sha is not None and show(queue, first.merge_sha, APP) != before
     queue.fake.add_push_runs(first.merge_sha, chat_web="failure")
-    numbers = []
+    return second, before
+
+
+def owner_after_revert_pr(queue, pushed, rel="README.md", content="# owner\n"):
+    def hook():
+        number = revert_number(queue)
+        if number is not None and not pushed:
+            pushed.append((number, queue.fake.prs[number]["head"]["sha"], owner_push(queue, rel, content)))
+
+    return hook
+
+
+def assert_reverted_on(queue, second, before, owner, readme):
+    commit = revert_commit(queue)
+    assert commit is not None and git(queue.origin.bare, "merge-base", "--is-ancestor", owner, commit) == ""
+    assert show(queue, commit, APP) == before
+    assert show(queue, commit, "README.md") == readme
+    assert show(queue, "main", "README.md") == readme and show(queue, "main", APP) == before
+    other = task(queue, second)
+    assert other.status == S.awaiting_release
+    assert main_line(queue)[:2] == [merge_title(queue, second, 2), git(queue.origin.bare, "log", "-1", "--format=%s", commit)]
+    assert queue_state(queue)["release_blocked_by"] is None
+
+
+def test_revert_pr_is_updated_to_main_changed_before_merge(queue, monkeypatch):
+    log = trace(queue, monkeypatch)
+    second, before = failed_first(queue)
+    pushed = []
+    run(queue, 18, hooks=[owner_after_revert_pr(queue, pushed)])
+    [(number, old_head, owner)] = pushed
+    release_id, revert = revert_of(queue, number)
+    assert revert.status == "merged" and revert.base_sha == owner
+    assert parents(queue, revert.head_sha) == [old_head, owner]
+    tree = f"revert-{release_id}"
+    assert [item[2:] for item in updates(log, tree)] == [(old_head, owner, revert.head_sha)]
+    assert has_runs(queue, revert.head_sha, "pull_request")
+    verified = [item for item in log if item[0] == "verify" and item[1] == tree and item[3] == revert.head_sha]
+    assert verified and {item[2] for item in verified} == {owner}
+    assert where(log, "update", tree)[0] < where(log, "merge", number)[0]
+    assert len(puts(queue, number)) == 1 and revert_merges(queue, release_id) == ["succeeded"]
+    assert queue.fake.prs[number]["merged"] and queue.fake.prs[number]["head"]["sha"] == revert.head_sha
+    assert_reverted_on(queue, second, before, owner, "# owner")
+
+
+def test_refused_revert_pr_on_changed_main_is_updated_and_merged_once(queue, monkeypatch):
+    log = trace(queue, monkeypatch)
+    second, before = failed_first(queue)
+    raced = []
     real_merge = queue.github.merge_pr
 
     def merge(number, *args):
-        if number not in (1, 2) and not numbers:
-            numbers.append(number)
-            owner_push(queue, "README.md", "# race\n")
+        if number not in (1, 2) and not raced:
+            raced.append((number, args[0], owner_push(queue, "README.md", "# race\n")))
+        return real_merge(number, *args)
+
+    monkeypatch.setattr(queue.github, "merge_pr", merge)
+    run(queue, 18)
+    [(number, old_head, owner)] = raced
+    release_id, revert = revert_of(queue, number)
+    assert revert.status == "merged" and revert.base_sha == owner
+    assert len(puts(queue, number)) == 2 and revert_merges(queue, release_id) == ["failed", "succeeded"]
+    assert [item[2:4] for item in updates(log, f"revert-{release_id}")] == [(old_head, owner)]
+    assert parents(queue, revert.head_sha) == [old_head, owner]
+    assert has_runs(queue, revert.head_sha, "pull_request")
+    assert_reverted_on(queue, second, before, owner, "# race")
+
+
+def test_refused_revert_pr_on_unchanged_main_is_not_retried(queue, monkeypatch):
+    log = trace(queue, monkeypatch)
+    second, _ = failed_first(queue)
+    real_merge = queue.github.merge_pr
+    refused = []
+
+    def merge(number, *args):
+        if number not in (1, 2):
+            refused.append(number)
+            queue.fake.status[("PUT", f"/repos/SlavaPush/vibe-chat-app/pulls/{number}/merge")] = 405
         return real_merge(number, *args)
 
     monkeypatch.setattr(queue.github, "merge_pr", merge)
     run(queue, 14)
-    assert numbers
-    assert len(puts(queue, numbers[0])) == 1
-    assert {item[1] for item in log if item[0] == "update"} <= {second}
-    assert task(queue, second).merge_sha is None
-    assert queue_state(queue)["release_blocked_by"] is not None
+    number = refused[0]
+    release_id, revert = revert_of(queue, number)
+    assert revert.status == "needs_attention" and "HTTP 405" in revert.reason
+    assert len(puts(queue, number)) == 1 and revert_merges(queue, release_id) == ["failed"]
+    assert updates(log, f"revert-{release_id}") == []
+    assert task(queue, second).merge_sha is None and queue_state(queue)["release_blocked_by"] == release_id
+
+
+def test_refused_revert_pr_after_head_changed_outside_factory_does_not_update(queue, monkeypatch):
+    log = trace(queue, monkeypatch)
+    second, _ = failed_first(queue)
+    real_merge = queue.github.merge_pr
+    foreign = []
+
+    def merge(number, *args):
+        if number not in (1, 2) and not foreign:
+            owner_push(queue, "README.md", "# race\n")
+            branch = f"refs/heads/{queue.fake.prs[number]['head']['ref']}"
+            head = git(queue.origin.bare, "rev-parse", branch)
+            tree = git(queue.origin.bare, "rev-parse", f"{head}^{{tree}}")
+            sha = git(queue.origin.bare, "commit-tree", tree, "-p", head, "-m", "outside")
+            git(queue.origin.bare, "update-ref", branch, sha)
+            foreign.append((number, sha))
+            refuse_once(queue, number, 405)
+            try:
+                return real_merge(number, *args)
+            finally:
+                queue.fake.status.clear()
+        return real_merge(number, *args)
+
+    monkeypatch.setattr(queue.github, "merge_pr", merge)
+    run(queue, 14)
+    [(number, sha)] = foreign
+    release_id, revert = revert_of(queue, number)
+    assert revert.status == "needs_attention" and "изменился после решения агента ревью" in revert.reason
+    assert updates(log, f"revert-{release_id}") == []
+    assert len(puts(queue, number)) == 1 and revert_merges(queue, release_id) == ["failed"]
+    assert queue.fake.ref(queue.fake.prs[number]["head"]["ref"]) == sha
+    assert task(queue, second).merge_sha is None and queue_state(queue)["release_blocked_by"] == release_id
+
+
+def test_revert_update_conflict_needs_attention_and_resume_starts_new_attempt(queue, monkeypatch):
+    second, _ = failed_first(queue)
+    pushed = []
+    real_update = queue.workspace.update_branch
+    calls = []
+
+    def update(tree, start, main):
+        calls.append(tree)
+        return real_update(tree, start, main)
+
+    monkeypatch.setattr(queue.workspace, "update_branch", update)
+    hook = owner_after_revert_pr(queue, pushed, APP, "export const App = () => null\n")
+    run(queue, 14, hooks=[hook])
+    [(number, old_head, owner)] = pushed
+    release_id, revert = revert_of(queue, number)
+    assert revert.status == "needs_attention" and revert.head_sha == old_head and revert.base_sha == owner
+    assert f"Revert-ветка factory/revert-{release_id} не обновлена до main {owner[:7]}" in revert.reason
+    assert APP in revert.reason
+    assert calls.count(f"revert-{release_id}") == 1
+    assert puts(queue, number) == [] and queue.fake.prs[number]["state"] == "open"
+    assert task(queue, second).merge_sha is None and queue_state(queue)["release_blocked_by"] == release_id
+    assert show(queue, "main", APP) == "export const App = () => null"
+    run(queue, 3)
+    assert calls.count(f"revert-{release_id}") == 1 and puts(queue, number) == []
+    _, admin = queue.factory.login("Вячеслав", app=queue.app)
+    release = queue.store.get_candidate(release_id)
+    request = ReleaseDecisionRequest(
+        decision="resume_releases", expected_version=release.version, idempotency_key="resume-conflict"
+    )
+    with queue.store.db.connection() as conn:
+        assert queue.store.queue_state(conn)["active_release_id"] != release_id
+    resume = partial(queue.current.queue.resume_in, None)
+    decide_release(queue.store, Participant.model_validate(admin), release_id, request, resume)
+    assert queue.store.get_candidate(release_id).revert.attempt == 2
+    run(queue, 3)
+    assert queue.fake.prs[number]["state"] == "closed" and puts(queue, number) == []
+    assert task(queue, second).merge_sha is None and queue_state(queue)["release_blocked_by"] == release_id
+
+
+REVERT_POINTS = [
+    "before_update", "after_update", "push", "lose_merge", "garble_merge", "after_merge", "race_refusal",
+]
+
+
+@pytest.mark.parametrize("point", REVERT_POINTS)
+def test_restart_on_every_step_of_revert_update_merges_once(queue, monkeypatch, point):
+    second, before = failed_first(queue)
+    done = []
+
+    def once(name):
+        if name == point and name not in done:
+            done.append(name)
+            return True
+        return False
+
+    real_update = queue.workspace.update_branch
+    calls = []
+
+    def update(tree, start, main):
+        if tree.startswith("revert-") and once("before_update"):
+            raise Crash()
+        head = real_update(tree, start, main)
+        if tree.startswith("revert-"):
+            calls.append(head)
+            if once("after_update"):
+                raise Crash()
+        return head
+
+    real_push = queue.workspace.push
+
+    def push(tree, *args):
+        if tree.startswith("revert-") and calls and once("push"):
+            raise Crash()
+        return real_push(tree, *args)
+
+    real_refused = ReleaseWorker._merge_refused
+
+    def refused(self, c, *args):
+        result = real_refused(self, c, *args)
+        if c.release_id is not None and once("race_refusal"):
+            raise Crash()
+        return result
+
+    real_merge = queue.github.merge_pr
+    raced = []
+
+    def merge(number, *args):
+        if number in (1, 2):
+            return real_merge(number, *args)
+        if point == "race_refusal" and not raced:
+            raced.append(owner_push(queue, "README.md", "# owner\n"))
+            return real_merge(number, *args)
+        if point in ("lose_merge", "garble_merge") and once(point):
+            setattr(queue.fake, point, True)
+            try:
+                return real_merge(number, *args)
+            finally:
+                queue.fake.lose_merge = queue.fake.garble_merge = False
+                if point == "garble_merge":
+                    queue.fake.squash(queue.fake.prs[number], args[0])
+        result = real_merge(number, *args)
+        if once("after_merge"):
+            raise Crash()
+        return result
+
+    monkeypatch.setattr(queue.workspace, "update_branch", update)
+    monkeypatch.setattr(queue.workspace, "push", push)
+    monkeypatch.setattr(ReleaseWorker, "_merge_refused", refused)
+    monkeypatch.setattr(queue.github, "merge_pr", merge)
+    pushed = raced if point == "race_refusal" else []
+    hook = (lambda: None) if point == "race_refusal" else owner_after_revert_pr(queue, pushed)
+    for _ in range(30):
+        hook()
+        settle(queue, 1)
+    assert point in done
+    owner = pushed[0] if point == "race_refusal" else pushed[0][2]
+    number = revert_number(queue)
+    release_id, revert = revert_of(queue, number)
+    assert (revert.status, revert.base_sha) == ("merged", owner), revert.reason
+    assert len(calls) == 1 and parents(queue, revert.head_sha)[1] == owner
+    heads = [args[3] for args in queue.pushes if args[0].startswith("revert-")]
+    assert set(heads) == {parents(queue, revert.head_sha)[0], revert.head_sha}
+    merges = 2 if point == "race_refusal" else 1
+    assert len(puts(queue, number)) == merges
+    assert revert_merges(queue, release_id)[-1] == "succeeded"
+    assert main_line(queue).count(git(queue.origin.bare, "log", "-1", "--format=%s", revert_commit(queue))) == 1
+    assert_reverted_on(queue, second, before, owner, "# owner")
 
 
 RACE_POINTS = [

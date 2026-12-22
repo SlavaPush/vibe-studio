@@ -66,7 +66,7 @@ def test_required_checks_match_workflow_jobs():
     assert len(contexts) == len(set(contexts))
     assert set(contexts) == workflow_jobs()
     assert all(item.get("integration_id") == GITHUB_ACTIONS for item in checks["required_status_checks"])
-    assert checks["strict_required_status_checks_policy"] is False
+    assert checks["strict_required_status_checks_policy"] is True
 
 
 def test_only_repository_admin_bypasses():
