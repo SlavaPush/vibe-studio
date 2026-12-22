@@ -1214,6 +1214,7 @@ class ReleaseWorker:
             return self._halt(c, f"Ветка {c.branch} не обновлена: main не получен ({error}).", step=MERGE_QUEUE)
         try:
             head = self.workspace.update_branch(c.tree, start, main)
+            changed = self.workspace.changed_names(c.tree, main, head)
         except MergeConflict as error:
             return self._return(c, f"Ветка {c.branch} не обновлена до main {main[:7]}: {error}.")
         except WorkspaceError as error:
@@ -1222,7 +1223,7 @@ class ReleaseWorker:
         with self.store.db.locked_transaction() as conn:
             if not self._active_in(conn, c) or self._carrier_in(conn, c).merge_check != c.merge_check:
                 return False
-            self._save_in(conn, c, base_sha=main, merge_check=_json(check))
+            self._save_in(conn, c, base_sha=main, merge_check=_json(check), changed_files=_json(changed))
             self._event(
                 conn, c, TaskEventType.role_finished,
                 {

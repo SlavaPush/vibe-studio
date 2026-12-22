@@ -507,8 +507,7 @@ class Workspace:
                      cwd=path, env=env | COMMIT_ENV)
             os.replace(index, real)
             sha = self.git("rev-parse", "HEAD", cwd=path)
-            names = run_git("diff", "--name-only", "-z", "--no-renames", task.base_sha, sha, cwd=path)
-        changed = [name for name in names.decode("utf-8").split("\0") if name]
+            changed = self.changed_names(task_id, task.base_sha, sha)
         self.store.record_commit(task_id, sha, changed, role, self.paths.contour(changed))
         return sha
 
