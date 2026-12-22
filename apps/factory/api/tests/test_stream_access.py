@@ -11,8 +11,6 @@ from app.schemas import TaskEventType
 from app.sessions import token_hash
 from conftest import OTHER_HASH
 
-pytestmark = pytest.mark.pg
-
 COOKIE = "__Host-factory_session"
 INTERVAL = 0.3
 LIMIT = 2.0

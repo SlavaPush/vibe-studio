@@ -28,8 +28,6 @@ from app.tasks import HALT_REASON_LIMIT
 from app.workspace import PushResult, Workspace
 from conftest import PRODUCT, CI_JOBS, MODEL_TITLE, UI_TASK, FakeGitHub, FakeSuite, ScriptedGateway, git
 
-pytestmark = pytest.mark.pg
-
 SPEC = {
     "version": 1,
     "spec_hash": "sha256:spec",
@@ -404,6 +402,7 @@ def test_create_timeout_with_created_pr_does_not_create_second(setup):
     assert setup.fake.mutations().count(("POST", "/repos/SlavaPush/vibe-chat-app/pulls")) == 1
 
 
+@pytest.mark.pg
 def test_failed_result_transaction_keeps_operation_started(setup, monkeypatch):
     worker = setup.worker()
     drive_until_pushed(worker, setup)
@@ -1243,6 +1242,7 @@ def test_initial_base_must_resolve_into_main_history(setup, case):
     assert candidates_of(setup) == []
 
 
+@pytest.mark.pg
 def test_candidate_and_status_change_are_one_transaction(setup, monkeypatch):
     worker = merged(setup)
     setup.fake.add_push_runs(setup.task().merge_sha)

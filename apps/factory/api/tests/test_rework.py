@@ -285,7 +285,6 @@ def test_materials_take_failed_actions_job_log_without_token_on_redirect(factory
     assert "Деплоя не было" in items[1]["body"] and "Деплоя не было" in items[2]["body"]
 
 
-@pytest.mark.pg
 def test_attempt_counts_retries_and_rework_without_offset(factory):
     _, me = factory.login()
     task_id = factory.queued_task(me["id"])
@@ -303,7 +302,6 @@ def test_attempt_counts_retries_and_rework_without_offset(factory):
     assert store.attempt(task_id) == 2
 
 
-@pytest.mark.pg
 def test_rework_adds_limit_of_task_class(factory):
     _, me = factory.login()
     outcome = IntakeOutcome(True, None, change_class=ChangeClass.backend_api)
@@ -315,7 +313,6 @@ def test_rework_adds_limit_of_task_class(factory):
     assert factory.store.get_task(task_id).usage.model_calls_limit == 120
 
 
-@pytest.mark.pg
 def test_integration_of_rework_counts_only_own_operations(factory):
     _, me = factory.login()
     task_id = factory.queued_task(me["id"])
@@ -330,7 +327,6 @@ def test_integration_of_rework_counts_only_own_operations(factory):
     assert factory.store.get_task(task_id).integration_started is True
 
 
-@pytest.mark.pg
 def test_attempt_time_starts_at_developing_after_rework(factory):
     _, me = factory.login()
     task_id = factory.queued_task(me["id"])
@@ -412,7 +408,6 @@ def crash_on(monkeypatch, workspace, prefix):
 
 
 @pytest.mark.parametrize("moment", ["before_worktree", "before_cherry_pick", "before_commit", "before_record"])
-@pytest.mark.pg
 def test_rework_branch_survives_restart_at_each_step(factory, origin, tmp_path, monkeypatch, moment):
     app, task_id, source, reverted, _ = rework_task(factory, origin, tmp_path)
     workspace = app.state.workspace
@@ -619,7 +614,6 @@ def test_rework_of_spec_without_plan_keeps_hash_and_approval(factory, origin, tm
     assert "План реализации" not in gateway.role_calls("developer", task_id)[-1].user
 
 
-@pytest.mark.pg
 def test_rework_waiting_for_slot_gets_full_time_budget(factory):
     _, me = factory.login()
     store = factory.store

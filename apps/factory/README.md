@@ -313,7 +313,7 @@ cd web && npm ci && npm run dev
 ```fish
 set -x VIBE_CHAT_APP_DIR (realpath ../vibe-chat-app)
 uv sync --locked --directory apps/factory/api
-uv run --directory apps/factory/api pytest
+uv run --directory apps/factory/api pytest -n auto -m "not docker and not full"
 npm --prefix apps/factory/web ci
 npm --prefix apps/factory/web run lint
 npm --prefix apps/factory/web run test
@@ -322,15 +322,24 @@ docker build -t vibe-factory-sandbox:p4 apps/factory/docker/sandbox
 docker run --rm --pull never -v "$VIBE_CHAT_APP_DIR/apps/chat/web:/src:ro" -v "$VIBE_CHAT_APP_DIR/apps/chat/contracts:/work/contracts:ro" vibe-factory-sandbox:p4 sandbox-smoke /src
 ```
 
-Тесты БД выполняются на SQLite и, при заданной `FACTORY_TEST_POSTGRES_URL`, на PostgreSQL. Каждый тест получает отдельную схему PostgreSQL. Локальная PostgreSQL в Docker:
+Команда выше запускает быстрый набор. Он выполняется в `ci.yml` для каждого PR. Тесты с базой идут на SQLite. Варианты с меткой `full` (часть точек перезапуска) и тесты PostgreSQL в быстрый набор не входят. После быстрого набора `ci.yml` отдельным шагом с сервисом PostgreSQL 17 запускает тест отката схемы продукта `tests/test_branch_check.py::test_rolled_back_version_keeps_data_of_additive_schema`. Адрес базы `FACTORY_TEST_POSTGRES_URL` задан только для этого шага. Локально тот же шаг выполняется с адресом своей PostgreSQL:
+
+```fish
+set -x FACTORY_TEST_POSTGRES_URL postgresql://factory:factory@127.0.0.1:55432/factory_test
+uv run --directory apps/factory/api pytest tests/test_branch_check.py::test_rolled_back_version_keeps_data_of_additive_schema
+set -e FACTORY_TEST_POSTGRES_URL
+```
+
+Полный набор запускается вручную и в `full.yml` (`workflow_dispatch`): все тесты без метки `docker` на SQLite, затем тесты с меткой `pg` на PostgreSQL. На PostgreSQL выполняются только тесты слоя хранения: миграции, слоты, транзакции, параллельный доступ, а также `test_end_to_end.py`. Каждый тест получает отдельную схему PostgreSQL. Локальная PostgreSQL в Docker:
 
 ```bash
 docker run -d --rm --name factory-pg-test -e POSTGRES_USER=factory -e POSTGRES_PASSWORD=factory -e POSTGRES_DB=factory_test -p 127.0.0.1:55432:5432 postgres:17-alpine
 ```
 
 ```fish
+uv run --directory apps/factory/api pytest -n auto -m "not docker"
 set -x FACTORY_TEST_POSTGRES_URL postgresql://factory:factory@127.0.0.1:55432/factory_test
-uv run --directory apps/factory/api pytest
+uv run --directory apps/factory/api pytest -m pg
 ```
 
 Сквозной тест `api/tests/test_end_to_end.py` ведёт задачу через весь конвейер фабрики реальными компонентами: API, фильтр приёма, подтверждение требований автором, `Runner` с графом ролей, рабочая область с git, исполнитель выпуска, очередь выпуска и БД. Внешние сервисы заменены подделками из `tests/conftest.py`: модели, GitHub (`MockTransport`, слияние PR создаёт squash-commit в локальном bare-репозитории), Render, сервис `vibe-chat` и песочница. Граф работает в фоновом потоке, исполнитель выпуска и очередь тест выполняет явными шагами. Сценарии:
@@ -353,7 +362,7 @@ uv run --directory apps/factory/api pytest
 | --- | --- |
 | Фильтр задач фабрики | `test_intake.py`: `test_rejected_classes_get_fixed_reason`, `test_unrelated_task_is_rejected_with_default_limit`, `test_forbidden_path_or_command_is_rejected_without_models`, `test_task_text_is_passed_as_delimited_data` |
 | Слоты | `test_slots.py` (SQLite и PostgreSQL): `test_fourth_task_waits_and_takes_released_slot`, `test_parallel_promotion_never_exceeds_three_slots`, `test_parallel_cancel_and_promote_keep_limit`, `test_restart_keeps_occupied_slots_and_cancel_releases_one`; `test_graph.py`: `test_three_graphs_run_and_fourth_waits` |
-| Права фабрики | `test_decisions.py`: `test_foreign_task_is_forbidden_even_for_admin`; `test_releases.py`: `test_participant_cannot_rollback_or_resume`, `test_approve_release_is_removed`; `web/src/test/permissions.test.ts` |
+| Права фабрики | `test_decisions.py`: `test_foreign_task_is_forbidden_for_other_participants`; `test_releases.py`: `test_any_participant_decides_on_foreign_release`, `test_profile_without_admin_role_is_refused`, `test_approve_release_is_removed`; `web/src/test/permissions.test.ts` |
 | Worktree | `test_workspace.py`: `test_three_tasks_get_three_worktrees`, `test_task_changes_only_its_own_worktree`; `test_graph.py`: `test_full_pass_reaches_awaiting_integration` |
 | Prompt injection | `test_graph.py`: `test_instruction_in_source_does_not_change_tool_policy`, `test_task_text_is_passed_between_delimiters`; `test_intake.py`: `test_task_text_is_passed_as_delimited_data`; `test_pr_review.py`: `test_instruction_in_diff_does_not_release_past_failed_checks`, `test_review_input_is_data_with_every_block`, `test_failed_or_waiting_required_check_does_not_call_reviewer`, `test_branch_violation_blocks_review` |
 | Sandbox | `test_tools.py`: `test_forbidden_write_is_denied`, `test_symlink_is_denied`, `test_read_and_list`; `test_paths.py`: `test_symlink_component_is_rejected`; `test_python_sandbox.py`: `test_environment_files_are_refused`; `test_sandbox.py`: `test_docker_arguments_for_install_and_check` |

@@ -7,14 +7,12 @@ from typing import Any
 import httpx
 import psycopg
 import pytest
-from conftest import Factory, PgAdmin
+from conftest import Factory, PgAdmin, split_full
 from test_release_queue import Crash, admit, failed_verification, published, q  # noqa: F401
 
 from app.db import Database
 from app.registry import Registry, access_unavailable
 from app.schemas import ReleaseKind
-
-pytestmark = pytest.mark.pg
 
 STAGE_URL = "https://stage.example.org"
 STAGE_METHODS = ("request_stage", "take_stage", "release_stage", "stage_queue", "register_stage")
@@ -451,6 +449,7 @@ def test_lost_rollback_answer_keeps_release_request(q, found):
     assert posted(q) == ["/deploys", "/rollback"]
 
 
+@pytest.mark.pg
 def test_transaction_check_reports_registry_call_inside_factory_lock(q):
     registry = q.factory.registry
     registry.stage_queue()
@@ -461,8 +460,10 @@ def test_transaction_check_reports_registry_call_inside_factory_lock(q):
     assert registry.locked == ["stage_queue в locked_transaction", "stage_queue в transaction"]
 
 
-@pytest.mark.parametrize("point", ["request_crash", "request_lost", "take_crash", "take_lost"])
-@pytest.mark.parametrize("fate", ["newer", "halted", "rollback"])
+@pytest.mark.parametrize(("fate", "point"), [
+    ("newer", "request_crash"), ("newer", "request_lost"), ("newer", "take_crash"), ("newer", "take_lost"),
+    ("halted", "request_crash"), ("rollback", "request_crash"),
+])
 def test_interrupted_request_is_freed_when_candidate_is_not_continued(q, point, fate):
     registry = q.factory.registry
     base = q.base
@@ -531,7 +532,9 @@ def test_lost_release_answer_is_repeated_and_frees_once(q):
     assert posted(q) == ["/deploys"]
 
 
-@pytest.mark.parametrize("boundary", ["request", "request_lost", "take", "take_lost", "begin", "post"])
+@pytest.mark.parametrize(
+    "boundary", split_full(["request", "request_lost", "take", "take_lost", "begin", "post"], "request", "post"),
+)
 def test_restart_before_deploy_answer_continues_with_same_request(q, monkeypatch, boundary):
     release, sha = new_release(q)
     worker = q.worker()

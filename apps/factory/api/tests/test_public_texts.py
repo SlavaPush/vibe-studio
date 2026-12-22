@@ -28,8 +28,6 @@ from app.schemas import TaskStatus
 from app.secret_scan import KNOWN, find_secret, scan_range
 from app.workspace import PushResult
 
-pytestmark = pytest.mark.pg
-
 APP = "apps/chat/web/src/App.tsx"
 EXTRA = "apps/chat/web/src/Extra.ts"
 MARK = "synthetic-anthropic-marker-7f3a"

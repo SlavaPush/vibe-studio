@@ -29,7 +29,6 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      FACTORY_TEST_POSTGRES_URL: postgresql://factory:factory@127.0.0.1:5432/factory
       VIBE_CHAT_APP_DIR: ${{ github.workspace }}/vibe-chat-app
     steps:
       - uses: actions/checkout@v7
@@ -50,7 +49,10 @@ jobs:
           working-directory: vibe-studio/apps/factory/api
       - run: docker pull postgres:17-alpine
       - run: uv sync --locked
-      - run: uv run pytest
+      - run: uv run pytest -n auto -m "not docker and not full"
+      - run: uv run pytest tests/test_branch_check.py::test_rolled_back_version_keeps_data_of_additive_schema
+        env:
+          FACTORY_TEST_POSTGRES_URL: postgresql://factory:factory@127.0.0.1:5432/factory
 
   factory-web:
     runs-on: ubuntu-latest

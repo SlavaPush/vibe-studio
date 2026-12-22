@@ -10,8 +10,6 @@ from app.intake import CLASS_REASONS, REASON_FORBIDDEN, REASON_MODERATION, REASO
 from app.tasks import TITLE_LIMIT, task_title
 from conftest import MODEL_TITLE, UI_TASK, classification, refused, wait_for
 
-pytestmark = pytest.mark.pg
-
 REQUEST = httpx.Request("POST", "https://api.example/v1")
 
 
@@ -413,6 +411,7 @@ def test_sixth_task_in_hour_is_rate_limited(factory):
     assert factory.post_task(other).status_code == 201
 
 
+@pytest.mark.pg
 def test_parallel_submissions_reserve_quota_once(factory):
     client, me = factory.login()
     for _ in range(4):

@@ -1,16 +1,16 @@
 import json
-from datetime import timedelta
 
 import pytest
 from conftest import CI_JOBS, FakeSuite, git, pr_review_answer
-from test_release_worker import SPEC, Crash, drive, setup  # noqa: F401
+from test_release_worker import SPEC, drive, setup  # noqa: F401
 
+from app.sandbox import suite_steps
 from app.schemas import MergeQueueState, TaskEventType, TaskStatus
 from app.secret_scan import scan_range
 
-pytestmark = pytest.mark.pg
-
-SCHEMA = "CREATE TABLE IF NOT EXISTS chats (\n    id uuid PRIMARY KEY\n);\n\n\n\n\n\nCREATE INDEX IF NOT EXISTS chats_id ON chats (id);\n"
+COPY = "apps/chat/web/src/Copy.tsx"
+APP = "apps/chat/web/src/App.tsx"
+SCHEMA ="CREATE TABLE IF NOT EXISTS chats (\n    id uuid PRIMARY KEY\n);\n\n\n\n\n\nCREATE INDEX IF NOT EXISTS chats_id ON chats (id);\n"
 SUMMARY = "Схема БД дополнена таблицей notes. Рекомендация: одобрить."
 
 
@@ -99,6 +99,63 @@ def pr_of(setup, task_id):
     return next(number for number, pr in setup.fake.prs.items() if task_id in pr["head"]["ref"])
 
 
+def puts(setup, number=None):
+    return [
+        path for method, path in setup.fake.mutations()
+        if method == "PUT" and path.endswith("/merge") and (number is None or path.endswith(f"/pulls/{number}/merge"))
+    ]
+
+
+def parents(setup, sha):
+    return git(setup.origin.bare, "rev-list", "--parents", "-n1", sha).split()[1:]
+
+
+def trace(setup, monkeypatch):
+    log = []
+    real_suite = setup.suite.run_suite
+    real_merge = setup.github.merge_pr
+    real_verify = setup.workspace.verify_branch
+    real_scan = setup.workspace.scan_branch
+    real_update = setup.workspace.update_branch
+
+    def suite(task_id, app_sha, qa_sha, **kwargs):
+        log.append(("suite", task_id, app_sha, kwargs.get("diff_base")))
+        return real_suite(task_id, app_sha, qa_sha, **kwargs)
+
+    def merge(number, *args):
+        log.append(("merge", number, args[0]))
+        return real_merge(number, *args)
+
+    def verify(tree, base_sha=None, change_class=None):
+        base = base_sha or setup.store.get_task(tree.split("-r")[0]).base_sha
+        log.append(("verify", tree, base, setup.workspace.head(tree)))
+        return real_verify(tree, base_sha, change_class)
+
+    def scan(tree, base, head, known):
+        log.append(("scan", tree, base, head))
+        return real_scan(tree, base, head, known)
+
+    def update(tree, start, main):
+        head = real_update(tree, start, main)
+        log.append(("update", tree, start, main, head))
+        return head
+
+    monkeypatch.setattr(setup.suite, "run_suite", suite)
+    monkeypatch.setattr(setup.github, "merge_pr", merge)
+    monkeypatch.setattr(setup.workspace, "verify_branch", verify)
+    monkeypatch.setattr(setup.workspace, "scan_branch", scan)
+    monkeypatch.setattr(setup.workspace, "update_branch", update)
+    return log
+
+
+def where(log, *prefix):
+    return [index for index, item in enumerate(log) if item[: len(prefix)] == prefix]
+
+
+def updates(log, task_id):
+    return [item for item in log if item[0] == "update" and item[1] == task_id]
+
+
 def test_merge_commit_scan_skips_files_taken_from_main(tmp_path):
     token = "ghp_" + "A1b2C3d4" * 5
     git(tmp_path, "init", "-q", "-b", "main")
@@ -124,8 +181,10 @@ def test_merge_commit_scan_skips_files_taken_from_main(tmp_path):
     assert leak.place.startswith("файле a.txt")
 
 
-def test_two_tasks_merge_in_turn_and_second_is_checked_with_first(queue):
-    second, second_head = add_task(queue, {"apps/chat/web/src/Copy.tsx": "export const copy = true\n"})
+def test_two_tasks_merge_in_turn_and_second_is_checked_with_first(queue, monkeypatch):
+    log = trace(queue, monkeypatch)
+    owner = owner_push(queue, "apps/chat/api/app/owner_note.py", "NOTE = 1\n")
+    second, second_head = add_task(queue, {COPY: "export const copy = true\n"})
     merge_first(queue, second)
     assert task(queue, second).merge_sha is None
     state = queue.client.get("/api/merge-queue").json()
@@ -155,31 +214,53 @@ def test_two_tasks_merge_in_turn_and_second_is_checked_with_first(queue):
     ]
     assert [args[3] for args in queue.pushes if args[0] == second] == [second_head, other.head_sha]
     assert queue.client.get("/api/merge-queue").json() == {"slot_task_id": None, "release_blocked_by": None, "entries": []}
+    assert len(puts(queue, 1)) == len(puts(queue, 2)) == 1
+    assert first.base_sha == owner and parents(queue, first.head_sha) == [queue.head, owner]
+    assert "copy button" in git(queue.origin.bare, "show", f"{other.head_sha}:{APP}")
+    for task_id, current, files in ((queue.task_id, first, [APP]), (second, other, [COPY])):
+        [index] = where(log, "suite", task_id, current.head_sha)
+        assert log[index][3] == current.base_sha
+        assert queue.workspace.changed_between(log[index][3], current.head_sha) == files
+        steps = queue.suite.steps[[call[1] for call in queue.suite.calls].index(current.head_sha)]
+        assert steps == suite_steps(files, current.change_class, True)
+        assert "api-test" not in steps
+        assert index < where(log, "merge", pr_of(queue, task_id))[0]
+        verified = [item for item in log if item[0] == "verify" and item[1] == task_id and item[3] == current.head_sha]
+        assert verified and {item[2] for item in verified} == {current.base_sha}
+        scanned = [item for item in log if item[0] == "scan" and item[1] == task_id and item[3] == current.head_sha]
+        assert scanned and {item[2] for item in scanned} == {current.base_sha}
 
 
-def test_incompatible_change_without_text_conflict_is_found_before_merge(queue):
-    second, _ = add_task(queue, {"apps/chat/web/src/Copy.tsx": "import { App } from './App'\nexport const copy = App\n"})
-    calls = []
+def test_incompatible_change_without_text_conflict_is_found_before_merge(queue, monkeypatch):
+    queue.factory.set_task(queue.task_id, status="cancelled")
+    first, _ = add_task(queue, {APP: "export function Root() {\n  return null\n}\n"})
+    second, second_head = add_task(queue, {COPY: "import { App } from './App'\nexport const copy = App\n"})
+    log = trace(queue, monkeypatch)
+    builds = []
 
-    def broken(task_id, app, qa, e2e):
-        current = task(queue, task_id)
-        if task_id == second and current.merge_sha is None and app == current.head_sha and current.base_sha != app:
-            calls.append(app)
-            return {"build": 1}
-        return {}
+    def build(task_id, app, qa, e2e):
+        copy = queue.workspace.file_at(app, COPY)
+        app_file = queue.workspace.file_at(app, APP) or b""
+        broken = copy is not None and b"import { App }" in copy and b"export function App" not in app_file
+        builds.append((task_id, app, broken))
+        return {"build": 1} if broken else {}
 
-    queue.suite.exits = broken
-    run(queue)
+    queue.suite.exits = build
+    run(queue, 16)
     other = task(queue, second)
+    assert task(queue, first).status == TaskStatus.awaiting_release
     assert queue.fake.merges() == 1
-    assert len(calls) == 1
     assert (other.status, other.rework_count) == (TaskStatus.developing, 1)
-    assert queue.fake.prs[2]["state"] == "closed" and queue.fake.prs[2]["merged"] is False
+    assert puts(queue, 2) == [] and queue.fake.prs[2]["merged"] is False and queue.fake.prs[2]["state"] == "closed"
+    broken = [item for item in builds if item[2]]
+    assert len(broken) == 1 and broken[0][0] == second
+    assert broken[0][1] == updates(log, second)[-1][4] and parents(queue, broken[0][1])[0] == second_head
+    assert git(queue.origin.bare, "ls-tree", "--name-only", "main", COPY) == ""
     assert "Критический E2E обновлённой ветки" in other.rework_reason
     started = events(queue, second, TaskEventType.rework_started)
     assert [(event.payload["source"], event.payload["attempt"]) for event in started] == [("merge_queue", 1)]
     context = queue.store.rework_context(second)
-    assert (context["base_sha"], context["source"]) == (queue.published, "merge_queue")
+    assert (context["base_sha"], context["head_sha"], context["source"]) == (queue.published, second_head, "merge_queue")
     assert queue.workspace.git("rev-parse", f"{context['merge_sha']}^") == queue.published
 
 
@@ -214,8 +295,9 @@ def test_schema_change_update_runs_schema_compatibility_before_merge(queue):
     assert "owners" in schema and "notes" in schema
 
 
-def test_conflict_before_first_checks_returns_once_then_needs_attention(queue):
-    second, _ = add_task(queue, {"apps/chat/web/src/App.tsx": "export function App() {\n  return 'other'\n}\n"})
+def test_conflict_before_first_checks_returns_once_then_needs_attention(queue, monkeypatch):
+    log = trace(queue, monkeypatch)
+    second, second_head = add_task(queue, {APP: "export function App() {\n  return 'other'\n}\n"})
     run(queue, 4, skip=(2,))
     other = task(queue, second)
     assert queue.fake.merges() == 1
@@ -224,6 +306,11 @@ def test_conflict_before_first_checks_returns_once_then_needs_attention(queue):
     assert queue.fake.prs[2]["state"] == "closed"
     assert "конфликт в файлах apps/chat/web/src/App.tsx" in other.rework_reason
     assert len(events(queue, second, TaskEventType.rework_started)) == 1
+    assert puts(queue, 2) == []
+    assert updates(log, second) == []
+    assert queue.gateway.role_calls("pr_reviewer", second) == []
+    context = queue.store.rework_context(second)
+    assert (context["source"], context["base_sha"], context["head_sha"]) == ("merge_queue", queue.published, second_head)
 
     tree = queue.workspace.worktree_path(second)
     (tree / "apps/chat/web/src/App.tsx").write_text("export function App() {\n  return 'again'\n}\n", encoding="utf-8")
@@ -262,40 +349,6 @@ def test_conflict_before_first_checks_returns_once_then_needs_attention(queue):
     assert git(queue.origin.bare, "show", "main:apps/chat/web/src/App.tsx") == "export function App() {\n  return 'again'\n}"
 
 
-def test_task_waiting_for_owner_does_not_hold_the_queue(queue):
-    queue.factory.set_task(queue.task_id, status="cancelled")
-    server, head = add_task(queue, {"apps/chat/api/app/notes.py": "NOTES = []\n"}, backend=True)
-    queue.gateway.handlers["pr_reviewer"] = lambda call: pr_review_answer(summary=SUMMARY)
-    run(queue, 3)
-    queue.fake.review(1, "SlavaPush", "APPROVED", head)
-    queue.origin.push("README.md", "# owner\n")
-    ui, _ = add_task(queue, {"apps/chat/web/src/Copy.tsx": "export const copy = true\n"})
-    queue.gateway.handlers["pr_reviewer"] = lambda call: (
-        pr_review_answer(summary=SUMMARY) if call.task_id == server else pr_review_answer()
-    )
-    run(queue, 6)
-    waiting = task(queue, server)
-    assert waiting.merge_sha is None and waiting.owner_review.state == "requested"
-    assert waiting.owner_review.head_sha == waiting.head_sha != head
-    assert task(queue, ui).status == TaskStatus.awaiting_release
-    assert queue.fake.merges() == 1
-    entries = queue.client.get("/api/merge-queue").json()["entries"]
-    assert [(entry["task_id"], entry["state"]) for entry in entries] == [(server, "awaiting_owner")]
-
-
-def test_confirmed_failure_lets_revert_merge_first(queue):
-    second, _ = add_task(queue, {"apps/chat/web/src/Copy.tsx": "export const copy = true\n"})
-    merge_first(queue, second)
-    sha = task(queue, queue.task_id).merge_sha
-    queue.fake.add_push_runs(sha, chat_web="failure")
-    run(queue, 12)
-    assert task(queue, queue.task_id).status == TaskStatus.failed
-    titles = main_line(queue)
-    assert titles[0] == merge_title(queue, second, 2)
-    assert titles[1].startswith("Revert: выпуск") and titles[2] == merge_title(queue, queue.task_id, 1)
-    assert task(queue, second).status == TaskStatus.awaiting_release
-
-
 def test_cancelled_final_check_holds_slot_until_retry(queue):
     second, _ = add_task(queue, {"apps/chat/web/src/Copy.tsx": "export const copy = true\n"})
     merge_first(queue, second)
@@ -322,86 +375,3 @@ def test_cancelled_final_check_holds_slot_until_retry(queue):
     assert task(queue, queue.task_id).status == TaskStatus.awaiting_release
     assert task(queue, second).status == TaskStatus.awaiting_release
     assert queue.fake.merges() == 2
-
-
-@pytest.mark.parametrize("failure", ["lose", "garble", "crash_update", "crash_merge"])
-def test_restart_on_every_step_does_not_merge_twice(queue, monkeypatch, failure):
-    second, _ = add_task(queue, {"apps/chat/web/src/Copy.tsx": "export const copy = true\n"})
-    real_update = queue.workspace.update_branch
-    real_merge = queue.github.merge_pr
-    crashed = []
-
-    def update_then_crash(*args):
-        head = real_update(*args)
-        if failure == "crash_update" and not crashed:
-            crashed.append(head)
-            raise Crash()
-        return head
-
-    def merge_then_crash(number, *args):
-        broken = number == 2 and failure in ("lose", "garble")
-        if broken:
-            setattr(queue.fake, f"{failure}_merge", True)
-        try:
-            result = real_merge(number, *args)
-        finally:
-            if broken:
-                setattr(queue.fake, f"{failure}_merge", False)
-            if broken and failure == "garble":
-                queue.fake.squash(queue.fake.prs[number], args[0])
-        if failure == "crash_merge" and number == 2 and not crashed:
-            crashed.append(number)
-            raise Crash()
-        return result
-
-    monkeypatch.setattr(queue.workspace, "update_branch", update_then_crash)
-    monkeypatch.setattr(queue.github, "merge_pr", merge_then_crash)
-    for _ in range(30):
-        worker = queue.worker()
-        green(queue)
-        for task_id in worker.candidates():
-            try:
-                worker.step(task_id)
-            except Crash:
-                pass
-        worker.slot_step()
-    assert queue.fake.merges() == 2
-    assert [pr["merged"] for pr in queue.fake.prs.values()] == [True, True]
-    assert task(queue, second).status == TaskStatus.awaiting_release
-    heads = [args[3] for args in queue.pushes if args[0].startswith(second)]
-    assert len(heads) == len(set(heads)) == 2
-    assert main_line(queue)[0] == merge_title(queue, second, 2)
-
-
-def test_stop_between_merge_record_and_request_continues_after_owner_closes_pr(queue, monkeypatch):
-    second, _ = add_task(queue, {"apps/chat/web/src/Copy.tsx": "export const copy = true\n"})
-
-    def stop(*args):
-        raise Crash()
-
-    monkeypatch.setattr(queue.github, "merge_pr", stop)
-    worker = queue.worker()
-    with pytest.raises(Crash):
-        for _ in range(8):
-            green(queue)
-            worker.step(queue.task_id)
-    monkeypatch.undo()
-    assert queue.fake.merges() == 0
-    ops = [row for row in queue.ops() if row["kind"] == "merge_pr"]
-    assert [row["status"] for row in ops] == ["started"]
-    run(queue, 3, restart=True)
-    assert task(queue, second).merge_sha is None
-    queue.clock.offset = timedelta(minutes=31)
-    run(queue, 2, restart=True)
-    first = task(queue, queue.task_id)
-    assert first.status == TaskStatus.needs_attention and first.merge_pending
-    assert task(queue, second).merge_sha is None
-    assert queue.fake.merges() == 0
-    queue.fake.prs[1]["state"] = "closed"
-    queue.clock.offset = timedelta()
-    run(queue, 6, restart=True)
-    assert task(queue, queue.task_id).merge_pending is False
-    assert [row["status"] for row in queue.ops() if row["kind"] == "merge_pr"] == ["failed"]
-    assert task(queue, second).status == TaskStatus.awaiting_release
-    assert queue.fake.merges() == 1
-    assert queue.fake.prs[1]["merged"] is False

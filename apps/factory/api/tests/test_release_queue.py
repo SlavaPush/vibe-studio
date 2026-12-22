@@ -29,8 +29,6 @@ from app.schemas import (
 from app.tasks import LIMIT_REACHED
 from conftest import PRODUCT, FakeGitHub, FakeRender, FakeService, FakeSuite, ScriptedGateway, git
 
-pytestmark = pytest.mark.pg
-
 REQUIRED = load_required_checks(PRODUCT)
 
 

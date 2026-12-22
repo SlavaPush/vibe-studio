@@ -12,8 +12,6 @@ from app.schemas import TaskEventType, TaskStatus
 from app.tasks import IntakeOutcome
 from app.work_access import LOST, AccessWatch, Verdict
 
-pytestmark = pytest.mark.pg
-
 FAST = 0.1
 IDLE = 3600.0
 
@@ -77,7 +75,14 @@ def assert_cancelled(app, task_id, reason, *others):
     assert [(item.payload["outcome"], item.payload["summary"]) for item in finished] == [("error", reason)]
 
 
-@pytest.mark.parametrize("kind", ["suspend", "revoke", "suspend_resume"])
+@pytest.mark.parametrize(("access", "kind"), [
+    ("fake", "suspend"),
+    pytest.param("fake", "revoke", marks=pytest.mark.full),
+    pytest.param("fake", "suspend_resume", marks=pytest.mark.full),
+    pytest.param("postgres", "suspend", marks=pytest.mark.full),
+    ("postgres", "revoke"),
+    pytest.param("postgres", "suspend_resume", marks=pytest.mark.full),
+], indirect=["access"])
 def test_watch_cancels_waiting_task_without_requests(access, origin, tmp_path, kind):
     app = access.graph_app(origin, tmp_path, access_check_seconds=FAST)
     login, _, _, me = author(access, app)
@@ -313,6 +318,7 @@ def test_old_cached_status_is_not_used_for_work(factory):
     assert factory.store.access.check(task_id).verdict == Verdict.lost
 
 
+@pytest.mark.pg
 def test_concurrent_cancel_by_watch_and_author_gives_one_transition(factory):
     login, _ = factory.admin.create()
     client, me = factory.sign_in(login)

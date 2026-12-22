@@ -12,7 +12,6 @@ def task(factory):
     return client, factory.queued_task(me["id"])
 
 
-@pytest.mark.pg
 def test_empty_report_has_nulls(factory, task):
     client, task_id = task
     response = client.get(f"/api/tasks/{task_id}/checks")

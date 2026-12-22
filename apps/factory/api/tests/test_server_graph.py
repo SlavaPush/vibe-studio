@@ -1,7 +1,6 @@
 import json
 import threading
 
-import pytest
 from conftest import QA_PYTEST, git, spec_answer
 from test_graph import (  # noqa: F401
     approve, create, events, graph, factory_commits, spec_required, status, wait_status, worktree
@@ -21,7 +20,6 @@ def server_answer(call, extra=None):
     return {"actions": actions, "done": True, "summary": "Заметки на сервере"}
 
 
-@pytest.mark.pg
 def test_backend_task_uses_server_prompts_and_pytest_qa(factory, origin, graph):
     app, client, me = graph
     gateway = app.state.gateway
@@ -47,7 +45,6 @@ def test_backend_task_uses_server_prompts_and_pytest_qa(factory, origin, graph):
     assert app.state.suite.lock_node.calls == [] and app.state.suite.python.lock.calls == []
 
 
-@pytest.mark.pg
 def test_backend_task_without_server_change_moves_to_frontend(factory, origin, graph):
     app, client, me = graph
     gateway = app.state.gateway
@@ -73,7 +70,6 @@ def test_backend_task_without_server_change_moves_to_frontend(factory, origin, g
     assert not any("api-test" in steps for steps in app.state.suite.steps)
 
 
-@pytest.mark.pg
 def test_frontend_developer_cannot_write_server_zone(factory, origin, graph):
     app, client, me = graph
     app.state.gateway.handlers["developer"] = lambda call: server_answer(call, {"apps/chat/web/src/App.tsx": "export {}\n"})
@@ -90,7 +86,6 @@ def test_frontend_developer_cannot_write_server_zone(factory, origin, graph):
     assert task.contour == Contour.ui
 
 
-@pytest.mark.pg
 def test_manifest_change_gets_factory_lock_commit_once(factory, origin, graph):
     app, client, me = graph
     suite = app.state.suite
@@ -126,7 +121,6 @@ def test_manifest_change_gets_factory_lock_commit_once(factory, origin, graph):
     assert head != dev_sha
 
 
-@pytest.mark.pg
 def test_lock_files_follow_current_manifest(factory, origin, graph):
     app, client, me = graph
     suite = app.state.suite
@@ -164,7 +158,6 @@ def test_lock_files_follow_current_manifest(factory, origin, graph):
     assert git(root, "status", "--porcelain") == ""
 
 
-@pytest.mark.pg
 def test_failed_lock_step_returns_to_developer(factory, origin, graph):
     app, client, me = graph
     suite = app.state.suite
