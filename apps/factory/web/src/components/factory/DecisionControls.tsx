@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -71,7 +71,7 @@ export function StaleConfirmation({ text }: { text: string | null }) {
 interface ConfirmButtonProps {
   label: string
   title: string
-  description: string
+  description: ReactNode
   disabled?: boolean
   describedBy?: string
   focusOnConfirm?: string

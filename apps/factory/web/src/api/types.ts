@@ -93,6 +93,41 @@ export const RELEASE_STATUSES = [
 ] as const
 export type ReleaseStatus = (typeof RELEASE_STATUSES)[number]
 
+export type ProdReleaseStatus = 'deploying' | 'verifying' | 'rolling_back' | 'released' | 'failed' | 'stopped'
+
+export interface ProdRelease {
+  id: string
+  stage_release_id: string
+  task_id: string
+  status: ProdReleaseStatus
+  commit_sha: string
+  previous_sha: string | null
+  participant_id: string
+  participant_name: string
+  created_at: string
+  finished_at: string | null
+  deploy: DeployResult | null
+  verify: VerifyResult | null
+  rollback: RollbackResult | null
+  reason: string | null
+}
+
+export interface ProdReleaseState {
+  configured: boolean
+  configuration_error: string | null
+  stage_sha: string | null
+  stage_release_id: string | null
+  prod_sha: string | null
+  can_release: boolean
+  unavailable_reason: string | null
+  releases: ProdRelease[]
+}
+
+export interface ProdReleaseRequest {
+  commit_sha: string
+  idempotency_key: string
+}
+
 export const RELEASE_ORIGINS = ['task', 'auto_revert', 'resume', 'manual_rollback'] as const
 export type ReleaseOrigin = (typeof RELEASE_ORIGINS)[number]
 

@@ -2,6 +2,8 @@ import type {
   CheckReport,
   MergeQueueState,
   Participant,
+  ProdRelease,
+  ProdReleaseState,
   ReleaseCandidate,
   ReleaseQueueState,
   Task,
@@ -29,7 +31,11 @@ export const blockedRelease = examples.ReleaseCandidate[0] as ReleaseCandidate
 
 export const releaseQueue = examples.ReleaseQueueState[0] as ReleaseQueueState
 
-export const mergeQueue = examples.MergeQueueState[0] as MergeQueueState
+export const [prodState, prodNotConfigured] = examples.ProdReleaseState as ProdReleaseState[]
+
+export const createdProdRelease = examples.ProdRelease[0] as ProdRelease
+
+export const mergeQueue =examples.MergeQueueState[0] as MergeQueueState
 
 export const checkReports: CheckReport[] = [
   examples.CheckReport[0] as CheckReport,

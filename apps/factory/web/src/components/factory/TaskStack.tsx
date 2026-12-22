@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import {
   SLOT_STATUSES,
   TASK_STATUSES,
@@ -36,6 +36,7 @@ interface TaskStackProps {
   mergeQueue?: MergeQueueState | null
   updatedAt: string
   readOnly: boolean
+  prod?: ReactNode
 }
 
 function PulseMark({ pulse, now }: { pulse: TaskPulse | undefined; now: number }) {
@@ -99,7 +100,7 @@ function Waiting({ task, participant, readOnly, releases }: Pick<TaskStackProps,
   )
 }
 
-export function TaskStack({ tasks, slots, pulses, participant, releases, queue, mergeQueue, updatedAt, readOnly }: TaskStackProps) {
+export function TaskStack({ tasks, slots, pulses, participant, releases, queue, mergeQueue, updatedAt, readOnly, prod }: TaskStackProps) {
   const now = useNow(tasks.some((task) => isLive(task.status) && pulses[task.id]))
   const [stage, setStage] = useState('')
   const [owner, setOwner] = useState('')
@@ -128,6 +129,7 @@ export function TaskStack({ tasks, slots, pulses, participant, releases, queue, 
         ))}
       </section>
       <ReleaseSummary releases={releases} tasks={tasks} queue={queue} mergeQueue={mergeQueue} updatedAt={updatedAt} />
+      {prod}
       <section aria-labelledby="tasks-heading" className="panel listing">
         <div className="sectionhead">
           <h2 id="tasks-heading">Все задачи</h2>

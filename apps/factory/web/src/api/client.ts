@@ -5,6 +5,9 @@ import type {
   FactorySessionRequest,
   MergeQueueState,
   Participant,
+  ProdRelease,
+  ProdReleaseRequest,
+  ProdReleaseState,
   ReleaseCandidate,
   ReleaseDecisionRequest,
   ReleaseQueueState,
@@ -147,6 +150,10 @@ export const decideRelease = (id: string, body: ReleaseDecisionRequest) =>
 
 export const getReleaseQueue = () => getJson<ReleaseQueueState>('/api/release-queue')
 
-export const getMergeQueue = () => getJson<MergeQueueState>('/api/merge-queue')
+export const getProdReleases = () => getJson<ProdReleaseState>('/api/prod-releases')
+
+export const createProdRelease = (body: ProdReleaseRequest) => postJson<ProdRelease>('/api/prod-releases', body)
+
+export const getMergeQueue =() => getJson<MergeQueueState>('/api/merge-queue')
 
 export const getSlots =() => getJson<Slots>('/api/slots')

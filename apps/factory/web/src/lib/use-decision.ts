@@ -6,6 +6,7 @@ export interface DecisionBody<D extends string> {
   expected_version: number
   idempotency_key: string
   fix_sha?: string
+  commit_sha?: string
   reason?: string
 }
 
