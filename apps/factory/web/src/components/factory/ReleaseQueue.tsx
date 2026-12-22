@@ -115,7 +115,7 @@ function unconfirmedReason(release: ReleaseCandidate): string {
   return 'Версия ещё не подтверждена проверкой после деплоя.'
 }
 
-function QaBuildLink({ sha, label = 'Проверки этой сборки' }: { sha: string; label?: string }) {
+export function QaBuildLink({ sha, label = 'Проверки этой сборки' }: { sha: string; label?: string }) {
   const href = qaBuildUrl(sha)
   if (!href) return <span className="text-muted-foreground">Полный SHA неизвестен.</span>
   return (

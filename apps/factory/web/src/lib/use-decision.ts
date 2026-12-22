@@ -6,6 +6,7 @@ export interface DecisionBody<D extends string> {
   expected_version: number
   idempotency_key: string
   fix_sha?: string
+  commit_sha?: string
   reason?: string
 }
 
@@ -104,5 +105,6 @@ export function useDecision<D extends string>(
   const recorded: DecisionNotice<D> | null = updating ? { tone: 'info', text: DECISION_RECORDED, retry: null } : null
   const current = notice ?? recorded
   const shown = !updating && current?.text === slowText ? { ...current, text: DECISION_RECORDED } : current
-  return { pending: sending || updating, notice: shown, submit }
+  const dismiss = () => setNotice((value) => (value?.retry ? value : null))
+  return { pending: sending || updating, notice: shown, submit, dismiss }
 }

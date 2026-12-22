@@ -24,6 +24,7 @@ import {
 } from '@/api/types'
 import { AccessCard, AccessGate, CHECK_AGAIN } from '@/components/factory/AccessGate'
 import { Brand, Icon } from '@/components/factory/Icon'
+import { ProdReleases } from '@/components/factory/ProdReleases'
 import { ReleaseQueue } from '@/components/factory/ReleaseQueue'
 import { TaskCard } from '@/components/factory/TaskCard'
 import { TaskForm } from '@/components/factory/TaskForm'
@@ -62,6 +63,7 @@ import {
 } from '@/lib/factory-state'
 import { nextPulse, type TaskPulse } from '@/lib/pipeline'
 import { clearAwaitedDecisions } from '@/lib/use-decision'
+import { useProdReleases } from '@/lib/use-prod-releases'
 
 const COALESCE_MS = 300
 const SESSION_EXPIRED = 'Сеанс завершён. Войдите снова по логину и паролю.'
@@ -79,6 +81,7 @@ const RELEASE_EVENTS = new Set<TaskEvent['type']>([
   'release_blocked',
   'release_unblocked',
   'external_publish',
+  'prod_status',
 ])
 
 const MERGE_EVENTS = new Set<TaskEvent['type']>([
@@ -125,6 +128,7 @@ function App() {
   const slotsSeq = useRef(0)
   const stream = useRef<FactoryEvents | null>(null)
   const logoutButton = useRef<HTMLButtonElement>(null)
+  const { reading: prod, read: readProd, reset: resetProd } = useProdReleases()
 
   useEffect(() => {
     if (logoutError) logoutButton.current?.focus({ focusVisible: true })
@@ -206,6 +210,7 @@ function App() {
     for (const timer of timers.current.values()) clearTimeout(timer)
     timers.current.clear()
     clearAwaitedDecisions()
+    resetProd()
     dispatch({ type: 'reset' })
     setPulses({})
     origin.current = null
@@ -220,7 +225,7 @@ function App() {
     setGateNotice(notice)
     setLeaving(false)
     setLogoutError(null)
-  }, [])
+  }, [resetProd])
 
   const expire = useCallback(() => endSession(SESSION_EXPIRED), [endSession])
 
@@ -309,6 +314,8 @@ function App() {
     ])
   }, [load])
 
+  const loadProd = useCallback(() => readProd(load), [readProd, load])
+
   const loadMergeQueue = useCallback(() => {
     mergeSeq.current += 1
     const seq = mergeSeq.current
@@ -324,6 +331,7 @@ function App() {
   const resync = useCallback(
     async () => {
       const started = generation.current
+      void loadProd()
       await Promise.all([
         load(listTasks, (tasks) => dispatch({ type: 'tasks', tasks })),
         loadReleases(),
@@ -332,7 +340,7 @@ function App() {
       ])
       if (started === generation.current) dispatch({ type: 'updated', at: new Date().toISOString() })
     },
-    [load, loadReleases, loadMergeQueue, loadSlots],
+    [load, loadReleases, loadProd, loadMergeQueue, loadSlots],
   )
 
   const schedule = useCallback(
@@ -358,10 +366,13 @@ function App() {
       })
       schedule(`task:${event.task_id}`, () => loadTask(event.task_id))
       if (event.type === 'status_changed') schedule('slots', loadSlots)
-      if (touchesReleases(event)) schedule('releases', loadReleases)
+      if (touchesReleases(event)) {
+        schedule('releases', loadReleases)
+        schedule('prod', loadProd)
+      }
       if (touchesMergeQueue(event)) schedule('merge_queue', loadMergeQueue)
     },
-    [schedule, loadTask, loadSlots, loadReleases, loadMergeQueue],
+    [schedule, loadTask, loadSlots, loadReleases, loadProd, loadMergeQueue],
   )
 
   const stageWatch = state.stream === 'open' && state.releases.some(stageOpen)
@@ -572,6 +583,16 @@ function App() {
                 mergeQueue={state.mergeQueue}
                 updatedAt={state.updatedAt}
                 readOnly={readOnly}
+                prod={
+                  <ProdReleases
+                    reading={prod}
+                    releases={state.releases}
+                    tasks={state.tasks}
+                    run={run}
+                    onRefresh={() => void loadProd()}
+                    readOnly={readOnly}
+                  />
+                }
               />
               <div id="releases" tabIndex={-1}>
                 <ReleaseQueue

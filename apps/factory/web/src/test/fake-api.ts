@@ -1,5 +1,6 @@
 import { vi } from 'vitest'
 import type { TaskEvent } from '@/api/types'
+import { prodNotConfigured } from '@/mocks/data'
 
 export interface Call {
   method: string
@@ -37,7 +38,7 @@ export function deferred<T>() {
 }
 
 export function fakeApi() {
-  const routes = new Map<string, Handler>()
+  const routes = new Map<string, Handler>([['GET /api/prod-releases', () => json(200, prodNotConfigured)]])
   const calls: Call[] = []
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const call: Call = {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -61,7 +61,8 @@ export function useConfirmation(available: boolean, reason: string, focusId: str
     setOpen(value)
     if (value) setStale(null)
   }
-  return { open, onOpenChange, stale }
+  const dismiss = () => setStale(null)
+  return { open, onOpenChange, stale, dismiss }
 }
 
 export function StaleConfirmation({ text }: { text: string | null }) {
@@ -71,7 +72,7 @@ export function StaleConfirmation({ text }: { text: string | null }) {
 interface ConfirmButtonProps {
   label: string
   title: string
-  description: string
+  description: ReactNode
   disabled?: boolean
   describedBy?: string
   focusOnConfirm?: string

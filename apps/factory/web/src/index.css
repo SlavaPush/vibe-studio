@@ -209,7 +209,7 @@ nav a[aria-current]::after { content: ""; position: absolute; inset: auto 0 -1px
 .detail-title h1 { font-size: clamp(1.75rem,2.15vw,2rem) }
 .detail-title .meta { font-size: .9rem }
 .board { display: grid; grid-template-columns: minmax(0, 2.22fr) minmax(21.5rem,1fr); grid-template-areas: "focus context" "listing side"; gap: var(--gap) }
-.board.factory { grid-template-areas: "focus context" "listing context" "listing side" "listing ." }
+.board.factory { grid-template-areas: "focus context" "prod context" "listing context" "listing side" "listing ." }
 .board.detail { grid-template-areas: none; align-items: start }
 .column { display: grid; gap: var(--gap); min-width: 0 }
 .panel { min-width: 0; background: var(--paper); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow) }
@@ -258,6 +258,18 @@ nav a[aria-current]::after { content: ""; position: absolute; inset: auto 0 -1px
 .track.active::after { content: ""; position: absolute; top: 1.7rem; bottom: .24rem; left: .55rem; height: calc(100% - 2rem); width: 1px; background: var(--line) }
 .external { border-top: 1px solid var(--line); padding-top: 1rem; margin-top: 1.2rem; display: flex; flex-wrap: wrap; gap: .5rem; justify-content: space-between }
 .external code { color: var(--body) }
+.prod { grid-area: prod; align-self: start; font-size: .89rem }
+.versions { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); align-items: center; gap: 1rem; margin-top: 1rem }
+.versions > div { align-self: stretch; background: var(--shade); border-radius: .58rem; padding: .8rem .95rem }
+.versions > .icon { color: var(--muted-foreground) }
+.versions dt { color: var(--muted-foreground); font-size: .84rem; font-weight: 550 }
+.versions dd > code { font-size: 1.16rem; font-weight: 620 }
+.versions .summary { display: grid; justify-items: start; gap: .2rem; margin-top: .3rem }
+.release-action { display: flex; align-items: center; gap: .6rem 1rem; margin-block: 1rem }
+.release-action button { flex-shrink: 0 }
+.prod-release { display: grid; gap: .35rem; border-top: 1px solid var(--hairline); margin-top: 1rem; padding-top: 1rem }
+.prod-release p { margin-top: .3rem }
+.prod summary { width: fit-content; margin-top: 1rem; cursor: pointer; color: var(--brand); font-weight: 550 }
 .capacity { margin: 1.2rem 0 .6rem; color: var(--muted-foreground); font-size: .875rem }
 .capacity strong { font-size: 1.16rem; font-weight: 620; color: var(--ink) }
 .slots { display: flex; gap: .4rem; margin-bottom: 1rem }
@@ -321,7 +333,7 @@ aside .textlink + .textlink { margin-top: .3rem }
 .history-link { color: var(--brand); font-size: .85rem; font-weight: 550 }
 .history-link:hover { text-decoration: underline }
 #releases { margin-top: calc(2 * var(--gap)); scroll-margin: var(--gap) }
-#task-tabs-heading,#task-changes-heading,#task-reviews-heading,#releases-heading,#decisions-heading { scroll-margin-top: calc(var(--gap) + var(--pad)) }
+#task-tabs-heading,#task-changes-heading,#task-reviews-heading,#releases-heading,#decisions-heading,#prod-heading { scroll-margin-top: calc(var(--gap) + var(--pad)) }
 #task-decision,#overview-heading,.release-status { scroll-margin-top: var(--gap) }
 #task-reviews a,.facts a { color: var(--brand); text-underline-offset: .2rem }
 .facts dl div > dt { min-width: 35% }
@@ -363,7 +375,7 @@ aside .textlink + .textlink { margin-top: .3rem }
   .filters { gap: .4rem }
 }
 @media(max-width: 67rem) {
-  .board.factory { grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-areas: "focus context" "listing listing" "side side" }
+  .board.factory { grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-areas: "focus context" "prod prod" "listing listing" "side side" }
   .factory .waiting { display: grid; gap: .24rem }
   #header { gap: 2rem }
   .tools { gap: 1.1rem }
@@ -383,7 +395,7 @@ aside .textlink + .textlink { margin-top: .3rem }
 }
 @media(max-width: 46rem) {
   :root { --pad: 1.05rem; --gap: 1rem; --r: .84rem }
-  .board.factory { grid-template-columns: minmax(0,1fr); grid-template-areas: "focus" "context" "listing" "side" }
+  .board.factory { grid-template-columns: minmax(0,1fr); grid-template-areas: "focus" "context" "prod" "listing" "side" }
   #header { display: grid; grid-template-columns: minmax(0,1fr) auto auto; grid-template-areas: "brand theme profile" "connection theme profile" "nav nav nav"; gap: 0 .5rem; padding-top: .5rem }
   nav { grid-area: nav; gap: 0; margin-top: .2rem }
   nav a { flex: 1; align-items: center; justify-content: center; min-height: 2.8rem; font-size: .97rem }

@@ -4,6 +4,8 @@ import type {
   FailureKind,
   MergeQueueEntry,
   MergeQueueEntryState,
+  ProdRelease,
+  ProdReleaseState,
   ReleaseDecision,
   ReleaseOrigin,
   ReleaseStatus,
@@ -41,7 +43,62 @@ export const RELEASE_STATUS_LABELS: Record<ReleaseStatus, string> = {
   rolled_back: 'Откачен',
 }
 
-export const MERGE_STATE_LABELS: Record<MergeQueueEntryState, string> = {
+export function prodReleaseView(release: ProdRelease) {
+  const previous = release.previous_sha ? `прежней версии ${release.previous_sha.slice(0, 7)}` : 'прежней версии'
+  switch (release.status) {
+    case 'deploying':
+      return {
+        label: 'Деплой', tone: 'info', icon: 'run',
+        text: release.deploy
+          ? 'Render публикует новую версию. Пока на prod работает прежняя.'
+          : 'Выпуск подтверждён, деплой ждёт запуска. Пока на prod работает прежняя версия.',
+      } as const
+    case 'verifying':
+      return {
+        label: 'Проверка после деплоя', tone: 'info', icon: 'run',
+        text: `Новая версия опубликована, Factory её проверяет. Если проверка не пройдёт, prod вернётся к ${previous}.`,
+      } as const
+    case 'rolling_back':
+      return {
+        label: 'Автоматический откат', tone: 'warn', icon: 'back',
+        text: `Новая версия не прошла проверку. Factory возвращает prod к ${previous}. Ветка main и задача не меняются.`,
+      } as const
+    case 'released':
+      return {
+        label: 'Выпущен', tone: 'good', icon: 'good',
+        text: 'Проверка после деплоя пройдена, версия записана в реестр сред.',
+      } as const
+    case 'failed':
+      return release.rollback
+        ? {
+          label: 'Выполнен автоматический откат', tone: 'warn', icon: 'back',
+          text: `Новая версия не прошла проверку, поэтому prod вернулся к ${previous}. Ветка main и задача не менялись.`,
+        } as const
+        : {
+          label: 'Не выпущен', tone: 'bad', icon: 'bad',
+          text: 'Новая версия не опубликована, на prod осталась прежняя.',
+        } as const
+    case 'stopped':
+      return {
+        label: 'Остановлен', tone: 'bad', icon: 'stop',
+        text: 'Factory не смогла установить, какая версия работает на prod. Проверьте prod вручную.',
+      } as const
+  }
+}
+
+const PROD_NOT_CHECKED = 'Render недоступен: состояние prod не проверено.'
+const PROD_IS_STAGE = 'Версия stage уже работает на prod.'
+
+export function unverifiedProd(state: ProdReleaseState, error: string | null) {
+  const reason = state.unavailable_reason
+  if (error || reason === PROD_NOT_CHECKED) return 'Рабочая версия не проверена'
+  const changed = state.releases.find((release) => release.status !== 'failed' || release.rollback)
+  const confirmed = changed?.status === 'deploying' || reason === PROD_IS_STAGE
+    || (state.can_release && changed?.status !== 'stopped')
+  return confirmed ? null : 'Рабочая версия не подтверждена'
+}
+
+export const MERGE_STATE_LABELS:Record<MergeQueueEntryState, string> = {
   active: 'Обновление и проверка ветки',
   merging: 'Слияние PR',
   verifying: 'Проверка после слияния',
