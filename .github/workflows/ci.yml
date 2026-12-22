@@ -112,6 +112,7 @@ jobs:
         working-directory: vibe-studio/apps/qa/api
       - run: uv run --no-project --python 3.12 python -B -m unittest discover -s apps/qa/tests
       - run: uv run --no-project --python 3.12 python -B -m unittest apps.qa.changes.tests.test_reader apps.qa.changes.tests.test_rules
+      - run: uv run --no-project --python 3.12 python -B -m unittest apps.qa.runner.tests.test_generate.Structure
       - run: uv run --no-project --python 3.12 --with 'psycopg[binary]>=3.3.6' python -B -m unittest test_build_tests test_run_attempt
         working-directory: vibe-studio/infra/local
 
