@@ -373,6 +373,48 @@ export interface CancelRun {
   expected_version: number
 }
 
+export interface Preview {
+  run_id: string
+  base_sha: string
+  file_sha256: string
+  path: string
+  diff_sha256: string | null
+  diff: string | null
+  commit_sha: string | null
+  commit_message: string | null
+  pr_title: string | null
+  pr_body: string | null
+  existing_url: string | null
+}
+
+export interface Publication {
+  id: string
+  version: number
+  task_id: string
+  run_id: string
+  initiator: Actor
+  created_at: string
+  updated_at: string
+  status: 'requested' | 'opened' | 'failed' | 'unknown' | 'cancelled'
+  preview: Preview
+  branch: string
+  report_url: string
+  pr_url: string | null
+  pr_status: 'draft' | 'open' | 'closed' | 'merged' | null
+  ci_status: 'pending' | 'passed' | 'failed' | null
+  reason: string | null
+}
+
+export interface RetryPublication {
+  expected_version: number
+}
+
+export interface ConfirmPublication extends RetryPublication {
+  base_sha: string
+  file_sha256: string
+  diff_sha256: string
+}
+
 export interface CancelTask {
   action: 'cancel'
   expected_version: number

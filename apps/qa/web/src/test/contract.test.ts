@@ -33,10 +33,13 @@ import {
   type Actor,
   type ApiError,
   type CancelRun,
+  type ConfirmPublication,
   type CreateSavedTask,
   type EnvironmentState,
   type Overview,
   type Participant,
+  type Preview,
+  type Publication,
   type QaEvent,
   type RepeatRun,
   type Run,
@@ -98,6 +101,15 @@ const KEYED = { idempotency_key: true }
 const CREATE_SAVED: Keys<CreateSavedTask> = { kind: true, environment: true, version_no: true, scenario_id: true, test_sha: true }
 const REPEAT: Keys<RepeatRun> = { expected_version: true, environment: true, version_no: true }
 const CANCEL: Keys<CancelRun> = { expected_version: true }
+const PREVIEW: Keys<Preview> = {
+  run_id: true, base_sha: true, file_sha256: true, path: true, diff_sha256: true, diff: true, commit_sha: true,
+  commit_message: true, pr_title: true, pr_body: true, existing_url: true,
+}
+const PUBLICATION: Keys<Publication> = {
+  id: true, version: true, task_id: true, run_id: true, initiator: true, created_at: true, updated_at: true,
+  status: true, preview: true, branch: true, report_url: true, pr_url: true, pr_status: true, ci_status: true, reason: true,
+}
+const CONFIRM: Keys<ConfirmPublication> = { expected_version: true, base_sha: true, file_sha256: true, diff_sha256: true }
 
 const keysOf = (value: object) => Object.keys(value).sort()
 const expectKeys = (value: object, keys: object) => expect(keysOf(value)).toEqual(keysOf(keys))
@@ -244,6 +256,16 @@ describe('типы панели и примеры contracts/api.md', () => {
 
   it('ApiError', () => {
     for (const item of all('ApiError')) expectKeys(item, API_ERROR)
+  })
+
+  it('Preview, Publication и ConfirmPublication', () => {
+    for (const item of all('Preview')) expectKeys(item, PREVIEW)
+    for (const item of all('Publication') as Publication[]) {
+      expectKeys(item, PUBLICATION)
+      expectKeys(item.preview, PREVIEW)
+      expectActor(item.initiator)
+    }
+    for (const item of all('ConfirmPublication')) expectKeys(item, { ...CONFIRM, ...KEYED })
   })
 
   it('тела запросов панели', () => {

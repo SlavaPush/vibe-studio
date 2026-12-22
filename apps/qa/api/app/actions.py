@@ -342,6 +342,8 @@ async def repeat_run(conn, user, run_id, body):
 
 
 PUBLICATION_LOCK = "SELECT pg_advisory_xact_lock(hashtext('qa.publications'), hashtext(%s))"
+ACTIVE = "SELECT 1 FROM qa.publications WHERE file_sha256 = %s AND status IN ('requested', 'unknown', 'opened')"
+RETRYABLE = ("github_rejected", "not_created", "branch_conflict")
 
 
 async def confirm_publication(conn, user, run_id, body):
@@ -358,9 +360,7 @@ async def confirm_publication(conn, user, run_id, body):
     if (body.base_sha, body.file_sha256, body.diff_sha256) != (
             preview["base_sha"], preview["file_sha256"], preview["diff_sha256"]):
         raise Error("version_mismatch")
-    if await one(conn, """
-        SELECT 1 FROM qa.publications WHERE file_sha256 = %s AND status IN ('requested', 'unknown')
-    """, (run.file_sha256,)):
+    if await one(conn, ACTIVE, (run.file_sha256,)):
         raise Error("decision_not_allowed")
     publication_id = "pub_" + uuid4().hex
     await conn.execute("""
@@ -375,8 +375,30 @@ async def confirm_publication(conn, user, run_id, body):
 
 async def retry_publication(conn, user, publication_id, body):
     publication = await queries.publication(conn, publication_id)
+    await conn.execute(PUBLICATION_LOCK, (publication.preview.file_sha256,))
+    row = await one(conn, """
+        SELECT b.version, b.status, b.reason, b.suspension_seq,
+               (SELECT w.id FROM qa.previews w JOIN qa.catalog c ON c.catalog_sha = w.base_sha
+                WHERE w.run_id = b.run_id) = b.preview_id AS current
+        FROM qa.publications b WHERE b.id = %s FOR UPDATE
+    """, (publication_id,))
     task = await queries.task(conn, publication.task_id)
     if task.author.id != user.actor.id:
         raise Error("forbidden_not_owner")
-    check_version(publication, body)
-    raise Error("decision_not_allowed")
+    if row["version"] != body.expected_version:
+        raise Error("version_mismatch")
+    if row["status"] == "unknown":
+        raise Error("outcome_unknown")
+    if row["status"] != "failed" or row["reason"] not in RETRYABLE or row["suspension_seq"] != user.suspension_seq:
+        raise Error("decision_not_allowed")
+    if not row["current"]:
+        raise Error("version_mismatch")
+    await queries.publishable(conn, publication.run_id)
+    if await one(conn, ACTIVE, (publication.preview.file_sha256,)):
+        raise Error("decision_not_allowed")
+    await conn.execute("""
+        UPDATE qa.publications SET status = 'requested', reason = NULL, version = version + 1 WHERE id = %s
+    """, (publication_id,))
+    await event(conn, user, publication.task_id, "publication_changed", publication_id, "requested",
+                "Публикация повторена.")
+    return await queries.publication(conn, publication_id)

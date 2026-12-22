@@ -1,13 +1,17 @@
 import type {
   ApiError,
   CancelRun,
+  ConfirmPublication,
   CreateTask,
   Keyed,
   Overview,
   Participant,
   Plan,
+  Preview,
+  Publication,
   RepeatRun,
   Report,
+  RetryPublication,
   Run,
   SessionRequest,
   Task,
@@ -70,6 +74,7 @@ export async function toError(response: Response): Promise<ApiRequestError> {
 }
 
 export async function request(path: string, init: RequestInit = {}, guarded = true): Promise<Response> {
+  const session = unauthorizedHandler
   let response: Response
   try {
     response = await fetch(path, { ...init, credentials: 'same-origin' })
@@ -79,7 +84,7 @@ export async function request(path: string, init: RequestInit = {}, guarded = tr
   }
   if (response.ok) return response
   const error = await toError(response)
-  if (guarded && error.status === 401) unauthorizedHandler?.()
+  if (guarded && error.status === 401 && (!session || session === unauthorizedHandler)) unauthorizedHandler?.()
   throw error
 }
 
@@ -132,6 +137,16 @@ export const listRuns = (taskId?: string) =>
 export const getRun = (runId: string) => getJson<Run>(`/api/runs/${id(runId)}`)
 
 export const getReport = (runId: string) => getJson<Report>(`/api/runs/${id(runId)}/report`)
+
+export const getPreview = (runId: string) => getJson<Preview>(`/api/runs/${id(runId)}/publication-preview`)
+
+export const listPublications = (taskId: string) => getJson<Publication[]>(`/api/tasks/${id(taskId)}/publications`)
+
+export const confirmPublication = (runId: string, body: Keyed<ConfirmPublication>) =>
+  postJson<Publication>(`/api/runs/${id(runId)}/publications`, body)
+
+export const retryPublication = (publicationId: string, body: Keyed<RetryPublication>) =>
+  postJson<Publication>(`/api/publications/${id(publicationId)}/retry`, body)
 
 export const fileUrl = (runId: string, fileId: string) => `/api/runs/${id(runId)}/files/${id(fileId)}`
 

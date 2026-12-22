@@ -18,7 +18,7 @@ export function clearPendingActions() {
   pendingActions.clear()
 }
 
-function keepsKey(error: ApiRequestError): boolean {
+export function keepsKey(error: ApiRequestError): boolean {
   if (error.status === 0 || error.code === 'internal_error') return true
   return error.retryable && !CONFLICTS.has(error.code)
 }
@@ -27,6 +27,7 @@ export function useAction<B extends object, R>(
   name: string,
   send: (body: Keyed<B>) => Promise<R>,
   onDone: (result: R) => void,
+  onFailure?: () => void,
 ) {
   const [pending, setPending] = useState(() => (pendingActions.get(name) as Keyed<B> | undefined) ?? null)
   const [sending, setSending] = useState(false)
@@ -51,6 +52,7 @@ export function useAction<B extends object, R>(
       onDone(result)
     } catch (error) {
       if (pendingActions.get(name) !== body) return
+      onFailure?.()
       const failure = asApiError(error)
       if (failure.status === 401) {
         keep(null)
@@ -73,6 +75,7 @@ export function useAction<B extends object, R>(
 
   return {
     sending,
+    pending,
     awaiting: pending !== null,
     notice,
     submit: (body: B) => {

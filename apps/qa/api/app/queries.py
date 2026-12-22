@@ -331,6 +331,7 @@ PUBLISHABLE = """
 """
 PREVIEW_FIELDS = ("run_id", "base_sha", "file_sha256", "path", "diff_sha256", "diff", "commit_sha", "commit_message",
                   "pr_title", "pr_body", "existing_url")
+CHANGE_FIELDS = ("diff_sha256", "diff", "commit_sha", "commit_message", "pr_title", "pr_body")
 PUBLICATIONS = """
     SELECT b.id, b.version, b.task_id, b.run_id,
            jsonb_build_object('id', b.initiator_id, 'display_name', b.initiator_name) AS initiator,
@@ -357,6 +358,10 @@ async def current_preview(conn, run_id):
         raise Error("preview_pending")
     if row["status"] == "withheld":
         raise Error("file_withheld")
+    if row["status"] == "ready" and (published := await one(conn, """
+        SELECT pr_url FROM qa.publications WHERE file_sha256 = %s AND status = 'opened' ORDER BY created_at, id LIMIT 1
+    """, (row["file_sha256"],))):
+        row |= dict.fromkeys(CHANGE_FIELDS) | {"status": "exists", "existing_url": published["pr_url"]}
     texts = [row[key] for key in ("diff", "commit_message", "pr_title", "pr_body", "existing_url") if row[key]]
     try:
         for text in texts:
