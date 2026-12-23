@@ -23,9 +23,9 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
   developing: 'Разработка',
   reviewing: 'Проверка',
   awaiting_integration: 'Ждёт слияния PR',
-  awaiting_release: 'Ждёт выпуска',
-  deploying: 'Деплой',
-  released: 'Выпущена',
+  awaiting_release: 'Ждёт выпуска на stage',
+  deploying: 'Деплой на stage',
+  released: 'Выпущена на stage',
   failed: 'Ошибка',
   cancelled: 'Отменена',
   needs_attention: 'Требует внимания',
@@ -33,10 +33,10 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
 
 export const RELEASE_STATUS_LABELS: Record<ReleaseStatus, string> = {
   pending: 'Ждёт очереди',
-  deploying: 'Деплой',
+  deploying: 'Деплой на stage',
   verifying: 'Проверка после деплоя',
   rolling_back: 'Откат',
-  released: 'Опубликован',
+  released: 'Опубликован на stage',
   failed: 'Ошибка',
   superseded: 'В составе нового выпуска',
   revoked: 'Отозван',
@@ -160,7 +160,7 @@ export const EVENT_TYPE_LABELS: Record<TaskEventType, string> = {
   decision_recorded: 'Решение записано',
   check_result: 'Результат проверки',
   release_candidate: 'Кандидат выпуска',
-  deploy_status: 'Статус деплоя',
+  deploy_status: 'Статус деплоя на stage',
   pr_opened: 'PR открыт',
   checks_status: 'Проверки PR',
   pr_closed: 'PR закрыт',
@@ -168,7 +168,7 @@ export const EVENT_TYPE_LABELS: Record<TaskEventType, string> = {
   pr_review: 'Решение агента ревью PR',
   merge_started: 'Слияние PR начато',
   pr_merged: 'PR слит',
-  rollback_status: 'Статус отката',
+  rollback_status: 'Статус отката на stage',
   release_blocked: 'Выпуск заблокирован',
   release_unblocked: 'Блокировка снята',
   external_publish: 'Публикация вне фабрики',
@@ -197,8 +197,8 @@ export const RENDER_STATUS_LABELS: Record<string, string> = {
 export const FAILURE_KIND_LABELS: Record<FailureKind, string> = {
   checks_failed: 'Обязательные проверки PR не пройдены, PR закрыт.',
   pr_rejected: 'Агент ревью отклонил PR.',
-  deploy_failed: 'Деплой выпуска на Render не выполнен.',
-  verify_failed: 'Проверка после деплоя не пройдена, выпуск откатан.',
+  deploy_failed: 'Деплой на stage не выполнен.',
+  verify_failed: 'Проверка после деплоя на stage не пройдена, выпуск откатан.',
   rolled_back: 'Выпуск откатан администратором.',
   owner_rejected: 'Владелец отклонил PR, PR закрыт.',
 }
@@ -255,8 +255,6 @@ export function stageLabel(task: Task): string {
     case 'awaiting_integration':
       if (task.merge_sha) return 'Проверка после слияния'
       return task.merge_pending ? 'Слияние PR' : 'Ждёт слияния'
-    case 'deploying':
-      return 'Публикация'
     default:
       return STATUS_LABELS[task.status]
   }

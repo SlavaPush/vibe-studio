@@ -182,7 +182,7 @@ describe('ссылки в QA Studio по SHA', () => {
 
   it('сводка очереди выпусков ведёт к проверкам опубликованной версии только при подтверждении', () => {
     const view = render(<ReleaseSummary releases={[published]} tasks={tasks} queue={freeQueue} updatedAt={NOW} />)
-    const aside = screen.getByRole('complementary', { name: 'Очередь выпусков' })
+    const aside = screen.getByRole('complementary', { name: 'Очередь выпусков на stage' })
     expect(within(aside).getByRole('link', { name: 'Проверки в QA Studio a1b2c3d' })).toHaveAttribute('href', `/qa/#/?sha=${FULL}`)
     const unconfirmed = { ...published, verify: { ...published.verify!, expected_sha: pending.commit_sha } }
     view.rerender(<ReleaseSummary releases={[unconfirmed]} tasks={tasks} queue={freeQueue} updatedAt={NOW} />)
@@ -229,7 +229,7 @@ describe('очередь слияний в панели', () => {
     render(<App />)
     await connect()
     expect(api.count('GET /api/merge-queue')).toBeGreaterThanOrEqual(1)
-    const aside = screen.getByRole('complementary', { name: 'Очередь выпусков' })
+    const aside = screen.getByRole('complementary', { name: 'Очередь выпусков на stage' })
     expect(within(aside).getByRole('region', { name: 'Очередь слияний' })).toHaveTextContent('Место слияния занято задачей tsk_102.')
   })
 

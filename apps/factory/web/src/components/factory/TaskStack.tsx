@@ -143,8 +143,7 @@ export function TaskStack({ tasks, slots, pulses, participant, releases, queue, 
               {TASK_STATUSES.map((status) => (
                 <option key={status} value={status}>
                   {status === 'awaiting_spec_approval' ? 'Требования'
-                    : status === 'awaiting_integration' ? 'Слияние и проверки PR'
-                    : status === 'deploying' ? 'Публикация' : STATUS_LABELS[status]}
+                    : status === 'awaiting_integration' ? 'Слияние и проверки PR' : STATUS_LABELS[status]}
                 </option>
               ))}
             </select>

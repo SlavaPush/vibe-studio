@@ -112,7 +112,7 @@ export function ProdReleases({ reading, releases, tasks, run, onRefresh, readOnl
   }
 
   return (
-    <section aria-labelledby={HEADING} className="panel pad prod">
+    <section id="prod" aria-labelledby={HEADING} className="panel pad prod">
       <div className="sectionhead">
         <h2 id={HEADING} tabIndex={-1}>Выпуск на prod</h2>
         <div className="flex items-center gap-3">

@@ -980,7 +980,7 @@ describe('TaskCard: вкладки', () => {
     expect(within(board).getByText('не понадобился')).toBeInTheDocument()
     expect(board.querySelector('.animate-handoff')).toHaveClass('motion-reduce:animate-none')
     expect(screen.getByRole('region', { name: 'GitHub' })).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'Выпуск' })).toHaveTextContent('Выпуск начнётся после слияния PR.')
+    expect(screen.getByRole('region', { name: 'Выпуск на stage' })).toHaveTextContent('Выпуск начнётся после слияния PR.')
   })
 
   it('лента: описание по-русски, вложенный payload в подробностях, неизвестный тип', () => {
@@ -1350,7 +1350,7 @@ describe('ReleaseQueue', () => {
       rerender(view([...releases, lifted], unblocked))
       await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
       expect(screen.getByRole('alert')).toHaveTextContent('Подтверждение устарело, решение не отправлено. Блокировка выпусков снята.')
-      await waitFor(() => expect(screen.getByRole('heading', { name: 'Выпуски vibe-chat' })).toHaveFocus())
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Выпуски vibe-chat на stage' })).toHaveFocus())
       expect(api.calls).toHaveLength(0)
     })
 
@@ -1361,7 +1361,7 @@ describe('ReleaseQueue', () => {
       rerender(view([...releases, lifted], unblocked))
       expect(screen.queryByLabelText('Исправляющий commit в main (fix_sha, 40 символов)')).not.toBeInTheDocument()
       expect(screen.getByRole('alert')).toHaveTextContent('Подтверждение устарело, решение не отправлено. Блокировка выпусков снята.')
-      await waitFor(() => expect(screen.getByRole('heading', { name: 'Выпуски vibe-chat' })).toHaveFocus())
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Выпуски vibe-chat на stage' })).toHaveFocus())
       expect(api.calls).toHaveLength(0)
     })
 

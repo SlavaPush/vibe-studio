@@ -120,6 +120,31 @@ export function mergeEntry(queue: MergeQueueState | null | undefined, taskId: st
   return queue?.entries.find((entry) => entry.task_id === taskId)
 }
 
+function includesVersion(releases: readonly ReleaseCandidate[], head: string, sha: string): boolean {
+  const seen = new Set<string>()
+  let current: string | undefined = head
+  while (current && !seen.has(current)) {
+    if (current === sha) return true
+    seen.add(current)
+    current = releases.find((release) =>
+      release.kind === 'release' && release.commit_sha === current &&
+      (release.status === 'released' || release.status === 'rolled_back'))?.expected_previous_sha
+  }
+  return false
+}
+
+export function taskOnProd(task: Task, releases: readonly ReleaseCandidate[], prodSha: string | null): boolean | null {
+  if (!prodSha || !task.merge_sha) return null
+  if (task.merge_sha === prodSha) return true
+  const own = releases.find((release) =>
+    release.kind === 'release' && release.commit_sha === task.merge_sha &&
+    (release.status === 'released' || release.status === 'superseded'))
+  const published = own?.superseded_by ? releases.find((release) => release.id === own.superseded_by) : own
+  if (!published) return null
+  if (includesVersion(releases, prodSha, published.commit_sha)) return true
+  return includesVersion(releases, published.commit_sha, prodSha) ? false : null
+}
+
 export const STAGE_POLL_MS = 10000
 
 const STAGE_OPEN:readonly (string | null | undefined)[] = ['requesting', 'waiting', 'held']

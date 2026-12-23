@@ -67,7 +67,7 @@ function summary(list: ReleaseCandidate[], queue: ReleaseQueueState = freeQueue)
   return render(<ReleaseSummary releases={list} tasks={tasks} queue={queue} updatedAt={NOW} />)
 }
 
-const aside = () => screen.getByRole('complementary', { name: 'Очередь выпусков' })
+const aside = () => screen.getByRole('complementary', { name: 'Очередь выпусков на stage' })
 
 describe('кто держит stage в сводке очереди выпусков', () => {
   it('выпуск с held после результата назван держателем', () => {
@@ -176,7 +176,7 @@ describe('периодическое перечитывание выпусков
     expect(api.count('GET /api/release-queue')).toBeGreaterThan(1)
     api.on('GET /api/releases', [{ ...waiting, version: waiting.version + 1, stage_state: 'released', stage_wait: null }, published])
     await tick()
-    await waitFor(() => expect(within(screen.getByRole('complementary', { name: 'Очередь выпусков' })).queryByText(/Ждёт доступа/)).not.toBeInTheDocument())
+    await waitFor(() => expect(within(screen.getByRole('complementary', { name: 'Очередь выпусков на stage' })).queryByText(/Ждёт доступа/)).not.toBeInTheDocument())
     const after = api.count('GET /api/releases')
     await tick()
     await tick()

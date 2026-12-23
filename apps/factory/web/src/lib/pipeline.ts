@@ -307,10 +307,10 @@ export function describeEvent(event: TaskEvent): Phrase {
       return { text: 'Создан кандидат выпуска ', code: short(String(payload.commit_sha ?? '')) }
     case 'deploy_status':
       if ('verified' in payload) {
-        if (payload.fault === true) return { text: 'Проверка после деплоя: управляемый сбой' }
-        return { text: `Проверка после деплоя: ${payload.verified === true ? 'пройдена' : 'не пройдена'}` }
+        if (payload.fault === true) return { text: 'Проверка после деплоя на stage: управляемый сбой' }
+        return { text: `Проверка после деплоя на stage: ${payload.verified === true ? 'пройдена' : 'не пройдена'}` }
       }
-      return { text: `Деплой Render: ${renderLabel(payload.render_status)}` }
+      return { text: `Деплой на stage: ${renderLabel(payload.render_status)}` }
     case 'pr_opened':
       return { text: `${prefix} #${String(payload.pr_number)} открыт` }
     case 'checks_status':
@@ -329,7 +329,7 @@ export function describeEvent(event: TaskEvent): Phrase {
     case 'pr_merged':
       return { text: `${prefix} #${String(payload.pr_number)} слит в main, commit `, code: short(String(payload.merge_sha ?? '')) }
     case 'rollback_status':
-      return { text: `Откат Render: ${renderLabel(payload.render_status)}` }
+      return { text: `Откат на stage: ${renderLabel(payload.render_status)}` }
     case 'release_blocked':
       return { text: `Выпуск заблокирован: ${text(payload.reason) ?? 'нет данных'}` }
     case 'release_unblocked':
@@ -1002,7 +1002,7 @@ function releaseStages(
 
   const queue = queueStage(candidate, final, queued)
   const joint = final?.payload.outcome === 'ok' && !deploy
-  const deployTitle = 'Деплой Render'
+  const deployTitle = 'Деплой на stage'
   let deployStage: Stage
   if (deploy) {
     const status = String(deploy.payload.render_status)
@@ -1198,8 +1198,8 @@ const IN_DOCKER: Phrase = { text: 'идут проверки в Docker' }
 
 const WAITING_PHRASES: Partial<Record<TaskStatus, string>> = {
   queued: 'ждёт свободного слота',
-  awaiting_release: 'в очереди выпуска',
-  deploying: 'деплой на Render',
+  awaiting_release: 'в очереди выпуска на stage',
+  deploying: 'деплой на stage',
 }
 
 const INTEGRATION_TYPES = new Set([
