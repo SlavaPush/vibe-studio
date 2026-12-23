@@ -53,7 +53,7 @@ SPEC = {
 ROUTES = {
     AgentRole.researcher: ("anthropic/claude-haiku-5-5", "openai/gpt-6-luna", "low", 8192),
     AgentRole.supervisor: ("anthropic/claude-fable-5-2", "openai/gpt-6.3-astra", "medium", 8192),
-    AgentRole.developer: ("anthropic/claude-opus-5-6", "openai/gpt-6.3-astra", "medium", 32000),
+    AgentRole.developer: ("anthropic/claude-opus-5-6", "openai/gpt-6.2-sol", "medium", 32000),
     AgentRole.qa: ("anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "medium", 16000),
     AgentRole.critic: ("anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "medium", 16000),
     AgentRole.pr_reviewer: ("anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "medium", 16000),

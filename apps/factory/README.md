@@ -283,7 +283,7 @@ cd apps/factory/api && uv run python -m scripts.check_branch --repo "$VIBE_CHAT_
 | Фильтр приёма (`intake_filter`) | модерация OpenAI `omni-moderation-latest` и `claude-haiku-5-5` `low` | `gpt-6-luna` `low` | 1024 |
 | Исследователь | `claude-haiku-5-5` `low` | `gpt-6-luna` `low` | 8192 |
 | Supervisor | `claude-fable-5-2` `medium` | `gpt-6.3-astra` `medium` | 8192 |
-| Разработчик | `claude-opus-5-6` `medium` (вариант дешевле: `claude-sonnet-5-6` `medium`, резерв `gpt-6.2-sol`; обе модели описаны в `capabilities`, переключение — одна строка `roles.developer` и перезапуск API) | `gpt-6.3-astra` `medium` | 32000 |
+| Разработчик | `claude-opus-5-6` `medium` (вариант дешевле: `claude-sonnet-5-6` `medium` с тем же резервом; обе модели описаны в `capabilities`, переключение — одна строка `roles.developer` и перезапуск API) | `gpt-6.2-sol` `medium` | 32000 |
 | QA | `claude-sonnet-5-6` `medium` | `gpt-6.2-sol` `medium` | 16000 |
 | Критик | `claude-sonnet-5-6` `medium` (усиленный вариант по решению владельца: `gpt-6.3-astra` `medium`, резерв `claude-fable-5-2`) | `gpt-6.2-sol` `medium` | 16000 |
 | Агент ревью PR | `claude-sonnet-5-6` `medium` | `gpt-6.2-sol` `medium` | 16000 |
