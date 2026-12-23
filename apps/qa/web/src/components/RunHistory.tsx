@@ -122,7 +122,7 @@ export function OverviewFilters({ data, choose, create, ...props }: Controls & {
   const versions = Object.fromEntries([...shas].map((value) => [value, shortSha(value)]))
   return (
     <div className="toolbar">
-      <div className="panel filterbar" role="group" aria-label="Фильтры обзора и запусков">
+      <div className="filterbar" role="group" aria-label="Фильтры обзора и запусков">
         <Filter {...props} field="env" icon="database" label="Среда"
           options={{ '': 'Все среды', ...Object.fromEntries(ENVIRONMENTS.map((item) => [item, item])) }} />
         <Filter {...props} field="sha" icon="branch" label="Наблюдавшаяся сборка" options={{ '': 'Все сборки', ...versions }} />
