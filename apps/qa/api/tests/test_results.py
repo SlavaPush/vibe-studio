@@ -152,7 +152,9 @@ def test_attempts_and_scenarios(control, user, db, monkeypatch):
     assert run["conclusion"] == "blocked" and "retry_missing" not in run["reasons"]
     assert all("at" in item and "time" not in item for item in run["observations"])
     files = {(file["attempt_id"], file["kind"]) for file in report["files"]}
-    assert files == {(item["id"], kind) for item in report["attempts"] for kind in ("attempt", "report")}
+    assert files == {(item["id"], kind) for item in report["attempts"] for kind in ("attempt", "report")} | {
+        (second["id"], "trace")}
+    assert lookup(user, base, "trace")["reason"] == "missing"
 
 
 @pytest.mark.parametrize("report,reason,scenario", [
@@ -289,6 +291,101 @@ def test_unsafe(control, user, db, monkeypatch, where):
     screenshot, = [f for f in user.request("GET", base + "/report")["files"] if f["kind"] == "screenshot"]
     with user.connect("GET", base + "/files/" + screenshot["id"]) as response:
         assert response.status == 200 and response.read() == image
+
+
+VIDEO = b"\x1a\x45\xdf\xa3" + b"\0" * 64
+
+
+def recorded(report, *names):
+    for name in names:
+        kind = "trace" if name.endswith(".zip") else "video"
+        report["suites"][0]["suites"][0]["specs"][-1]["tests"][0]["results"][0].setdefault("attachments", []).append(
+            {"name": kind, "contentType": results.files.TYPES[kind], "path": f"/e2e/results/artifacts/test/{name}"})
+    return report
+
+
+def write_trace(path, data=b"{}"):
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("test.trace", json.dumps({"type": "context-options"}))
+        archive.writestr("test.network", data)
+
+
+def test_recordings_of_attempt_with_users(control, user, db, monkeypatch):
+    add_scenario(db, "login")
+    base = endpoint(user, "login")
+    login = execute(control, monkeypatch, queue.claim(control), playwright_report(commit=STAGE_SHA))
+    credentials = [{"login": "test-" + secrets.token_hex(8), "password": passwords.generate_password()}]
+
+    def change(directory):
+        root = directory / "results/artifacts/test"
+        root.mkdir(parents=True)
+        write_trace(root / "trace.zip", b"__Host-vc_session=" + secrets.token_hex(16).encode())
+        (root / "video.webm").write_bytes(VIDEO)
+        (root / "video-1.webm").write_bytes(VIDEO + credentials[0]["login"].encode())
+
+    report = recorded(playwright_report(commit=STAGE_SHA), "trace.zip", "video.webm", "video-1.webm")
+    assert execute(control, monkeypatch, login, report, change=change, credentials=credentials) is None
+    advance(db, control)
+    run, state, rows = summary(user, base)
+    assert run["conclusion"] == "pass"
+    files = [file for file in state["files"] if file["attempt_id"] == login.lease.attempt_id]
+    assert sorted((file["kind"], file["title"], file["status"], file["reason"]) for file in files if file["title"]) == [
+        ("trace", "тест 0", "available", None), ("video", "тест 0", "available", None), ("video", "тест 0", "withheld", "unsafe"),
+    ]
+    assert {file["kind"] for file in files if not file["title"]} == {"attempt", "report"}
+    video = next(file for file in files if file["kind"] == "video" and file["status"] == "available")
+    with user.connect("GET", base + "/files/" + video["id"]) as response:
+        assert response.status == 200 and response.read() == VIDEO
+        assert response.getheader("Content-Type") == "video/webm"
+        assert response.getheader("Content-Disposition") == 'attachment; filename="video.webm"'
+
+
+@pytest.mark.parametrize("name,content,reason", [
+    ("video.webm", None, "missing"), ("video.webm", b"not a video", "corrupt"), ("video.webm", 50 * 1024 * 1024 + 1, "too_large"),
+    ("trace.zip", None, "missing"), ("trace.zip", b"not a zip", "corrupt"), ("trace.zip", 50 * 1024 * 1024 + 1, "too_large"),
+])
+def test_recording_does_not_change_result(control, user, db, monkeypatch, name, content, reason):
+    base = endpoint(user)
+
+    def change(directory):
+        root = directory / "results/artifacts/test"
+        root.mkdir(parents=True)
+        if isinstance(content, int):
+            with (root / name).open("wb") as file:
+                file.truncate(content)
+        elif content is not None:
+            (root / name).write_bytes(content)
+
+    report = recorded(playwright_report(commit=STAGE_SHA), name)
+    assert execute(control, monkeypatch, queue.claim(control), report, change=change) is None
+    advance(db, control)
+    run, state, _ = summary(user, base)
+    assert run["conclusion"] == "pass" and state["attempts"][0]["reasons"] == []
+    kind = "trace" if name.endswith(".zip") else "video"
+    assert {file["kind"]: (file["status"], file["reason"]) for file in state["files"]} == {
+        "attempt": ("available", None), "report": ("available", None), kind: ("withheld", reason),
+    }
+
+
+def test_recordings_over_total_limit(control, user, db, monkeypatch):
+    monkeypatch.setattr(results.files, "TOTAL_LIMIT", 5 * results.files.MIB)
+    base = endpoint(user)
+    names = ["video.webm"] + [f"video-{number}.webm" for number in range(1, 5)]
+
+    def change(directory):
+        root = directory / "results/artifacts/test"
+        root.mkdir(parents=True)
+        for name in names:
+            with (root / name).open("wb") as file:
+                file.write(VIDEO)
+                file.truncate(1100 * 1024)
+
+    report = recorded(playwright_report(commit=STAGE_SHA), *names)
+    assert execute(control, monkeypatch, queue.claim(control), report, change=change) is None
+    run, state, _ = summary(user, base)
+    assert run["conclusion"] == "pass"
+    assert sorted(file["reason"] or "" for file in state["files"] if file["kind"] == "video") == ["", "", "", "", "too_large"]
+    assert all(file["reason"] is None for file in state["files"] if file["kind"] != "video")
 
 
 def test_invalid_attachments(control, user, monkeypatch):

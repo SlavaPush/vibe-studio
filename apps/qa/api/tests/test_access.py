@@ -244,7 +244,7 @@ def test_permissions_and_migration(db):
         ("0001_qa",), ("0002_queue",), ("0003_results",), ("0004_model_calls",), ("0005_research",),
         ("0006_planning",), ("0007_tests",), ("0008_flow",), ("0009_explanations",), ("0010_publications",),
         ("0011_publication_operations",), ("0012_rejection_detail",), ("0013_chat_reply",), ("0014_prod_rename",),
-        ("0015_reconcile_call",), ("0016_participant_limits",),
+        ("0015_reconcile_call",), ("0016_participant_limits",), ("0017_video",),
     ]
     assert db.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_owner'").fetchone() == (False,)
     assert db.execute("""

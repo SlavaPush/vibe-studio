@@ -225,7 +225,7 @@ def create_app():
                 raise Error("file_withheld") from None
             await queries.evidence(conn, id, file_id)
         kind = file["kind"]
-        ext = {"attempt": "json", "report": "json", "screenshot": "png", "trace": "zip"}[kind]
+        ext = {"attempt": "json", "report": "json", "screenshot": "png", "trace": "zip", "video": "webm"}[kind]
         return Response(data, media_type=files.TYPES[kind], headers={
             "Content-Disposition": f'attachment; filename="{kind}.{ext}"',
             "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",

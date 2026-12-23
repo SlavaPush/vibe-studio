@@ -66,7 +66,7 @@ def end_attempt(conn, run, result, reasons, data=None):
         if data:
             results.save(conn, data.get("files", []))
         elif result or (attempt.ATTEMPTS / row["id"]).is_dir():
-            results.save(conn, [{"attempt_id": row["id"], "kind": "attempt", "artifact": None,
+            results.save(conn, [{"attempt_id": row["id"], "kind": "attempt", "artifact": None, "title": None,
                                  "size_bytes": None, "sha256": None, "source_sha256": None, "reason": "missing"}])
     return row
 

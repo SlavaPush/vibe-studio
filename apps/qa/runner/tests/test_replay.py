@@ -163,6 +163,9 @@ class Retry(Driver):
         self.assertLessEqual(first["last_revoked"], second["started_at"])
         saved = [json.loads((attempt.ATTEMPTS / row["id"] / "attempt.json").read_bytes()) for row in (first, second)]
         self.assertEqual({(item["file_sha256"], item["image"]["id"]) for item in saved}, {(file_sha256, image)})
+        for row in (first, second):
+            files = self.conn.execute("SELECT kind, reason FROM qa.evidence WHERE attempt_id = %s", (row["id"],)).fetchall()
+            self.assertEqual(set(files), {(kind, None) for kind in ("attempt", "report", "trace", "video")})
         attempts = queue.attempts_of(self.queue, run)
         checks = self.conn.execute("SELECT checks FROM qa.plans p JOIN qa.runs r ON r.task_id = p.task_id WHERE r.id = %s",
                                    (run,)).fetchone()[0]

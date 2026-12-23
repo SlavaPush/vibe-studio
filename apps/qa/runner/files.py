@@ -11,14 +11,19 @@ from contextlib import contextmanager
 from pathlib import Path
 
 MIB = 1024 * 1024
-LIMITS = {"attempt": 5 * MIB, "report": 20 * MIB, "screenshot": 10 * MIB, "trace": 50 * MIB}
-TOTAL_LIMIT = 100 * MIB
-TYPES = {"attempt": "application/json", "report": "application/json", "screenshot": "image/png", "trace": "application/zip"}
+LIMITS = {"attempt": 5 * MIB, "report": 20 * MIB, "screenshot": 10 * MIB, "trace": 50 * MIB, "video": 50 * MIB}
+TOTAL_LIMIT = 200 * MIB
+UNPACKED_LIMIT = 100 * MIB
+TYPES = {"attempt": "application/json", "report": "application/json", "screenshot": "image/png",
+         "trace": "application/zip", "video": "video/webm"}
+RECORDINGS = ("trace", "video")
+ARTIFACTS = {"screenshot": r"test-failed-\d+\.png", "trace": r"trace\.zip", "video": r"video(?:-\d+)?\.webm"}
+COOKIE = b"vc_session="
 KEY = re.compile(
     rb"(?:sk-|sb_secret_|sb_publishable_|gh[opusr]_|github_pat_|rnd_|AIza|xox[baprs]-)[a-zA-Z0-9_-]{8,}"
     rb"|(?:AKIA|ASIA)[A-Z0-9]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
     rb"|eyJ[\w-]{4,1024}\.[\w-]{4,16384}\.[\w-]{4,}|(?i:bearer|basic)\s+[a-zA-Z0-9._~+/=-]{8,}"
-    rb"|test-[0-9a-f]{16}|(?:__Host-)?vc_session=|://[^\s/:@]{1,128}:[^\s/@]{1,128}@"
+    rb"|test-[0-9a-f]{16}|://[^\s/:@]{1,128}:[^\s/@]{1,128}@"
     rb'|(?i:password|api[_-]?key|access[_-]?token)["\x27]?\s*[:=]\s*["\x27]?[\w.+/-]{8,}'
 )
 HOST_PATH = re.compile(rb"/(?:Users|home|private|Volumes|var/folders)/|[A-Za-z]:\\+Users\\+")
@@ -61,9 +66,10 @@ def contains_credentials(plain, users):
     return any(value.encode() in plain for user in users for value in user.values())
 
 
-def scan(data, users=()):
+def scan(data, users=(), allow_cookie=False):
     plain = unescape(data)
-    if KEY.search(plain) or HOST_PATH.search(plain) or contains_credentials(plain, users):
+    if (KEY.search(plain) or HOST_PATH.search(plain) or contains_credentials(plain, users)
+            or not allow_cookie and COOKIE in plain):
         raise Refused("unsafe")
 
 
@@ -71,7 +77,7 @@ def check_trace(data, users=()):
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             entries = archive.infolist()
-            if len(entries) > 2048 or sum(item.file_size for item in entries) > TOTAL_LIMIT:
+            if len(entries) > 2048 or sum(item.file_size for item in entries) > UNPACKED_LIMIT:
                 raise Refused("too_large")
             trace = False
             for item in entries:
@@ -85,7 +91,7 @@ def check_trace(data, users=()):
                     body = stream.read(item.file_size + 1)
                 if len(body) != item.file_size or body.startswith(b"PK\x03\x04"):
                     raise Refused("unsafe")
-                scan(body, users)
+                scan(body, users, allow_cookie=True)
                 if item.filename.endswith(".trace"):
                     for line in io.BytesIO(body):
                         event = decode(line)
@@ -126,10 +132,20 @@ def filename(kind, artifact):
         return "attempt.json"
     if kind == "report":
         return "results/report.json"
-    name = r"test-failed-\d+\.png" if kind == "screenshot" else r"trace\.zip"
-    if not artifact or len(artifact.encode()) > 300 or not re.fullmatch(r"[\w-]+/" + name, artifact):
+    name = r"[^./\\\x00-\x1f][^/\\\x00-\x1f]*/" + ARTIFACTS[kind]
+    if not artifact or len(artifact.encode()) > 300 or not re.fullmatch(name, artifact):
         raise Refused("unsafe")
     return "results/artifacts/" + artifact
+
+
+def is_artifact(path):
+    for kind in ARTIFACTS:
+        try:
+            filename(kind, path)
+            return True
+        except Refused:
+            continue
+    return False
 
 
 @contextmanager
@@ -186,10 +202,11 @@ def check_total(root, attempt_id):
     with directory(root, attempt_id) as parent:
         for path, fd in walk(parent):
             info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISREG(info.st_mode):
+            if stat.S_ISREG(info.st_mode) and path.suffix not in (".zip", ".webm"):
                 total += info.st_size
                 if total > TOTAL_LIMIT:
                     raise Refused("too_large")
+    return total
 
 
 def observations(attempt):
@@ -240,11 +257,13 @@ def verified(root, file, *, original=None, users=()):
             raise Refused("corrupt")
         fields = {key: original[key] for key in ("steps", "details", "playwright", "chromium")}
         scan(json.dumps(fields, ensure_ascii=False).encode(), users)
-    scan(data, users)
+    scan(data, users, allow_cookie=kind == "trace")
     if kind == "trace":
         check_trace(data, users)
     elif kind == "screenshot":
         check_png(data)
+    elif kind == "video" and not data.startswith(b"\x1a\x45\xdf\xa3"):
+        raise Refused("corrupt")
     if original is None and (len(data) != file["size_bytes"] or digest(data) != file["sha256"]):
         raise Refused("corrupt")
     return data

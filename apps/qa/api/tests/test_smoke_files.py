@@ -51,9 +51,11 @@ def test_failed_smoke_files(db, user, clients, monkeypatch):
                 run = other.request("GET", base)
                 assert run["conclusion"] == "blocked" and "retry_missing" not in run["reasons"]
                 finished = {attempt["id"]: attempt["finished_at"] for attempt in (first, second)}
-                files = {(file["attempt_id"], file["kind"]): file for file in report["files"]}
-                assert set(files) == {(ident, kind) for ident in finished for kind in ("attempt", "report", "trace", "screenshot")}
-                for (ident, _), file in files.items():
+                assert {(file["attempt_id"], file["kind"]) for file in report["files"]} == {
+                    (ident, kind) for ident in finished for kind in ("attempt", "report", "trace", "screenshot", "video")}
+                assert all(bool(file["title"]) == (file["kind"] not in ("attempt", "report")) for file in report["files"])
+                for file in report["files"]:
+                    ident = file["attempt_id"]
                     delay = datetime.fromisoformat(file["available_at"]) - datetime.fromisoformat(finished[ident])
                     assert delay.total_seconds() == 10
                     if ident == second["id"]:
@@ -63,8 +65,10 @@ def test_failed_smoke_files(db, user, clients, monkeypatch):
                     assert not future.done() and time.monotonic() < deadline
                     time.sleep(0.25)
                 mimes = {"screenshot": "image/png", "trace": "application/zip", "attempt": "application/json",
-                         "report": "application/json"}
-                for (ident, kind), file in files.items():
+                         "report": "application/json", "video": "video/webm"}
+                scripts = set()
+                for file in report["files"]:
+                    ident, kind = file["attempt_id"], file["kind"]
                     with other.connect("GET", base + "/files/" + file["id"]) as response:
                         assert response.status == 200
                         assert response.getheader("Content-Type") == mimes[kind]
@@ -76,10 +80,14 @@ def test_failed_smoke_files(db, user, clients, monkeypatch):
                         if kind == "trace":
                             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                                 resources = (archive.read(name) for name in archive.namelist() if name.startswith("resources/"))
-                                assert any(b"addEventListener" in body and b"identifierPrefix" in body for body in resources)
+                                if any(b"addEventListener" in body and b"identifierPrefix" in body for body in resources):
+                                    scripts.add(ident)
+                        if kind == "video":
+                            assert data.startswith(b"\x1a\x45\xdf\xa3")
                         if kind == "attempt":
                             public = json.loads(data)
                             assert (public["id"], public["file_sha256"], public["image"]) == (ident, run["file_sha256"], run["image"])
+                assert scripts == set(finished)
             finally:
                 shutdown.set()
                 future.result(timeout=20)

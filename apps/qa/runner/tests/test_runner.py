@@ -149,6 +149,7 @@ class Inputs(unittest.TestCase):
             self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--mount"], [
                 f"type=bind,source={sandbox.ROOT_CA},target=/rootCA.pem,readonly",
                 "type=volume,source=qa-id,target=/e2e/results,volume-nocopy",
+                "type=volume,source=qa-id-artifacts,target=/e2e/results/artifacts,volume-nocopy",
             ])
             self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--env"], [
                 "HOME=/tmp", "TMPDIR=/tmp", "BASE_URL=https://stage.test", "PROXY_SERVER=http://proxy:3128",
@@ -173,6 +174,44 @@ class Inputs(unittest.TestCase):
                     checks.unpack_results(data, Path(root), [{"value": value}])
                 self.assertFalse(value in str(caught.exception))
                 self.assertFalse(list(Path(root).iterdir()))
+
+    def test_only_evidence_files_copied(self):
+        def archive(names):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w") as tar:
+                for name in names:
+                    entry = tarfile.TarInfo(name)
+                    entry.size = 4
+                    tar.addfile(entry, io.BytesIO(b"data"))
+            data.seek(0)
+            return data
+
+        recorded = ["Ответ-«Привет».v2-chromium/trace.zip", "test/video.webm", "test/video-1.webm", "test/test-failed-1.png"]
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            checks.unpack_results(archive(["report.json", "users.json", "artifacts/test/trace.zip"]), root, [])
+            self.assertEqual([path.name for path in root.iterdir()], ["report.json"])
+            checks.unpack_artifacts(archive([*recorded, "test/error-context.md", "test/page.webm", "trace.zip",
+                                             ".playwright-artifacts-0/video.webm", "a/b/trace.zip"]), root / "artifacts")
+            self.assertEqual({str(path.relative_to(root / "artifacts")) for path in root.glob("artifacts/**/*")
+                              if path.is_file()}, set(recorded))
+            for name in ("../video.webm", "/video.webm"):
+                with self.subTest(name), self.assertRaises(checks.Blocked):
+                    checks.unpack_artifacts(archive([name]), root / "other")
+
+    def test_recording_copy_failure_keeps_report(self):
+        for error in (checks.Blocked("сбой"), tarfile.ReadError("сбой"), OSError("сбой")):
+            def copy(ident, source, unpack):
+                if source == "/artifacts":
+                    raise error
+                (Path(root) / "report.json").write_text("{}")
+
+            with self.subTest(type(error)), tempfile.TemporaryDirectory() as root, \
+                    patch.object(sandbox, "copy_volume", copy), patch.object(sandbox.sys, "stderr", io.StringIO()):
+                sandbox.collect_results("att_1", Path(root), [])
+                self.assertTrue((Path(root) / "report.json").exists())
+        with patch.object(sandbox, "copy_volume", side_effect=checks.Blocked("сбой")), self.assertRaises(checks.Blocked):
+            sandbox.collect_results("att_1", Path("results"), [])
 
     def test_password_sent_only_via_stdin(self):
         value = passwords.generate_password()

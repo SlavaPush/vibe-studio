@@ -2,6 +2,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import ssl
 import tarfile
 import time
@@ -17,6 +18,7 @@ VERSION_TIMEOUT = 5
 WAKE_LIMIT = 120
 WAKE_INTERVAL = 1
 RESULTS_MB = 64
+ARTIFACTS_MB = 256
 REPORT_LIMIT = files.LIMITS["report"]
 ORDER = ("stale", "blocked", "failed")
 
@@ -127,7 +129,7 @@ def walk_tests(suites: list[dict], path: tuple[str, ...] = ()):
             if not spec["tests"] or not text(spec["file"]) or type(spec["line"]) is not int:
                 raise ValueError
             for test in items(spec["tests"]):
-                yield " › ".join((*titles, text(spec["title"]))), f"{spec['file']}:{spec['line']}", test
+                yield (*titles, text(spec["title"])), f"{spec['file']}:{spec['line']}", test
         yield from walk_tests(suite.get("suites", []), titles)
 
 
@@ -186,8 +188,8 @@ def parse_report(report: dict, require_version: bool = True) -> dict:
         "chat": {},
     }
     stopped = False
-    for title, location, test in walk_tests(report["suites"]):
-        name = clean(title, 300)
+    for titles, location, test in walk_tests(report["suites"]):
+        name = clean(" › ".join(titles), 300)
         notes = {}
         for note in items(test["annotations"]):
             notes.setdefault(text(note["type"]), note.get("description"))
@@ -208,9 +210,10 @@ def parse_report(report: dict, require_version: bool = True) -> dict:
                 parsed["steps"].extend(list(step_titles(result.get("steps", []))) or [name])
             for item in items(result.get("attachments", [])):
                 kind = text(item["name"])
-                if kind in ("trace", "screenshot") and result["status"] in ("failed", "timedOut"):
+                if kind in files.RECORDINGS or kind == "screenshot" and result["status"] in ("failed", "timedOut"):
                     parsed["attachments"].append({
                         "name": kind, "contentType": text(item["contentType"]), "path": text(item.get("path", "")),
+                        "title": clean(titles[-1], 300),
                     })
             if len(parsed["steps"]) > 1024 or len(parsed["attachments"]) > 1024:
                 raise ValueError
@@ -271,8 +274,8 @@ def judge(
     return result, [{"result": kind, "reason": text} for kind, text in reasons]
 
 
-def unpack_results(source, results: Path, users: list[dict]) -> None:
-    left = RESULTS_MB * 1024 * 1024
+def unpack(source, limit: int):
+    left = limit * files.MIB
     with tarfile.open(fileobj=source, mode="r|") as archive:
         for entry in archive:
             path = Path(entry.name)
@@ -283,12 +286,24 @@ def unpack_results(source, results: Path, users: list[dict]) -> None:
             if not entry.isfile() or entry.issparse() or not 0 <= entry.size <= left:
                 raise Blocked("недопустимый тип или размер файла в результатах")
             left -= entry.size
-            if users and path != Path("report.json"):
-                continue
-            data = archive.extractfile(entry).read()
-            if users and files.contains_credentials(files.unescape(data), users):
-                raise ReportError("unsafe")
-            target = results / path
+            yield path, archive.extractfile(entry)
+
+
+def unpack_results(source, results: Path, users: list[dict]) -> None:
+    for path, content in unpack(source, RESULTS_MB):
+        if path != Path("report.json"):
+            continue
+        data = content.read()
+        if users and files.contains_credentials(files.unescape(data), users):
+            raise ReportError("unsafe")
+        with (results / path).open("xb") as file:
+            file.write(data)
+
+
+def unpack_artifacts(source, artifacts: Path) -> None:
+    for path, content in unpack(source, ARTIFACTS_MB):
+        if files.is_artifact(str(path)):
+            target = artifacts / path
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as file:
-                file.write(data)
+                shutil.copyfileobj(content, file)

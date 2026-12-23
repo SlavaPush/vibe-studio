@@ -325,7 +325,7 @@ async def report(conn, run_id):
         if attempt["scenario_id"] == "chat-reply" and attempt["status"] != "running":
             chat.append(call)
     files = await many(conn, """
-        SELECT id, run_id, attempt_id, kind, size_bytes, sha256, created_at, available_at, expires_at, status, reason,
+        SELECT id, run_id, attempt_id, kind, title, size_bytes, sha256, created_at, available_at, expires_at, status, reason,
                expires_at <= statement_timestamp() AS expired
         FROM qa.evidence_access WHERE run_id = %s ORDER BY created_at, id
     """, (run_id,))

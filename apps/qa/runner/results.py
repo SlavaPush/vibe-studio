@@ -20,28 +20,34 @@ def attachments(data):
             artifact = None
         if (kind, artifact) not in seen:
             seen.add((kind, artifact))
-            yield kind, artifact, "unsafe" if artifact is None else None
+            yield kind, artifact, "unsafe" if artifact is None else None, item["title"]
     if data["failures"]:
-        for kind in ("screenshot", "trace"):
+        for kind in ("trace",) if data["user_count"] else ("screenshot", "trace"):
             if not any(k == kind for k, _ in seen):
-                yield kind, None, "missing"
+                yield kind, None, "missing", None
 
 
 def collect(root, data, users):
     problems = []
     records = []
+    total = 0
     total_error = None
     try:
-        files.check_total(root, data["id"])
+        total = files.check_total(root, data["id"])
     except files.Refused as exc:
         total_error = str(exc)
 
-    def register(kind, artifact=None, reason=None):
-        record = {"attempt_id": data["id"], "kind": kind, "artifact": artifact,
+    def register(kind, artifact=None, reason=None, title=None):
+        nonlocal total
+        record = {"attempt_id": data["id"], "kind": kind, "artifact": artifact, "title": title,
                   "size_bytes": None, "sha256": None, "source_sha256": None, "reason": reason or total_error}
         if not record["reason"]:
             try:
                 files.verified(root, record, original=data, users=users)
+                if kind in files.RECORDINGS:
+                    if total + record["size_bytes"] > files.TOTAL_LIMIT:
+                        raise files.Refused("too_large")
+                    total += record["size_bytes"]
             except files.Refused as exc:
                 record["reason"] = str(exc)
         records.append(record)
@@ -67,9 +73,8 @@ def collect(root, data, users):
                 problems.append("skipped")
             if any(failure["status"] == "timedOut" for failure in data["failures"]):
                 problems.append("timedOut")
-        if data["scenario_id"] == "smoke":
-            for kind, artifact, reason in attachments(data):
-                register(kind, artifact, reason)
+        for kind, artifact, reason, title in attachments(data):
+            register(kind, artifact, reason, None if report_error else title)
     if data["scenario_id"] == CHAT_REPLY:
         chat = {} if report_error else data.get("chat", {})
         details |= {"chat_sent": None if users else 0} | chat
@@ -81,8 +86,8 @@ def collect(root, data, users):
 def save(conn, records):
     for record in records:
         conn.execute("""
-            INSERT INTO qa.evidence (id, attempt_id, kind, artifact, size_bytes, sha256, source_sha256, status, reason)
-            VALUES (%(id)s, %(attempt_id)s, %(kind)s, %(artifact)s, %(size_bytes)s, %(sha256)s,
+            INSERT INTO qa.evidence (id, attempt_id, kind, artifact, title, size_bytes, sha256, source_sha256, status, reason)
+            VALUES (%(id)s, %(attempt_id)s, %(kind)s, %(artifact)s, %(title)s, %(size_bytes)s, %(sha256)s,
                     %(source_sha256)s, %(status)s, %(reason)s)
         """, record | {"id": "fil_" + secrets.token_hex(12), "status": "withheld" if record["reason"] else "pending"})
 

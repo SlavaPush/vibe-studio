@@ -297,7 +297,8 @@ class Evidence(Model):
     id: FileId
     run_id: RunId
     attempt_id: AttemptId
-    kind: Literal["attempt", "report", "screenshot", "trace"]
+    kind: Literal["attempt", "report", "screenshot", "trace", "video"]
+    title: str | None
     size_bytes: int | None
     sha256: Digest | None
     created_at: AwareDatetime
