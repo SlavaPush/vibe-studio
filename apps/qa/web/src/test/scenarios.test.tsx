@@ -35,7 +35,7 @@ describe('блок «Сценарии»', () => {
     expect(regions.indexOf('Сборки')).toBeLessThan(regions.indexOf('Сценарии'))
     expect(regions.indexOf('Сценарии')).toBeLessThan(regions.indexOf('Последние запуски'))
     expect(block.getAllByRole('listitem').map((item) => item.querySelector('code')?.textContent))
-      .toEqual(['smoke', 'auth-session', 'login', 'model-catalog'])
+      .toEqual(['auth-session', 'login', 'model-catalog'])
     await user.click(screen.getByRole('button', { name: 'Новая проверка' }))
     const dialog = within(screen.getByRole('dialog', { name: 'Новая проверка' }))
     expect(dialog.getByRole('region', { name: 'Новая задача по тексту' })).toBeVisible()
@@ -62,10 +62,7 @@ describe('блок «Сценарии»', () => {
   it('отправляет только отмеченные сценарии, smoke закреплён', async () => {
     const { api, block, user } = await open()
     api.on(submit, () => apiError(409, 'version_mismatch', 'Версия изменилась.'))
-    const smoke = block.getByRole('checkbox', { name: titles.smoke })
-    expect(smoke).toBeChecked()
-    expect(smoke).toBeDisabled()
-    expect(smoke).toHaveAccessibleDescription('Выполняется в каждом запуске один раз')
+    expect(block.queryByRole('checkbox', { name: titles.smoke })).toBeNull()
     await user.click(block.getByRole('checkbox', { name: titles.login }))
     expect(block.getByRole('button', { name: 'Запустить выбранные: 1' })).toBeEnabled()
     await user.click(block.getByRole('checkbox', { name: titles['model-catalog'] }))
@@ -108,7 +105,7 @@ describe('блок «Сценарии»', () => {
     await act(async () => { api.stream('/api/events').end() })
     await waitFor(() => expect(block.getByRole('button', { name: 'Запустить все' })).toBeDisabled())
     for (const item of block.getAllByRole('checkbox')) expect(item).toBeDisabled()
-    expect(block.getAllByRole('listitem')).toHaveLength(4)
+    expect(block.getAllByRole('listitem')).toHaveLength(3)
     expect(block.getByRole('link', { name: /Пройден/ })).toBeVisible()
   })
 
@@ -117,7 +114,7 @@ describe('блок «Сценарии»', () => {
       for (const item of overview.environments) item.status = 'unavailable'
     })
     expect(block.getByRole('button', { name: 'Запустить все' })).toBeDisabled()
-    expect(block.getAllByText('Не запускался')).toHaveLength(4)
+    expect(block.getAllByText('Не запускался')).toHaveLength(3)
     expect(block.queryByRole('alert')).toBeNull()
   })
 

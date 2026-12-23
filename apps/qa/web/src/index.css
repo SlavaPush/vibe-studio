@@ -178,7 +178,10 @@
   .catalog h2 { line-height: 2.5rem }
   .launch { display: flex; align-items: start; gap: .6rem; min-width: 0 }
   .launch > div { width: 17rem; min-width: 0 }
-  .launch label { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+  .catalog ul { max-height: 14.6rem; overflow-y: auto }
+  .rows { max-height: 27.2rem; overflow-y: auto }
+  .rows thead th { position: sticky; top: 0; z-index: 1 }
+  .launch label,.launch p { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
   .launch button { flex-shrink: 0 }
   .catalog li { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: .8rem; padding-block: .72rem; border-top: 1px solid var(--hairline); font-size: .94rem }
   .catalog li > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .6rem }

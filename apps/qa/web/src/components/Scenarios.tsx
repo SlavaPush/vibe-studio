@@ -69,8 +69,7 @@ export function Scenarios({ overview, now, writable, onCreated, onRefresh }: Sce
       )}
       {overview.saved.length === 0 ? <Muted>Сохранённых сценариев нет.</Muted> : (
         <ul>
-          {[...smoke, ...others].map((item) => {
-            const fixed = item.scenario_id === 'smoke'
+          {others.map((item) => {
             const latest = item.latest.find((entry) => entry.environment === environment)
             const input = `${id}-${item.scenario_id}`
             return (
@@ -78,17 +77,14 @@ export function Scenarios({ overview, now, writable, onCreated, onRefresh }: Sce
                 <input
                   type="checkbox"
                   id={input}
-                  checked={fixed || marked.includes(item.scenario_id)}
-                  disabled={fixed || !writable || locked}
-                  aria-describedby={fixed ? `${input}-hint` : undefined}
+                  checked={marked.includes(item.scenario_id)}
+                  disabled={!writable || locked}
                   onChange={(event) => setMarked(event.target.checked
                     ? [...marked, item.scenario_id] : marked.filter((other) => other !== item.scenario_id))}
                 />
                 <div>
                   <label htmlFor={input}>{item.title}</label>
-                  <code>{item.scenario_id}</code>
-                  {fixed && <span id={`${input}-hint`} className="summary">Выполняется в каждом запуске один раз</span>}
-                </div>
+                  <code>{item.scenario_id}</code>                </div>
                 {latest ? (
                   <a href={runPath({ id: latest.run_id, task_id: latest.task_id })}>
                     <span className="sr-only">Последний запуск «{item.title}» в {environment}: </span>

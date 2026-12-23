@@ -44,7 +44,7 @@ export function TaskHistory({ tasks, overview }: HistoryData) {
       {tasks.length === 0 ? (
         <p className="empty">Задач пока нет. Поставьте задачу по тексту или запустите сохранённый сценарий.</p>
       ) : (
-        <table className="records">
+        <div className="rows"><table className="records">
           <thead>
             <tr>
               <th scope="col">Задача</th>
@@ -65,7 +65,7 @@ export function TaskHistory({ tasks, overview }: HistoryData) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
     </section>
   )
@@ -220,7 +220,7 @@ export function RunHistory({ data, name, choose, selection, ...props }: RunsProp
           })}
         </div>
       )}
-      <div id="rows">
+      <div id="rows" className="rows">
         {shown.length === 0 ? (
           <div className="empty">
             <Icon name="inbox" />
