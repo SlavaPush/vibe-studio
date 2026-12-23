@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from psycopg.types.json import Jsonb
 
-from apps.qa.changes.reader import ChangesError, Repositories, read_catalog
+from apps.qa.changes.reader import CATALOG, TESTS, ChangesError, Repositories, read_catalog
 from .checks import Blocked, HERE
 
 SHA = r"[0-9a-f]{40}"
@@ -87,9 +87,15 @@ def manifest(test_sha: str) -> tuple[str, dict]:
 
 def catalog_ids(test_sha: str, repositories=None) -> list[str]:
     try:
-        catalog = read_catalog(repositories or Repositories.from_environment(), test_sha)["catalog"]
-    except ChangesError:
-        return []
+        repositories = repositories or Repositories.from_environment(names=(TESTS,))
+        try:
+            catalog = read_catalog(repositories, test_sha)["catalog"]
+        except ChangesError as error:
+            if error.code == "catalog_missing" and CATALOG not in repositories.tree(TESTS, test_sha):
+                return []
+            raise
+    except ChangesError as error:
+        raise Blocked(f"каталог не прочитан, запись не изменена: {error}") from error
     return [item["scenario_id"] for item in catalog["scenarios"]]
 
 
@@ -104,7 +110,7 @@ def record_catalog(conn, test_sha: str, ids: list[str]) -> None:
     """, (test_sha, ids))
 
 
-def publish_catalog(conn, test_sha: str, files: dict, repositories=None) -> None:
+def publish_catalog(conn, test_sha: str, files: dict, repositories=None) -> list[str]:
     rules_sha = subprocess.check_output(
         ["git", "-c", f"safe.directory={HERE.parents[1]}", "rev-parse", "HEAD"], cwd=HERE, text=True,
     ).strip()
@@ -137,3 +143,4 @@ def publish_catalog(conn, test_sha: str, files: dict, repositories=None) -> None
                     assertions = excluded.assertions
                 """, (key, scenario.title, test_sha, files[scenario.path], scenario.path, rules_sha,
                       Jsonb(criteria), Jsonb(checks), Jsonb(assertions)))
+    return ids

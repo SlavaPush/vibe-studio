@@ -66,6 +66,15 @@ def prepare_generated(directory: Path, generated: dict, hashes: dict, lease) -> 
     return scenario, path, sha256
 
 
+def measure_unconfirmed(conn) -> None:
+    for row in registry.versions(conn):
+        environment = sandbox.ENVIRONMENTS.get(row["environment"])
+        if row["confirmed"] or environment is None or row["url"] != f"https://{environment.host}":
+            continue
+        record = read_version(make_opener(sandbox.ROOT_CA), f"{row['url']}/api/version", "before")
+        registry.measure(conn, row, record)
+
+
 def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, users: list[dict],
             generated: dict | None = None) -> None:
     environment = sandbox.ENVIRONMENTS[attempt["environment"]]

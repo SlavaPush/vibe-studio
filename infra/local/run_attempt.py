@@ -58,6 +58,7 @@ def main() -> int:
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("queue", help="выполнять запуски из очереди")
     commands.add_parser("recover", help="удалить оставшиеся объекты и отозвать пользователей")
+    commands.add_parser("check", help="проверить каталог и замеры сред")
     catalog = commands.add_parser("catalog", allow_abbrev=False, help="записать каталог в базу QA")
     catalog.add_argument("--test-sha", required=True)
     explore = commands.add_parser("research", allow_abbrev=False, help="исследовать интерфейс для задачи")
@@ -91,9 +92,14 @@ def main() -> int:
                 return 0
             if args.action == "catalog":
                 _, files = sandbox.find_image(args.test_sha)
-                publish_catalog(conn, args.test_sha, files)
-                print("Каталог обновлён")
+                ids = publish_catalog(conn, args.test_sha, files)
+                print(f"Каталог обновлён, сценариев: {len(ids)}" if ids
+                      else "В commit тестов нет каталога, запись каталога удалена")
                 return 0
+            if args.action == "check":
+                ready, lines = registry.readiness(conn, sandbox.ENVIRONMENTS)
+                print("\n".join(lines))
+                return 0 if ready else 1
             if args.action == "research":
                 operations, clarifications = load_operations(args.operations)
 

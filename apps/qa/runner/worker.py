@@ -17,6 +17,7 @@ from .checks import Blocked
 UNAVAILABLE = (psycopg.errors.QueryCanceled, psycopg.errors.InsufficientPrivilege, psycopg.errors.LockNotAvailable)
 RESEARCH_TRIES = 3
 CLARIFY_WAIT = research.TIME_LIMIT
+MEASURE_INTERVAL = 30
 
 
 @contextmanager
@@ -36,6 +37,13 @@ def execute(conn, work):
         conn, target=work.target, test_sha=work.test_sha, scenario_id=work.scenario,
         user_count=users, lease=work.lease, generated=work.generated,
     )[0]
+
+
+def measure(conn):
+    try:
+        attempt.measure_unconfirmed(conn)
+    except Exception as error:
+        print(f"Среды не измерены: {type(error).__name__}", file=sys.stderr)
 
 
 def note(conn, task_id, detail):
@@ -200,8 +208,8 @@ def complete(conn, browser, work, future, shutdown):
 
 
 def process(conn, browser, shutdown, pool):
-    work = future = waiting = exploring = None
-    next_check = next_heartbeat = 0
+    work = future = waiting = exploring = measuring = None
+    next_check = next_heartbeat = next_measure = 0
     while future or exploring or not shutdown.is_set():
         now = time.monotonic()
         try:
@@ -225,12 +233,14 @@ def process(conn, browser, shutdown, pool):
                 if exploring[1].done():
                     explored(conn, *exploring)
                     exploring = None
+            if measuring and measuring.done():
+                measuring = None
             if waiting:
                 if shutdown.is_set():
                     abandon(conn, waiting[0])
                     waiting = None
                 else:
-                    free = not (future or exploring or work)
+                    free = not (future or exploring or measuring or work)
                     ready = keep_waiting(conn, waiting, free)
                     if ready is None:
                         waiting = None
@@ -238,7 +248,7 @@ def process(conn, browser, shutdown, pool):
                         sandbox.stop.clear()
                         exploring = (waiting[0], pool.submit(explore, browser, *waiting))
                         waiting = None
-            if not future and not exploring and not shutdown.is_set():
+            if not future and not exploring and not measuring and not shutdown.is_set():
                 if not work:
                     work = queue.claim(conn)
                 if work:
@@ -253,6 +263,9 @@ def process(conn, browser, shutdown, pool):
                     if keep_waiting(conn, found, True):
                         sandbox.stop.clear()
                         exploring = (found[0], pool.submit(explore, browser, *found))
+                elif now >= next_measure:
+                    measuring = pool.submit(measure, browser)
+                    next_measure = now + MEASURE_INTERVAL
         except UNAVAILABLE:
             sandbox.stop.set()
             if shutdown.is_set():

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import psycopg
-from psycopg.rows import tuple_row
+from psycopg.rows import dict_row, tuple_row
 
 from access import passwords
 from .checks import Blocked, now
@@ -51,6 +51,36 @@ def current(conn, environment: str) -> tuple[dict, str]:
     if row is None:
         raise Blocked("среда не зарегистрирована")
     return dict(zip(("environment", "version_no", "commit_sha", "base_sha", "release_ref"), row[:-1])), row[-1]
+
+
+def versions(conn) -> list[dict]:
+    return conn.cursor(row_factory=dict_row).execute("""
+        SELECT v.environment, v.version_no, v.url, v.commit_sha, m.commit_sha AS measured, m.checked_at,
+               coalesce(m.commit_sha = v.commit_sha AND m.instance IS NOT NULL, false) AS confirmed
+        FROM environments.current() v
+        LEFT JOIN qa.measurements m ON m.environment = v.environment AND m.version_no = v.version_no
+    """).fetchall()
+
+
+def readiness(conn, environments) -> tuple[bool, list[str]]:
+    catalog = conn.execute("SELECT catalog_sha, cardinality(scenario_ids) FROM qa.catalog").fetchone()
+    lines = [f"Каталог: {catalog[0]}, сценариев: {catalog[1]}" if catalog else "Каталог: не записан"]
+    ready = bool(catalog)
+    current = {row["environment"]: row for row in versions(conn)}
+    for name in environments:
+        row = current.get(name)
+        ready = ready and bool(row and row["confirmed"])
+        if row is None:
+            lines.append(f"{name}: не зарегистрирована")
+            continue
+        if row["confirmed"]:
+            state = f"замер подтверждён {row['checked_at']:%Y-%m-%d %H:%M:%S %Z}"
+        elif row["checked_at"] is None:
+            state = "замера нет"
+        else:
+            state = f"замер не подтверждён, получен commit {row['measured'] or 'неизвестен'}"
+        lines.append(f"{name}: версия {row['version_no']}, commit {row['commit_sha']}, {state}")
+    return ready, lines
 
 
 def measure(conn, target: dict, record: dict) -> None:

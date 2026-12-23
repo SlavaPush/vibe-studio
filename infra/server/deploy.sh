@@ -175,10 +175,8 @@ main() {
   [[ -z $migrate_url ]] || migrate
   install_files
 
-  if enabled qa-runner; then
-    log "Каталог тестов"
-    run_as qa-runner "$QA_PYTHON" -B "$STUDIO/infra/local/run_attempt.py" catalog --test-sha "$tests_sha"
-  fi
+  log "Каталог тестов"
+  run_as qa-runner "$QA_PYTHON" -B "$STUDIO/infra/local/run_attempt.py" catalog --test-sha "$tests_sha"
   if [[ ${#services[@]} -gt 0 ]]; then
     log "Запуск служб: ${services[*]}"
     sudo systemctl start "${services[@]}"
@@ -196,6 +194,10 @@ main() {
     "$(docker image inspect -f '{{.Id}}' vibe-factory-sandbox:p4)" \
     "$(docker image inspect -f '{{.Id}}' factory-python-sandbox:p5)" \
     "$(docker image inspect -f '{{.Id}}' "vibe-chat-e2e:$tests_sha")" | tee -a "$LOG"
+
+  log "Готовность QA Studio"
+  run_as qa-runner "$QA_PYTHON" -B "$STUDIO/infra/local/run_attempt.py" check \
+    || printf 'Внимание: QA Studio не готова к задачам. Действия описаны в %s/README.md, раздел «Проверка»\n' "$SERVER" >&2
   log "Готово"
 }
 
