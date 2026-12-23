@@ -15,7 +15,6 @@
 | `access/` | Реестр учётных записей и сред: миграции, админка, общие примеры проверки пароля | [Контракт доступа](access/contracts/access.md), [админка](access/admin/README.md) |
 | `infra/local/` | Локальный стенд: PostgreSQL, Caddy и два контейнера чата | [infra/local/README.md](infra/local/README.md) |
 | `docs/qa-studio/` | План, журнал, архитектура и критерии MVP QA Studio | [docs/qa-studio/README.md](docs/qa-studio/README.md) |
-| `docs/demo.md` | Демонстрационные запросы учебной версии чата | [docs/demo.md](docs/demo.md) |
 | `.github/workflows/ci.yml` | Обязательные проверки PR и `main` | Раздел [«CI»](#ci) |
 | `.github/workflows/full.yml` | Docker-тесты фабрики, запуск вручную | Раздел [«CI»](#ci) |
 | `.github/rulesets/main.json` | Правила ветки `main` | Раздел [«Правила `main`»](#правила-main) |
