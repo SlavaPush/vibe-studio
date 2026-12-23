@@ -32,7 +32,7 @@
 | Каталог | Владелец | Права | Содержимое |
 |---|---|---|---|
 | `/opt/vibe` | `deploy:deploy` | `0755` | `vibe-studio`, `vibe-chat-e2e`, `vibe-chat-app`, Python и журнал `deploys.log` |
-| `/etc/vibe` | `root:root` | `0755` | Файлы окружения, ключ GitHub App, сертификат Supabase |
+| `/etc/vibe` | `root:root` | `0755` | Файлы окружения, ключи двух GitHub App, сертификат Supabase |
 | `/var/lib/vibe/factory` | `factory:factory` | `0700` | Базы SQLite, рабочая область, отчёты |
 | `/var/lib/vibe/qa` | `qa-runner:qa-runner` | `0750` | Каталоги `attempts` и `researches`. Их создаёт исполнитель |
 | `/var/lib/vibe/repos` | `qa-planner:qa-planner` | `0750` | Копии `vibe-chat-app` и `vibe-chat-e2e` |
@@ -113,6 +113,7 @@ sudoedit /etc/vibe/factory.env
 | `qa-planner.env` | `DATABASE_URL` с ролью `qa_runner`, `QA_ANTHROPIC_API_KEY`, `QA_OPENAI_API_KEY` |
 | `qa-runner.env` | `DATABASE_URL` с ролью `qa_runner` |
 | `factory-app.pem` | Закрытый ключ GitHub App фабрики |
+| `qa-app.pem` | Закрытый ключ GitHub App QA Studio |
 
 Форма строки подключения:
 
@@ -124,11 +125,25 @@ postgresql://<роль>.<ref проекта>:<пароль>@aws-0-eu-central-1.p
 
 В `qa-runner.env` задайте также `QA_STAGE_HOST` и `QA_PROD_HOST`: имена узлов Render без схемы и порта. Нужны оба значения, они должны отличаться и совпадать с адресами в реестре сред.
 
-Ключ GitHub App владелец передаёт через `scp` и устанавливает командой:
+Ключ GitHub App фабрики владелец передаёт через `scp` и устанавливает командой:
 
 ```bash
 sudo install -o root -g factory -m 0640 <файл ключа> /etc/vibe/factory-app.pem && rm <файл ключа>
 ```
+
+Ключ GitHub App QA Studio передайте с Mac в домашний каталог на сервере:
+
+```bash
+scp <файл ключа на Mac> <пользователь>@<адрес сервера>:qa-app.pem
+```
+
+Затем на сервере установите ключ и удалите переданную копию:
+
+```bash
+sudo install -o root -g qa-planner -m 0640 ~/qa-app.pem /etc/vibe/qa-app.pem && rm ~/qa-app.pem
+```
+
+Файл `qa-app.pem` читает только служба `qa-planner`. Не добавляйте других пользователей в группу `qa-planner`. Переменные `QA_GITHUB_APP_ID`, `QA_GITHUB_APP_INSTALLATION_ID` и `QA_GITHUB_APP_PRIVATE_KEY_PATH` задаются только в `qa-planner.env`. Ключ читается при запуске, поэтому после его замены перезапустите `qa-planner`. Если задана только часть переменных или ключ не читается, служба завершается с ошибкой. Причина видна в журнале `qa-planner`.
 
 ### 3. Подготовить сеть исполнителя
 
@@ -251,7 +266,7 @@ openssl s_client -connect 127.0.0.1:443 -servername <домен> </dev/null 2>/d
 5. Служба `qa-api` не читает чужие секреты и не имеет доступа к Docker. Обе команды должны завершиться ошибкой `Permission denied`:
 
    ```bash
-   sudo -u qa-api cat /etc/vibe/factory.env /etc/vibe/qa-planner.env /etc/vibe/qa-runner.env /etc/vibe/factory-app.pem
+   sudo -u qa-api cat /etc/vibe/factory.env /etc/vibe/qa-planner.env /etc/vibe/qa-runner.env /etc/vibe/factory-app.pem /etc/vibe/qa-app.pem
    ```
 
    ```bash
@@ -289,7 +304,7 @@ sudo journalctl -u factory-api -n 100 --no-pager
 
 Во время сборки панели недоступны.
 
-Незавершённой считается и операция с неизвестным исходом. Сначала сверьте её состояние в GitHub, Render или у провайдера модели. Параметр `--force` отключает проверку. Используйте его, только если перезапуск безопасен. До появления клиента GitHub App (`S-3`) публикации QA Studio остаются в состоянии `requested` и тоже останавливают обновление.
+Незавершённой считается и операция с неизвестным исходом. Сначала сверьте её состояние в GitHub, Render или у провайдера модели. Параметр `--force` отключает проверку. Используйте его, только если перезапуск безопасен. Если GitHub App QA Studio не настроена, публикации остаются в состоянии `requested` и тоже останавливают обновление.
 
 Скрипт не проверяет задачи, которые ждут решения человека, слота или проверок GitHub. Перезапуск их не прерывает.
 
