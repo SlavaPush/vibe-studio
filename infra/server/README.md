@@ -1,6 +1,6 @@
 # Сервер фабрики и QA Studio
 
-Каталог содержит файлы для одного сервера Ubuntu 24.04. На сервере работают API фабрики, три процесса QA Studio и Caddy. Обе панели открываются на одном домене: `/factory/` и `/qa/`. Вход общий. Чаты работают на Render, PostgreSQL находится в Supabase.
+Каталог содержит файлы для одного сервера Ubuntu 24.04. На сервере работают API фабрики, три процесса QA Studio и Caddy. Обе панели открываются на одном домене: `/factory/` и `/qa/`. Адрес домена без пути перенаправляет на `/factory/`. Вход общий. Чаты работают на Render, PostgreSQL находится в Supabase.
 
 | Файл | Назначение |
 |---|---|
@@ -254,10 +254,10 @@ openssl s_client -connect 127.0.0.1:443 -servername <домен> </dev/null 2>/d
    systemctl status factory-api qa-api qa-planner qa-runner qa-repos.timer caddy --no-pager
    ```
 
-2. Ответы через Caddy. Ожидаются `200`, `401`, `200`, `200`:
+2. Ответы через Caddy. Ожидаются `302`, `200`, `401`, `200`, `200`. Первый адрес перенаправляет на `/factory/`:
 
    ```bash
-   for path in qa/ qa/api/me factory/ factory/api/health; do curl -s -o /dev/null -w "%{http_code} $path\n" "https://<домен>/$path"; done
+   for path in "" qa/ qa/api/me factory/ factory/api/health; do curl -s -o /dev/null -w "%{http_code} $path\n" "https://<домен>/$path"; done
    ```
 
 3. В браузере войдите в одну панель и откройте другую: второй вход не требуется. Измените задачу и убедитесь, что панель обновилась без перезагрузки страницы. После выхода обе панели требуют вход.
