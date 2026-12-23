@@ -57,6 +57,7 @@ describe('состояние prod', () => {
     ['Render недоступен', { can_release: false, unavailable_code: 'render_unavailable' as const, live_sha: null }, 'Рабочая версия не проверена'],
     ['после остановки', { releases: [{ ...rolledBack, status: 'stopped' as const }] }, 'Рабочая версия не подтверждена'],
     ['версия проверена', {}, null],
+    ['версия stage уже на prod', { can_release: false, unavailable_code: 'already_released' as const }, null],
   ])('карточка prod: %s', (name, changes, mark) => {
     renderState({ ...prodState, ...changes })
     const card = within(block()).getByText('prod', { selector: 'dt' }).parentElement as HTMLElement

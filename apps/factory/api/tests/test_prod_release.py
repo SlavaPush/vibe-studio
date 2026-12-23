@@ -326,14 +326,27 @@ def stop_by_factory(p, current, stage):
     ("prod_version_mismatch", lambda p, current, stage: p.prod_render.add("a" * 40, "live"), "foreign"),
     ("already_released", lambda p, current, stage: (confirm(p, current, stage.commit_sha), finish(p, current)), "stage"),
     ("rollback_deploy_not_found", stop_by_factory, "stage"),
+    (None, lambda p, current, stage: (stop_by_factory(p, current, stage), p.registry.prod.pop()), "stage"),
 ])
-def test_unavailable_reason_has_code_and_live_version(p, code, prepare, live):
+def test_state_has_reason_code_and_live_version(p, code, prepare, live):
     stage = on_stage(p)
     current = worker(p)
     prepare(p, current, stage)
     state = current.prod.state()
-    assert (state.can_release, state.unavailable_code) == (False, code)
+    assert (state.can_release, state.unavailable_code) == (code is None, code)
     assert state.live_sha == {"base": p.base, "stage": stage.commit_sha, "foreign": "a" * 40, None: None}[live]
+
+
+@pytest.mark.parametrize(("code", "prepare"), [
+    ("stage_release_active", lambda p, stage: set_queue(p, active_release_id=stage.id, release_blocked_by=stage.id)),
+    ("render_deploy_active", lambda p, stage: (
+        p.prod_render.deploys.clear(), p.prod_render.add("a" * 40, "build_in_progress"))),
+])
+def test_first_reason_in_contract_order_is_returned(p, code, prepare):
+    stage = on_stage(p)
+    current = worker(p)
+    prepare(p, stage)
+    assert current.prod.state().unavailable_code == code
 
 
 def test_running_render_deploy_closes_release(p):
