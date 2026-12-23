@@ -183,6 +183,41 @@ class Measurements(unittest.TestCase):
         self.assertEqual((claims, calls), ([False, True], [1]))
         self.assertEqual(errors.getvalue(), "Среды не измерены: Blocked\n")
 
+    def test_measurement_and_attempts_never_overlap(self):
+        shutdown = threading.Event()
+        conn, browser, first, second = Mock(name="conn"), Mock(name="browser"), Mock(), Mock()
+        pending, following = [first], {first: second, second: None}
+        active, overlaps, log = [], [], []
+
+        def use(name, connection, seconds):
+            active.append(name)
+            overlaps.extend([tuple(active)] if len(active) > 1 else [])
+            log.append((name, connection))
+            shutdown.wait(seconds)
+            overlaps.extend([tuple(active)] if len(active) > 1 else [])
+            active.remove(name)
+
+        def measure(connection):
+            use("measure", connection, 0.7)
+            if sum(name == "measure" for name, _ in log) == 2:
+                shutdown.set()
+
+        def complete(connection, owned, work, future, stopping):
+            self.assertEqual(active, [])
+            return following[work]
+
+        with patch.object(worker, "MEASURE_INTERVAL", 0), patch.object(attempt, "measure_unconfirmed", measure), \
+                patch.object(worker, "execute", lambda connection, work: use("attempt", connection, 0.6)), \
+                patch.object(worker, "complete", complete), patch.object(worker.queue, "renew", return_value=True), \
+                patch.object(worker.queue, "claim", lambda connection: pending.pop() if pending and log else None), \
+                patch.object(worker.queue, "check_pending"), patch.object(worker.research, "recover"), \
+                patch.object(worker.results, "maintain"), patch.object(worker, "claim_research", return_value=None), \
+                ThreadPoolExecutor(1) as control, ThreadPoolExecutor(3) as pool:
+            control.submit(worker.process, conn, browser, shutdown, pool).result(timeout=10)
+        self.assertEqual([name for name, _ in log], ["measure", "attempt", "attempt", "measure"])
+        self.assertTrue(all(connection is browser for _, connection in log))
+        self.assertEqual(overlaps, [])
+
 
 if __name__ == "__main__":
     unittest.main()
