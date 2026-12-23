@@ -400,7 +400,7 @@
   .compared h3 { margin: .85rem 0 .3rem }
   .compared h2 { font-size: 1.14rem }
   .textlink.jump { display: none }
-  #results-title,#task-runs-title { scroll-margin-top: 1rem }
+  #results-title,#task-runs-title,#runs-title { scroll-margin-top: 1rem }
   .conditions { margin-top: .8rem; table-layout: fixed; width: 100%; text-align: left; color: var(--body); font-size: .9rem }
   .conditions td,.conditions th { border-block-start: 1px solid var(--line); padding: .56rem; vertical-align: top }
   .changes { display: flex; flex-wrap: wrap; gap: .2rem; background: var(--shade); border-radius: .6rem; padding: .22rem }

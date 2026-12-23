@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { createTask, getOverview, listRuns, listTasks } from '@/api/client'
 import type { Comparison, CreateSavedTask, CreateTextTask, Overview, Remaining, Run, Task, TaskExample } from '@/api/types'
 import { CheckTarget } from '@/components/CheckTarget'
@@ -11,7 +12,7 @@ import { OverviewFilters, RunHistory, TaskHistory, type FilterProps, type Histor
 import { BackLink, Dialog, PageTitle } from '@/components/Workspace'
 import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui'
 import { stageBusy } from '@/lib/describe'
-import { showAfter } from '@/lib/focus'
+import { showTarget } from '@/lib/focus'
 import { comparisonPath, defaultFilters, runSelection, taskTitle, updatedAt } from '@/lib/history'
 import { formatTime, shortSha } from '@/lib/labels'
 import type { StreamSession, StreamState } from '@/lib/stream'
@@ -314,7 +315,10 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
               outdated={outdated} />
             <div className="column context">
               <Environments data={data} outdated={outdated} onFilter={(env) => {
-                showAfter(() => document.getElementById('runs-title'), () => setFilters({ ...defaultFilters, env }))
+                flushSync(() => setFilters({ ...defaultFilters, env }))
+                const title = document.getElementById('runs-title')
+                showTarget(title)
+                title?.scrollIntoView?.({ block: 'start' })
               }} />
               <Sample data={data} name={name} />
             </div>
