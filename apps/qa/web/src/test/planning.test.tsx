@@ -1,9 +1,9 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { Overview, Participant, Plan, Task } from '@/api/types'
 import App from '@/App'
-import { apiError, example, fakeApi, json, signedIn, type FakeApi } from '@/test/fake-api'
+import { apiError, example, examples, fakeApi, json, signedIn, type FakeApi } from '@/test/fake-api'
 
 const participant2: Participant = { id: 'prt_2', display_name: 'Участник 2', expires_at: '2026-12-25T09:59:00Z' }
 const waiting = () => example<Task>('Task', 5)
@@ -173,6 +173,24 @@ describe('задача по тексту', () => {
     expect(await screen.findByText('Шаг будет выполнен заново.')).toBeInTheDocument()
     const [body] = api.bodies(`POST /api/tasks/${task.id}/decisions`) as Record<string, unknown>[]
     expect(body).toEqual({ action: 'retry', expected_version: 3, idempotency_key: body.idempotency_key })
+  })
+
+  it('после internal_error показывает сверку, когда исход обращения признан неизвестным', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    const task = { ...waiting(), status: 'failed', step: 'plan', question: null, reason: 'internal_error', version: 3 } as Task
+    card(api, task)
+    render(<App />)
+    expect(await screen.findByText('внутренняя ошибка обработчика')).toBeInTheDocument()
+    expect(screen.getByText('Повторить шаг')).toBeInTheDocument()
+    api.on(`GET /api/tasks/${task.id}`, { ...task, reason: 'outcome_unknown', version: 4 })
+    const event = {
+      ...examples['Event[]'][0][0], event_id: 900, task_id: task.id, type: 'task_changed', object_id: task.id,
+      status: 'failed', actor: null, detail: 'outcome_unknown',
+    }
+    await act(async () => { api.stream(`/api/tasks/${task.id}/events`).send(event) })
+    expect(await screen.findByText('Сверить обращение')).toBeInTheDocument()
+    expect(screen.queryByText('Повторить шаг')).not.toBeInTheDocument()
   })
 
   it('неизвестный исход сначала требует сверки, затем разрешает повтор', async () => {

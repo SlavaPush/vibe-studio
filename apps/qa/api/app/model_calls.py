@@ -83,6 +83,21 @@ async def recover_calls(conn, task_id=None):
             if await finish(conn, call["id"], providers.Result("outcome_unknown"), "unknown"):
                 if task.version == call["task_version"] and await check_access(conn, task):
                     await fail(conn, task, "outcome_unknown")
+    unresolved = await many(conn, """
+        SELECT t.id FROM qa.tasks t JOIN qa.model_calls m ON m.task_id = t.id
+        WHERE m.state = 'unknown' AND m.reconciled_at IS NULL AND t.status = 'failed'
+          AND t.reason <> 'outcome_unknown' AND (%s::text IS NULL OR t.id = %s)
+        ORDER BY t.id
+    """, (task_id, task_id))
+    for row in unresolved:
+        async with conn.transaction():
+            task = await queries.task(conn, row["id"], lock=True)
+            if task.status == "failed" and task.reason not in ("outcome_unknown", "outcome_reconciled") and not task.cancel:
+                await conn.execute("""
+                    UPDATE qa.tasks SET version = version + 1, reason = 'outcome_unknown', updated_at = clock_timestamp()
+                    WHERE id = %s
+                """, (task.id,))
+                await actions.event(conn, None, task.id, "task_changed", task.id, "failed", "outcome_unknown")
 
 
 class Expired(Exception):

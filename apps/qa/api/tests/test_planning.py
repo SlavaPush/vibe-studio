@@ -528,6 +528,22 @@ def test_process_restart_crash_and_unknown_outcome(user, clients, db, repos, sta
     assert decide(user, checked, "retry")["status"] == "planning"
 
 
+def test_internal_error_during_call_allows_reconciliation(user, db, repos, stand, monkeypatch):
+    def broken(*_):
+        raise RuntimeError("сбой")
+
+    monkeypatch.setattr(providers, "parse", broken)
+    with planning(repos, [{"match": "Однозначный", "answers": [{"answer": plan()}]}]):
+        task = create(user, "Однозначный план", stand["version"])
+        failed = wait_for(task_of(user, task["id"]), lambda item: item["reason"] == "outcome_unknown")
+    assert failed["status"] == "failed" and calls(db, task["id"]) == [("unknown", "outcome_unknown")]
+    assert [row[0] for row in db.execute("""
+        SELECT detail FROM qa.events WHERE task_id = %s AND status = 'failed' ORDER BY seq
+    """, (task["id"],))] == ["internal_error", "outcome_unknown"]
+    decide(user, failed, "retry", 409, "outcome_unknown")
+    decide(user, failed, "reconcile", 409, "call_in_progress")
+
+
 def test_cancel_and_suspension_during_call(user, db, repos, stand):
     rules = [{"match": "отмена", "answers": [{"answer": plan(), "delay": 4}]},
              {"match": "пауза", "answers": [{"answer": plan(), "delay": 4}]}]
