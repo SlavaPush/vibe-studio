@@ -41,6 +41,7 @@ def test_normalize_rejects(path):
     [
         "apps/chat/API/main.py",
         "apps/chat/Api/x.ts",
+        "apps/chat/web/SRC/test/setup.ts",
         "apps/chat/web/src/.ENV",
         "apps/chat/WEB/package.json",
         "apps/chat/web/Package-Lock.json",
