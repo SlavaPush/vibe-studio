@@ -705,6 +705,8 @@ docker compose exec postgres psql -X -U postgres -d vibe -v ON_ERROR_STOP=1 -c "
 
 Код выхода равен нулю только для `passed`. Итог относится к одной попытке. Команда не выполняет повтор. Повторную попытку и заключение по версии выполняет очередь `./run_attempt.py queue`.
 
+Исполнитель умеет работать и с размещёнными средами. Переменные `DATABASE_URL`, `QA_STAGE_HOST`, `QA_PROD_HOST`, `QA_ROOT_CA`, `QA_EGRESS_NETWORK` и `QA_DATA_DIR` описаны в [файлах сервера](../server/README.md). Для локального стенда их не задавайте: без них действуют адреса `stage.test` и `prod.test`, сертификат `mkcert`, сеть `qa-stand_default` и каталог `infra/local`. Если заданы и `QA_RUNNER_PASSWORD`, и `DATABASE_URL`, команда завершается ошибкой.
+
 ### Файлы попытки
 
 Каждая попытка пишет в новый каталог `attempts/<идентификатор>`. Git его не отслеживает.

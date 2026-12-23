@@ -32,6 +32,17 @@ class Lease:
             raise Blocked("аренда попытки отозвана или истекла")
 
 
+def check_role(conn) -> None:
+    try:
+        roles = conn.autocommit and conn.cursor(row_factory=tuple_row).execute(
+            "SELECT session_user::text, current_user::text"
+        ).fetchone()
+    except psycopg.Error as error:
+        raise Blocked("не удалось проверить роль подключения") from error
+    if roles != ("qa_runner", "qa_runner"):
+        raise Blocked("нужно подключение qa_runner с autocommit")
+
+
 def current(conn, environment: str) -> tuple[dict, str]:
     row = conn.execute("""
         SELECT environment, version_no, commit_sha, base_sha, release_ref, url
@@ -55,7 +66,8 @@ def measure(conn, target: dict, record: dict) -> None:
 
 def save(path: Path, record: dict) -> None:
     temporary = path.with_suffix(".tmp")
-    with temporary.open("w") as file:
+    mode = 0o600 if path.name == "users.json" else 0o666
+    with open(temporary, "w", opener=lambda name, flags: os.open(name, flags, mode)) as file:
         json.dump(record, file, ensure_ascii=False, indent=2)
         file.write("\n")
         file.flush()
