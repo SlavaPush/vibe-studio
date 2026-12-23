@@ -121,10 +121,16 @@ postgresql://<роль>.<ref проекта>:<пароль>@aws-0-eu-central-1.p
 sudo install -o root -g factory -m 0640 <файл ключа> /etc/vibe/factory-app.pem && rm <файл ключа>
 ```
 
-Ключ GitHub App QA Studio устанавливается отдельной командой:
+Ключ GitHub App QA Studio передайте с Mac в домашний каталог на сервере:
 
 ```bash
-sudo install -o root -g qa-planner -m 0640 <файл ключа> /etc/vibe/qa-app.pem && rm <файл ключа>
+scp <файл ключа на Mac> <пользователь>@<адрес сервера>:qa-app.pem
+```
+
+Затем на сервере установите ключ и удалите переданную копию:
+
+```bash
+sudo install -o root -g qa-planner -m 0640 ~/qa-app.pem /etc/vibe/qa-app.pem && rm ~/qa-app.pem
 ```
 
 Файл `qa-app.pem` читает только служба `qa-planner`. Не добавляйте других пользователей в группу `qa-planner`. Переменные `QA_GITHUB_APP_ID`, `QA_GITHUB_APP_INSTALLATION_ID` и `QA_GITHUB_APP_PRIVATE_KEY_PATH` задаются только в `qa-planner.env`. Ключ читается при запуске, поэтому после его замены перезапустите `qa-planner`. Если задана только часть переменных или ключ не читается, служба завершается с ошибкой. Причина видна в журнале `qa-planner`.
