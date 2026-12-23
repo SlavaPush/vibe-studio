@@ -539,7 +539,7 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
   const live = useLive(
     async (): Promise<CardData> => {
       const [task, runs, overview] = await Promise.all([getTask(taskId), listRuns(taskId), getOverview()])
-      const [plans, tests] = task.kind === 'text' ? await Promise.all([listPlans(taskId), listTests(taskId)]) : [[], []]
+      const [plans, tests] = await Promise.all([listPlans(taskId), task.kind === 'text' ? listTests(taskId) : []])
       return { task, runs, overview, plans, tests }
     },
     {

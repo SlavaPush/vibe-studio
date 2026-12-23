@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { Attempt, Evidence, Overview, Report, Run, Task, TestRecord } from '@/api/types'
+import type { Attempt, Evidence, Overview, Plan, Report, Run, Task, TestRecord } from '@/api/types'
 import App from '@/App'
 import { runPath } from '@/lib/history'
 import { apiError, example, examples, fakeApi, json, signedIn } from '@/test/fake-api'
@@ -147,9 +147,11 @@ describe('карточка запуска', () => {
     report.analysis.human_review = false
     report.analysis.failures[0].cause = null
     api.on('GET /api/runs?task_id=tsk_1', [active])
+    api.on('GET /api/tasks/tsk_1/plans', [{ ...example<Plan>('Plan'), task_id: 'tsk_1', version: active.plan_version }])
     const user = userEvent.setup()
     render(<App />)
     const pending = await screen.findByRole('button', { name: /Выполняется/ })
+    expect(screen.getAllByRole('button', { name: /Ожидает/ })).toHaveLength(5)
     expect(screen.getByText('Попытка 1 не пройдена')).toBeVisible()
     expect(screen.getByText('Отчёт неполный. Данные обновляются по мере выполнения.')).toBeVisible()
     expect(screen.queryByText(/Второй попытки не было/)).toBeNull()
