@@ -36,14 +36,6 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 SOURCES = ("text", "answer", "catalog")
 PURPOSES = ("plan", "research", "verify", "explain")
-SUPPORTED = (
-    "Выбранная текстовая модель сохраняется после обновления вкладки.",
-    "Неотправленный текст в поле «Сообщение» сохраняется после обновления вкладки.",
-    "Новое название диалога сохраняется после переименования и обновления вкладки.",
-    "Тёмная тема сохраняется после обновления вкладки.",
-    "Список текстовых моделей совпадает с каталогом API.",
-    "Чат отвечает на одно сообщение, содержание ответа не оценивается.",
-)
 MODEL_CHOICES = {
     "model-reload": re.compile(r"\b(?:обнов|перезагру)|\bf5\b"),
     "model-session-boundary": re.compile(
@@ -100,8 +92,14 @@ PROMPT = """Ты составляешь план проверки чата vibe-
 required. Тогда question содержит один вопрос о недостающем действии или результате, options содержит от 2 до 6
 вариантов ответа из каталога и описания продукта, по одному на каждое подходящее действие, остальные массивы пусты,
 scenario_id = null. Не выбирай вариант за автора.
-Поле kind = "unsupported", если названную автором проверку нельзя выразить операциями из operations или она оценивает
-качество ответа модели. Тогда question объясняет ограничение, остальные массивы пусты, scenario_id = null.
+Проверка поддерживается, если её ключевое действие и ожидаемый результат выражает последовательность операций из
+operations над элементами из product. Готовый сценарий каталога для этого не нужен. Последовательность начинается с
+открытого чата, в который вошёл тестовый пользователь; другие экраны достигаются операциями, например нажатием
+кнопки «Выйти».
+Поле kind = "unsupported", только если названную автором проверку нельзя выразить операциями из operations или она
+оценивает качество ответа модели. Тогда question объясняет, какой операции или какого элемента не хватает, options
+содержит до 6 близких проверок, которые выразимы операциями из operations, либо пуст, остальные массивы пусты,
+scenario_id = null.
 Поле kind = "plan", если из текста и ответов автора однозначно следуют ключевое действие и ожидаемый результат. Тогда
 question = null и options пуст. criteria содержит от 1 до 5 критериев с уникальными id из строчных латинских букв,
 цифр, - и _. source равен text, answer или catalog. Критерий содержит только условия из текста и ответов автора и из
@@ -131,12 +129,10 @@ def plain(value, limit=TEXT_LIMIT):
 
 
 def compose(kind, text, options):
-    lines = [text, ""]
-    if kind == "question":
-        lines += ["Варианты ответа:", *(f"- {option}" for option in options)]
-    else:
-        lines += ["Доступные проверки:", *(f"- {option}" for option in SUPPORTED)]
-    return "\n".join(lines)
+    if not options:
+        return text
+    title = "Варианты ответа:" if kind == "question" else "Близкие проверки, которые можно выполнить:"
+    return "\n".join([text, "", title, *(f"- {option}" for option in options)])
 
 
 def mentions(text, groups):
@@ -226,6 +222,7 @@ def dialog(task, plans):
 
 
 def request_data(task, changes, required, candidates, plans):
+    from app.generator import OPERATIONS
     history = changes["history"]
     return {
         "task": task.text,
@@ -239,7 +236,7 @@ def request_data(task, changes, required, candidates, plans):
                     for item in changes["catalog"]["scenarios"]],
         "required": required,
         "candidates": sorted(candidates),
-        "operations": list(SUPPORTED),
+        "operations": list(OPERATIONS),
         "product": changes["product"],
     }
 

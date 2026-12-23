@@ -21,7 +21,8 @@ from access.tests import test_registry as registry
 from apps.qa.changes.reader import CHAT, TESTS, Repositories
 from apps.qa.changes.rules import RULES_SHA
 from apps.qa.changes.tests.test_reader import catalog, commit_files, git, init, scenario
-from app import model_calls, planner, providers
+from apps.qa.runner import protocol
+from app import generator, model_calls, planner, providers
 from conftest import ROOT, add_scenario
 
 COVERAGE = {
@@ -48,7 +49,7 @@ QUESTION = {
 }
 UNSUPPORTED = {
     "kind": "unsupported", "question": "QA Studio не оценивает качество ответов чата.",
-    "options": [], "scenario_id": None, "criteria": [], "data": [], "additions": [],
+    "options": ["Чат отвечает на одно сообщение."], "scenario_id": None, "criteria": [], "data": [], "additions": [],
 }
 
 
@@ -274,6 +275,14 @@ def test_question_answer_plan_and_approval(user, clients, db, repos, stand):
     assert outside["blocks_if_missing"][:2] == ["smoke", second["id"]]
 
 
+def test_planner_receives_runner_operations():
+    changes = {"history": None, "target": {"environment": "stage"}, "diff_known": False, "diff_reason": None,
+               "paths": [], "catalog": {"scenarios": []}, "product": ""}
+    data = planner.request_data(SimpleNamespace(text="Задача", history=[]), changes, [], set(), {})
+    assert data["operations"] == list(generator.OPERATIONS)
+    assert all(any(item.startswith(f"{action}:") for item in data["operations"]) for action in protocol.ACTIONS)
+
+
 def test_unsupported_revision_and_competing_decisions(user, clients, db, repos, stand):
     rules = [
         {"match": "убери smoke", "answers": [{"answer": plan()}]},
@@ -285,8 +294,10 @@ def test_unsupported_revision_and_competing_decisions(user, clients, db, repos, 
         refused = create(user, text, stand["version"])
         refused = wait_for(task_of(user, refused["id"]), settled)
         assert refused["status"] == "needs_input" and refused["text"] == text
-        assert refused["question"].startswith(UNSUPPORTED["question"]) and "Доступные проверки:" in refused["question"]
-        assert all(item in refused["question"] for item in planner.SUPPORTED)
+        assert refused["question"] == (
+            f"{UNSUPPORTED['question']}\n\nБлизкие проверки, которые можно выполнить:\n- {UNSUPPORTED['options'][0]}"
+        )
+        assert planner.compose("unsupported", UNSUPPORTED["question"], []) == UNSUPPORTED["question"]
         assert user.request("GET", f"/api/tasks/{refused['id']}/plans") == []
         contested = create(user, "Модель 2 после обновления вкладки при одновременных решениях", stand["version"])
         task = create(user, "Выбрать Модель 2 и обновить вкладку", stand["version"])
