@@ -1,0 +1,298 @@
+# Сервер фабрики и QA Studio
+
+Каталог содержит файлы для одного сервера Ubuntu 24.04. На сервере работают API фабрики, три процесса QA Studio и Caddy. Обе панели открываются на одном домене: `/factory/` и `/qa/`. Вход общий. Чаты работают на Render, PostgreSQL находится в Supabase.
+
+| Файл | Назначение |
+|---|---|
+| `Caddyfile` | Маршруты панелей и сертификат Let's Encrypt |
+| `systemd/` | Четыре службы, обновление копий репозиториев и дополнение к службе `caddy` |
+| `env/` | Образцы файлов окружения |
+| `deploy.sh` | Установка версии, обновление и возврат |
+| `active.py` | Поиск незавершённой работы. Его вызывает `deploy.sh` |
+
+Скрипт `deploy.sh` не меняет брандмауэр, не создаёт пользователей и не записывает секреты.
+
+Команды на сервере выполняются в `bash` от пользователя `deploy`, если не указано другое.
+
+## Службы и права
+
+| Служба | Пользователь | Группа `docker` | Порт | Куда может писать |
+|---|---|---|---|---|
+| `factory-api` | `factory` | Да | `127.0.0.1:8001` | `/var/lib/vibe/factory` |
+| `qa-api` | `qa-api` | Нет | `127.0.0.1:8003` | Только временные файлы |
+| `qa-planner` | `qa-planner` | Нет | Нет | Только временные файлы |
+| `qa-runner` | `qa-runner` | Да | Нет | `/var/lib/vibe/qa` |
+| `qa-repos.timer` | `qa-planner` | Нет | Нет | `/var/lib/vibe/repos` |
+
+- Пользователь `deploy` имеет `sudo` и состоит в группе `docker`. Он собирает код и образы.
+- Группа `docker` даёт права уровня `root`. Разделение пользователей не защищает от взлома `factory-api` или `qa-runner`.
+- Служба `qa-api` получает дополнительную группу `qa-runner`, чтобы читать доказательства. Поэтому группе `qa-runner` нельзя открывать файлы с секретами.
+- Файлы `/etc/vibe/*.env` читает systemd от имени `root` до запуска службы. Владелец файлов `root:root`, права `0600`. При других правах на файлы служб `deploy.sh` завершается ошибкой.
+
+| Каталог | Владелец | Права | Содержимое |
+|---|---|---|---|
+| `/opt/vibe` | `deploy:deploy` | `0755` | `vibe-studio`, `vibe-chat-e2e`, Python и журнал `deploys.log` |
+| `/etc/vibe` | `root:root` | `0755` | Файлы окружения, ключ GitHub App, сертификат Supabase |
+| `/var/lib/vibe/factory` | `factory:factory` | `0700` | Базы SQLite, рабочая область, отчёты |
+| `/var/lib/vibe/qa` | `qa-runner:qa-runner` | `0750` | Попытки и исследования, после `S-1` |
+| `/var/lib/vibe/repos` | `qa-planner:qa-planner` | `0750` | Копии `vibe-chat-app` и `vibe-chat-e2e` |
+
+Обработчик планирования читает commit чата из локальной копии. Если commit в ней нет, задача получает состояние `failed`. Поэтому таймер `qa-repos.timer` обновляет копии каждую минуту. Копии должны принадлежать `qa-planner`: Git отказывается читать репозиторий другого пользователя.
+
+## Первая установка
+
+До начала нужны:
+
+- пользователи и каталоги из таблиц выше;
+- Docker Engine не ниже 28.0, Caddy, Git, Node.js 24 в `/usr/bin/node`, `uv`, `curl` и клиент PostgreSQL 17;
+- закрытые для всех, кроме владельца, порты 22 и 443;
+- запись A домена с адресом сервера.
+
+Пакет Caddy запускает службу сразу после установки. Остановите её до выпуска сертификата:
+
+```bash
+sudo systemctl disable --now caddy
+```
+
+### 1. Получить код
+
+```bash
+git clone https://github.com/SlavaPush/vibe-studio.git /opt/vibe/vibe-studio
+```
+
+```bash
+git clone https://github.com/SlavaPush/vibe-chat-e2e.git /opt/vibe/vibe-chat-e2e
+```
+
+```bash
+sudo -u qa-planner git clone https://github.com/SlavaPush/vibe-chat-app.git /var/lib/vibe/repos/vibe-chat-app
+```
+
+```bash
+sudo -u qa-planner git clone https://github.com/SlavaPush/vibe-chat-e2e.git /var/lib/vibe/repos/vibe-chat-e2e
+```
+
+Переключите `/opt/vibe/vibe-studio` на commit, который содержит `infra/server`. Команды ниже выполняются из этого каталога.
+
+```bash
+cd /opt/vibe/vibe-studio && git switch --detach <SHA vibe-studio>
+```
+
+### 2. Создать файлы окружения
+
+Команда перезаписывает файлы. Выполняйте её только при первой установке.
+
+```bash
+for name in caddy factory qa-api qa-planner qa-runner; do sudo install -m 0600 "infra/server/env/$name.env.example" "/etc/vibe/$name.env"; done
+```
+
+Скопировать открытый сертификат Supabase:
+
+```bash
+sudo install -m 0644 /var/lib/vibe/repos/vibe-chat-app/apps/chat/infra/prod-ca-2021.crt /etc/vibe/prod-ca-2021.crt
+```
+
+Секреты вводит только владелец. Не отправляйте их в переписку и не передавайте в аргументах команд. Для каждого файла выполните `sudoedit`, например:
+
+```bash
+sudoedit /etc/vibe/factory.env
+```
+
+| Файл | Секреты |
+|---|---|
+| `factory.env` | `FACTORY_REGISTRY_URL`, `RENDER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` |
+| `qa-api.env` | `DATABASE_URL` с ролью `qa_api` |
+| `qa-planner.env` | `DATABASE_URL` с ролью `qa_runner`, `QA_ANTHROPIC_API_KEY`, `QA_OPENAI_API_KEY` |
+| `qa-runner.env` | `DATABASE_URL` с ролью `qa_runner`, после `S-1` |
+| `factory-app.pem` | Закрытый ключ GitHub App фабрики |
+
+Форма строки подключения:
+
+```text
+postgresql://<роль>.<ref проекта>:<пароль>@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=/etc/vibe/prod-ca-2021.crt
+```
+
+Нужен порт `5432`. Обработчик и исполнитель держат блокировки базы в течение всего сеанса, порт `6543` для этого не подходит.
+
+Ключ GitHub App владелец передаёт через `scp` и устанавливает командой:
+
+```bash
+sudo install -o root -g factory -m 0640 <файл ключа> /etc/vibe/factory-app.pem && rm <файл ключа>
+```
+
+### 3. Подготовить сеть исполнителя
+
+```bash
+docker network inspect qa-egress >/dev/null 2>&1 || docker network create -o com.docker.network.bridge.enable_icc=false qa-egress
+```
+
+### 4. Собрать версию
+
+Если миграции уже применены с Mac, выполните:
+
+```bash
+infra/server/deploy.sh --migrations-applied <SHA vibe-studio> <SHA vibe-chat-e2e>
+```
+
+Чтобы применить миграции с сервера, используйте параметр `--migrate`. Скрипт выполняет миграции реестра и QA Studio в одной транзакции. Пароль роли `postgres` запрашивает `psql`, на сервере он не сохраняется. Роли, схемы и строки `access.applications` должны существовать.
+
+```bash
+infra/server/deploy.sh --migrate 'postgresql://postgres.<ref проекта>@aws-0-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=verify-full&sslrootcert=/etc/vibe/prod-ca-2021.crt' <SHA vibe-studio> <SHA vibe-chat-e2e>
+```
+
+Скрипт устанавливает службы, но не включает их. При следующих вызовах он останавливает и запускает только включённые службы.
+
+### 5. Получить сертификат
+
+Порт 80 нужен для выпуска и каждого продления сертификата. Через порт 80 Caddy отвечает только на проверку Let's Encrypt и перенаправляет остальные запросы на HTTPS. Порт 443 остаётся закрытым, поэтому панели посторонним недоступны.
+
+1. Для пробного выпуска задайте в `/etc/vibe/caddy.env` переменную `ACME_CA` со значением из образца. Так ошибка настройки не израсходует лимит рабочих сертификатов.
+2. Владелец временно открывает порт 80 для всех в панели Timeweb и в UFW:
+
+   ```bash
+   sudo ufw allow 80/tcp
+   ```
+
+3. Запустите Caddy и дождитесь в журнале строки `certificate obtained successfully`:
+
+   ```bash
+   sudo systemctl enable --now caddy
+   ```
+
+   ```bash
+   sudo journalctl -u caddy -f
+   ```
+
+4. Удалите `ACME_CA` из файла и перезапустите Caddy. Снова дождитесь строки о получении сертификата:
+
+   ```bash
+   sudo systemctl restart caddy
+   ```
+
+5. Закройте порт 80 в UFW и в панели Timeweb:
+
+   ```bash
+   sudo ufw delete allow 80/tcp
+   ```
+
+Caddy начинает продление, когда остаётся примерно треть срока сертификата. К этому времени снова откройте порт 80 и перезапустите Caddy. Срок действия показывает команда:
+
+```bash
+openssl s_client -connect 127.0.0.1:443 -servername <домен> </dev/null 2>/dev/null | openssl x509 -noout -enddate
+```
+
+После изменения `Caddyfile` или `caddy.env` используйте `restart`. Команда `reload` не работает: интерфейс управления Caddy выключен.
+
+### 6. Запустить службы
+
+1. Убедитесь, что фабрика на Mac не работает с тем же репозиторием GitHub.
+2. Запустите API и обновление копий:
+
+   ```bash
+   sudo systemctl enable --now qa-api qa-repos.timer
+   ```
+
+3. После `S-1` запишите каталог тестов и измерьте обе среды. Функция запускает команду исполнителя с его окружением и не выводит секреты:
+
+   ```bash
+   runner() { sudo systemd-run --quiet --pipe --wait --collect --uid=qa-runner -p EnvironmentFile=/etc/vibe/qa-runner.env -p WorkingDirectory=/opt/vibe/vibe-studio /opt/vibe/vibe-studio/apps/qa/api/.venv/bin/python -B infra/local/run_attempt.py "$@"; }
+   ```
+
+   ```bash
+   runner catalog --test-sha <SHA vibe-chat-e2e>
+   ```
+
+   ```bash
+   runner stage --test-sha <SHA vibe-chat-e2e>
+   ```
+
+   ```bash
+   runner prod --test-sha <SHA vibe-chat-e2e>
+   ```
+
+4. Запустите обработчик и фабрику:
+
+   ```bash
+   sudo systemctl enable --now qa-planner factory-api
+   ```
+
+5. После `S-1` запустите исполнитель. До этого он подключается только к базе локального стенда:
+
+   ```bash
+   sudo systemctl enable --now qa-runner
+   ```
+
+## Проверка
+
+1. Состояние служб:
+
+   ```bash
+   systemctl status factory-api qa-api qa-planner qa-runner qa-repos.timer caddy --no-pager
+   ```
+
+2. Ответы через Caddy. Ожидаются `200`, `401`, `200`, `200`:
+
+   ```bash
+   for path in qa/ qa/api/me factory/ factory/api/health; do curl -s -o /dev/null -w "%{http_code} $path\n" "https://<домен>/$path"; done
+   ```
+
+3. В браузере войдите в одну панель и откройте другую: второй вход не требуется. Измените задачу и убедитесь, что панель обновилась без перезагрузки страницы. После выхода обе панели требуют вход.
+4. В ответах `/factory/api/release-queue` и `/factory/api/prod-releases` поле `configuration_error` пустое.
+5. Служба `qa-api` не читает чужие секреты и не имеет доступа к Docker. Обе команды должны завершиться ошибкой `Permission denied`:
+
+   ```bash
+   sudo -u qa-api cat /etc/vibe/factory.env /etc/vibe/qa-planner.env /etc/vibe/qa-runner.env /etc/vibe/factory-app.pem
+   ```
+
+   ```bash
+   sudo -u qa-api curl -sS --unix-socket /run/docker.sock http://localhost/version
+   ```
+
+6. С компьютера с другим внешним адресом проверьте, что порты закрыты, в том числе по IPv6. Docker может обходить правила UFW, поэтому проверка с самого сервера недостаточна.
+7. Перезагрузите сервер и повторите пункты 1 и 2.
+
+Журнал службы:
+
+```bash
+sudo journalctl -u factory-api -n 100 --no-pager
+```
+
+## Обновление
+
+1. Сделайте копию данных. Команды копирования готовит задача `S-5`.
+2. Запишите текущие SHA из последней строки `/opt/vibe/deploys.log`.
+3. Запустите обновление:
+
+   ```bash
+   infra/server/deploy.sh <SHA vibe-studio> <SHA vibe-chat-e2e>
+   ```
+
+Скрипт выполняет действия в таком порядке:
+
+1. Проверяет права на файлы, рабочие копии и наличие обоих commit. Недостающие commit загружает из GitHub.
+2. Сравнивает миграции. Если они отличаются, требует `--migrate` или `--migrations-applied`.
+3. Ищет незавершённую работу фабрики и QA Studio. Если она есть, выводит список и завершается без изменений.
+4. Останавливает включённые службы, переключает код, обновляет зависимости, панели и образы.
+5. Применяет миграции, если указан `--migrate`.
+6. Устанавливает службы и `Caddyfile`, записывает каталог тестов, запускает службы и проверяет их ответы.
+7. Добавляет SHA и идентификаторы образов в `/opt/vibe/deploys.log`.
+
+Во время сборки панели недоступны.
+
+Незавершённой считается и операция с неизвестным исходом. Сначала сверьте её состояние в GitHub, Render или у провайдера модели. Параметр `--force` отключает проверку. Используйте его, только если перезапуск безопасен. До появления клиента GitHub App (`S-3`) публикации QA Studio остаются в состоянии `requested` и тоже останавливают обновление.
+
+Скрипт не проверяет задачи, которые ждут решения человека, слота или проверок GitHub. Перезапуск их не прерывает.
+
+## Возврат
+
+Укажите прежние SHA из `/opt/vibe/deploys.log`:
+
+```bash
+infra/server/deploy.sh <прежний SHA vibe-studio> <прежний SHA vibe-chat-e2e>
+```
+
+Если обновление остановилось после остановки служб, скрипт выводит готовую команду возврата.
+
+Возврат кода не отменяет миграции PostgreSQL и изменения схемы SQLite фабрики. Если миграции отличаются, сначала убедитесь, что прежний код работает с новой схемой, затем добавьте `--migrations-applied`. Если код несовместим, восстановите данные из копии.
+
+Скрипт запускается из текущей рабочей копии. Возвращаться можно только к commit, который содержит `infra/server`.

@@ -1,0 +1,19 @@
+[Unit]
+Description=QA Studio repository copies update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=qa-planner
+Group=qa-planner
+Environment=HOME=/var/lib/vibe/repos
+Environment=GIT_TERMINAL_PROMPT=0
+ExecStart=/usr/bin/git -C /var/lib/vibe/repos/vibe-chat-app fetch --quiet origin
+ExecStart=/usr/bin/git -C /var/lib/vibe/repos/vibe-chat-e2e fetch --quiet origin
+TimeoutStartSec=120
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vibe/repos
