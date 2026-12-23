@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
-from apps.qa.runner import attempt, catalog, checks, registry, sandbox, worker
+from apps.qa.runner import attempt, catalog, checks, registry, research, sandbox, worker
 from infra.local import run_attempt
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -108,6 +108,23 @@ class Connection(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn("sslmode=verify-full", done.stderr)
             self.assertNotIn("secret-value", done.stdout + done.stderr)
+
+    def test_transaction_pooler_refused(self):
+        for port in (":6543", ":5432,other.example.com:6543"):
+            url = URL.replace(":5432", port) + "?sslmode=verify-full"
+            with self.subTest(port):
+                done = launch("infra/local/run_attempt.py", "recover", DATABASE_URL=url)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("порт 6543 (transaction pooler)", done.stderr)
+                self.assertNotIn("secret-value", done.stdout + done.stderr)
+
+    def test_research_role(self):
+        conn = MagicMock(autocommit=True)
+        conn.cursor.return_value.execute.return_value.fetchone.return_value = ("postgres", "qa_runner")
+        with self.assertRaisesRegex(checks.Blocked, "нужно подключение qa_runner"):
+            research.begin(conn, "tsk_x")
+        conn.transaction.assert_not_called()
+        conn.execute.assert_not_called()
 
     def test_one_source(self):
         for settings in ({}, {"DATABASE_URL": URL, "QA_RUNNER_PASSWORD": "secret-value"}):

@@ -43,11 +43,13 @@ def connection_options(url: str | None, password: str | None) -> dict:
     if password:
         return options | dict(host="127.0.0.1", port=5432, dbname="vibe", user="qa_runner", password=password)
     try:
-        verified = conninfo_to_dict(url).get("sslmode") == "verify-full"
+        params = conninfo_to_dict(url)
     except psycopg.ProgrammingError:
-        verified = False
-    if not verified:
+        params = {}
+    if params.get("sslmode") != "verify-full":
         raise Blocked("DATABASE_URL должна быть строкой подключения с sslmode=verify-full")
+    if "6543" in str(params.get("port", "")).split(","):
+        raise Blocked("DATABASE_URL: порт 6543 (transaction pooler) не сохраняет блокировки сеанса, укажите порт 5432")
     return options | dict(conninfo=url)
 
 
