@@ -5,12 +5,17 @@ import re
 import secrets
 import tarfile
 import tempfile
+import threading
+import time
 import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from access import passwords
-from apps.qa.runner import attempt, catalog, checks, registry, sandbox
+from apps.qa.runner import attempt, catalog, checks, files, queue, registry, sandbox, verdict
 
 ROOT = Path(__file__).resolve().parents[4]
 SHA = "a" * 40
@@ -198,3 +203,106 @@ class Inputs(unittest.TestCase):
                 with patch.object(registry, "current", return_value=row):
                     self.assertEqual(attempt.run_attempt(conn, **REQUEST)[0]["result"], expected)
                 read.assert_not_called()
+
+
+class Clock:
+    def __init__(self):
+        self.value = 0
+
+    def monotonic(self):
+        return self.value
+
+    def sleep(self, seconds):
+        self.value += seconds
+
+
+class Sleeping:
+    def __init__(self, clock, ready_at):
+        self.clock = clock
+        self.ready_at = ready_at
+        self.requests = []
+
+    def open(self, url, timeout):
+        self.requests.append((url, timeout))
+        if self.clock.value >= self.ready_at:
+            return io.BytesIO(b'{"status":"ok"}')
+        if len(self.requests) == 1:
+            return io.BytesIO(b"<html>Loading</html>")
+        if len(self.requests) == 2:
+            raise urllib.error.HTTPError(url, 503, "Unavailable", {}, None)
+        self.clock.sleep(timeout)
+        raise TimeoutError("timed out")
+
+
+class Wake(unittest.TestCase):
+    def wake(self, ready_at, tick=None):
+        clock, ticks = Clock(), []
+        opener = Sleeping(clock, ready_at)
+        with patch.object(checks, "time", clock):
+            awake = checks.wake(opener, "https://stage.test", tick or (lambda: ticks.append(clock.value)))
+        return awake, clock.value, ticks, opener
+
+    def test_starts_after_a_minute(self):
+        awake, elapsed, ticks, opener = self.wake(60)
+        self.assertTrue(awake)
+        self.assertLess(elapsed, 70)
+        self.assertLess(max(after - before for before, after in zip(ticks, ticks[1:])), 15)
+        self.assertEqual(set(opener.requests), {("https://stage.test/healthz", checks.VERSION_TIMEOUT)})
+
+    def test_wait_is_limited(self):
+        awake, elapsed, _, _ = self.wake(float("inf"))
+        self.assertFalse(awake)
+        self.assertGreaterEqual(elapsed, checks.WAKE_LIMIT)
+        self.assertLess(elapsed, checks.WAKE_LIMIT + 10)
+        self.assertEqual((checks.WAKE_LIMIT, sandbox.TIME_LIMIT), (120, 300))
+
+    def test_stop_ends_wait(self):
+        with self.assertRaises(checks.Blocked):
+            self.wake(float("inf"), Mock(side_effect=[None, None, checks.Blocked("запуск прерван")]))
+
+    def attempt(self, ready_after, limit):
+        started = time.monotonic()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                ready = time.monotonic() - started >= ready_after
+                body = {"/healthz": {"status": "ok"}, "/api/version": {"commit": SHA, "instance": "one"}}[self.path]
+                self.send_response(200 if ready else 503)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        opener, address = urllib.request.build_opener(), f"http://127.0.0.1:{server.server_port}"
+        remote = Mock()
+        remote.open = lambda url, timeout: opener.open(url.replace("https://stage.test", address), timeout=timeout)
+        conn = MagicMock(autocommit=True)
+        conn.cursor.return_value.execute.return_value.fetchone.return_value = ("qa_runner", "qa_runner")
+        with tempfile.TemporaryDirectory() as root, patch.object(attempt, "ATTEMPTS", Path(root)), \
+                patch.object(sandbox, "cleanup", return_value=[]), patch.object(attempt, "make_opener", return_value=remote), \
+                patch.object(registry, "current", return_value=(TARGET, "https://stage.test")), \
+                patch.object(registry, "measure") as measure, patch.object(checks, "WAKE_LIMIT", limit), \
+                patch.object(checks, "WAKE_INTERVAL", 0.1), \
+                patch.object(sandbox, "find_image", side_effect=checks.Blocked("образ выбран")) as image:
+            data = attempt.run_attempt(conn, **REQUEST)[0]
+        return data, [call.args[2] for call in measure.call_args_list], image
+
+    def test_sleeping_environment_is_not_recorded_as_unconfirmed(self):
+        data, measured, image = self.attempt(0.5, 10)
+        image.assert_called_once()
+        self.assertEqual([record.get("commit") for record in measured], [SHA, SHA])
+        self.assertEqual([item["reason"] for item in data["reasons"]], ["образ выбран"])
+
+    def test_unavailable_environment_is_blocked(self):
+        data, measured, image = self.attempt(float("inf"), 0.3)
+        image.assert_not_called()
+        self.assertEqual([record["phase"] for record in measured], ["before"])
+        self.assertIn("error", measured[0])
+        result, reasons = queue.summary(data | {"problems": []}, files.observations(data), False, SHA)
+        self.assertEqual((result, reasons), ("blocked", [verdict.UNAVAILABLE, verdict.UNCONFIRMED]))
+        self.assertTrue(verdict.stops({"result": result, "reasons": [verdict.UNAVAILABLE]}))

@@ -6,6 +6,7 @@ REGISTRY_CHANGED = "Изменилась запись среды в реестр
 INSTANCE_CHANGED = "Изменился instance среды."
 COMMIT_CHANGED = "Версия среды отличается от ожидаемой."
 UNCONFIRMED = "Не удалось подтвердить версию среды."
+UNAVAILABLE = "Среда не подтвердила готовность за 2 минуты ожидания."
 EMPTY = "Набор обязательных сценариев пуст."
 DIFFERENT_RESULTS = "Попытки дали разные результаты."
 DIFFERENT_FAILURES = "Попытки завершились разными нарушениями."
@@ -41,7 +42,7 @@ def version(observations, expected):
 
 
 def stops(attempt):
-    return attempt["result"] == "stale" or UNCONFIRMED in attempt["reasons"]
+    return attempt["result"] == "stale" or not {UNCONFIRMED, UNAVAILABLE}.isdisjoint(attempt["reasons"])
 
 
 def retry_allowed(scenario, attempt):

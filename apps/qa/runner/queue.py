@@ -248,6 +248,8 @@ def summary(data, observations, stopping, expected):
     reasons = list(data.get("problems", []))
     if data.get("registry_changed"):
         reasons.append(verdict.REGISTRY_CHANGED)
+    if data.get("unavailable"):
+        reasons.append(verdict.UNAVAILABLE)
     stale, unconfirmed = verdict.version(observations + data.get("reported_versions", []), expected)
     if stale:
         result = "stale"

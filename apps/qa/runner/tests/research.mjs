@@ -159,6 +159,8 @@ for (const [name, port] of [['stage', 8443], ['prod', 8444]]) {
       res.writeHead(302, { location: 'https://prod.test/' }).end()
     } else if (path === '/api/version') {
       send(res, 200, { version: name, instance: name, commit: process.env.CHAT_SHA })
+    } else if (path === '/healthz') {
+      send(res, 200, { status: 'ok' })
     } else if (path === '/api/session' && req.method === 'POST' && req.headers.origin === 'https://' + host) {
       const body = JSON.parse(await read(req))
       if (!/^test-[a-f0-9]{16}$/.test(body.login)) return send(res, 401, {})

@@ -15,8 +15,8 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from access.tests import test_registry as db
-from apps.qa.runner import attempt, catalog, checks, protocol, registry, research, sandbox, worker
-from apps.qa.runner.tests.test_docker import CHAT_SHA, ROOT, DockerCase, docker, port, tagged
+from apps.qa.runner import attempt, catalog, checks, protocol, registry, research, sandbox, verdict, worker
+from apps.qa.runner.tests.test_docker import Asleep, CHAT_SHA, ROOT, DockerCase, docker, port, tagged, waker
 from infra.local import run_attempt
 
 DIALOGS = {"role": "navigation", "name": "Диалоги"}
@@ -129,7 +129,7 @@ class ResearchCase(DockerCase):
         def read(opener, url, phase):
             return checks.read_version(opener, cls.addresses[url], phase)
 
-        cls.enterClassContext(patch.object(research, "read_version", read))
+        cls.enterClassContext(patch.multiple(research, read_version=read, wake=waker(cls.addresses)))
         login, account = db.create_participant(display_name="Автор")
         cls.addClassCleanup(db.set_state, login, "revoke")
         cls.profile = "prt_" + secrets.token_hex(8)
@@ -755,6 +755,7 @@ def serve():
     addresses = config["addresses"]
     attempt.read_version = research.read_version = (
         lambda opener, url, phase: checks.read_version(opener, addresses[url], phase))
+    attempt.wake = research.wake = waker(addresses)
     connect = psycopg.connect
     with patch.object(psycopg, "connect", lambda **kwargs: connect(**(kwargs | {"port": config["port"]}))):
         sys.exit(run_attempt.main())
@@ -876,6 +877,16 @@ class Versions(ResearchCase):
                 start.assert_not_called()
                 self.assertEqual(done["outcome"], outcome)
                 self.assertFalse(done["result"]["browser_started"])
+
+    def test_sleeping_environment(self):
+        real = research.wake
+        with patch.object(research, "wake", lambda opener, url, tick: real(Asleep(opener, 20), url, tick)):
+            done = self.explore([OPEN])
+        self.assertEqual((done["outcome"], done["reasons"]), ("done", []))
+        with patch.object(research, "wake", lambda opener, url, tick: real(Asleep(opener, 60), url, tick)), \
+                patch.object(checks, "WAKE_LIMIT", 0), patch.object(sandbox, "start_proxy", side_effect=AssertionError):
+            done = self.explore([OPEN])
+        self.assertEqual((done["outcome"], done["reasons"]), ("blocked", [verdict.UNAVAILABLE]))
 
     def test_image_without_program(self):
         task = self.task()
