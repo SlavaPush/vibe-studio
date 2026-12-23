@@ -514,7 +514,10 @@ def test_process_restart_crash_and_unknown_outcome(user, clients, db, repos, sta
         assert 0 < int(early.headers["Retry-After"]) <= 180
     decide(user, failed, "retry", 409, "outcome_unknown")
     db.execute("SET session_replication_role = replica")
-    db.execute("UPDATE qa.model_calls SET created_at = created_at - interval '181 seconds' WHERE task_id = %s", (slow["id"],))
+    age = "UPDATE qa.model_calls SET created_at = clock_timestamp() - make_interval(secs => %s) WHERE task_id = %s"
+    db.execute(age, (165, slow["id"]))
+    decide(user, failed, "reconcile", 409, "call_in_progress")
+    db.execute(age, (181, slow["id"]))
     db.execute("RESET session_replication_role")
     decide(clients().login(), failed, "reconcile", 403, "forbidden_not_owner")
     decide(user, failed, "retry", 409, "outcome_unknown")
