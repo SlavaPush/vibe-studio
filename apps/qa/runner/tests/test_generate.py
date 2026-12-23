@@ -106,7 +106,8 @@ class Structure(unittest.TestCase):
         self.rejected("auto_selected", [*model[:2], dict(model[2], option="Авто"), dict(model[3], expected="Авто"),
                                           model[4], dict(model[5], expected="Авто")])
         self.rejected("value_set_after_reload", [*model[:5], model[2], model[5]])
-        self.rejected("value_not_set", [*model[:5], dict(model[5], expected="Авто")])
+        self.rejected("value_not_set", [*model[:5], dict(model[5], expected="Авто")], scenario="model-reload")
+        self.rejected("value_not_set", [*model[:5], dict(model[5], expected="Другая модель")])
         self.rejected("not_checked_before_reload", [model[0], model[1], model[2], model[4], model[5]])
         self.rejected("persisted_value_unchecked", [*model[:5], {"action": "hidden", "target": {"role": "heading",
                       "name": "Вход в vibe-chat"}, "criterion": "c1"}])
@@ -118,6 +119,42 @@ class Structure(unittest.TestCase):
             {"action": "text", "target": language, "expected": "English", "criterion": "c1"}])
         self.rejected("reload_missing", model[:4], plan_for(model[:4], requirement="Сохраняется после обновления страницы"))
         self.rejected("no_assertion_after_action", [*model[:4], model[4]])
+
+    def test_persistence_rules_follow_plan(self):
+        dialog = {"role": "button", "name": "Новый диалог"}
+        listed = {"action": "visible", "target": dict(dialog, scope=[{"role": "list"}]), "criterion": "c1"}
+        create, reload = {"action": "click", "target": dialog}, {"action": "reload"}
+        created = [{"action": "open"}, create, listed, reload, listed]
+        plan = dict(plan_for(created), data={"name": "Новый диалог"})
+        self.check(created, plan)
+        self.rejected("value_not_set", created, plan, "model-reload")
+        self.rejected("not_checked_before_reload", [*created[:2], *created[3:]], plan)
+        self.rejected("value_unchanged", [created[0], listed, *created[1:]], plan)
+        self.rejected("no_assertion_after_action", created[:4], plan)
+
+        model = EXAMPLES[0]["steps"][:6]
+        reset = [model[0], *model[2:5], dict(model[5], expected="Авто")]
+        self.check(reset)
+        self.rejected("value_not_set", reset, scenario="model-reload")
+        self.rejected("value_not_set", [*reset[:2], *reset[3:]])
+
+        about = {"role": "heading", "name": "О приложении"}
+        window = [{"action": "open"}, {"action": "click", "target": {"role": "button", "name": "О приложении"}},
+                  {"action": "visible", "target": about, "criterion": "c1"}, reload,
+                  {"action": "hidden", "target": about, "criterion": "c1"}]
+        self.check(window)
+        self.rejected("persisted_value_unchecked", [*window[:2], *window[3:]])
+
+    def test_each_criterion_is_checked_after_its_action(self):
+        about = {"role": "heading", "name": "О приложении"}
+        steps = [{"action": "open"}, {"action": "click", "target": {"role": "button", "name": "О приложении"}},
+                 {"action": "visible", "target": about, "criterion": "c1"},
+                 {"action": "click", "target": {"role": "button", "name": "Закрыть"}},
+                 {"action": "hidden", "target": about, "criterion": "c2"}]
+        self.check(steps)
+        self.rejected("no_assertion_after_action", [steps[0], steps[2], steps[1], *steps[3:]])
+        self.rejected("no_assertion_after_action", steps[:4], plan_for(steps, criteria=["c1"]))
+        self.rejected("criterion_unchecked", [*steps[:2], *steps[3:]], plan_for(steps))
 
     def test_initial_value_is_trusted_only_when_observed(self):
         model = EXAMPLES[0]["steps"][:6]
