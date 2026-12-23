@@ -334,7 +334,9 @@ def test_public_texts_keep_private_data_in_factory(e2e, factory, monkeypatch):
         "acceptance_criteria": [f"Заметка сохраняется {CONTROL['criterion']}"],
         "plan": [f"apps/chat/api/app/notes.py: модуль заметок {CONTROL['plan']}"],
     }
-    finding = {"blocking": False, "criterion": None, "file": None, "line": None, "text": CONTROL["critic"]}
+    finding = {
+        "blocking": False, "criterion": None, "file": None, "line": None, "text": CONTROL["critic"], "reproduction": None,
+    }
     e2e.gateway.handlers.update(
         supervisor=lambda call: spec_answer(call) | spec,
         developer=lambda call: server_answer(call) | {"summary": CONTROL["developer"]},
