@@ -2,14 +2,7 @@
 set -euo pipefail
 umask 022
 
-ROOT=/opt/vibe
-STUDIO=$ROOT/vibe-studio
-TESTS=$ROOT/vibe-chat-e2e
-SERVER=$STUDIO/infra/server
-QA_PYTHON=$STUDIO/apps/qa/api/.venv/bin/python
-FACTORY_PYTHON=$STUDIO/apps/factory/api/.venv/bin/python
-FACTORY_DATABASE=/var/lib/vibe/factory/factory.sqlite
-LOG=$ROOT/deploys.log
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 MIGRATIONS=(access/migrations apps/qa/api/migrations)
 export UV_PYTHON_INSTALL_DIR=$ROOT/python
 
@@ -29,45 +22,12 @@ usage() {
 EOF
 }
 
-log() {
-  printf '\n==> %s\n' "$*"
-}
-
-fail() {
-  printf 'Ошибка: %s\n' "$*" >&2
-  exit 1
-}
-
-run_as() {
-  local name=$1
-  shift
-  sudo systemd-run --quiet --pipe --wait --collect --uid="$name" \
-    -p "EnvironmentFile=/etc/vibe/$name.env" -p "WorkingDirectory=$STUDIO" \
-    -E PYTHONDONTWRITEBYTECODE=1 -- "${@}"
-}
-
 fetch() {
   local repo=$1 sha=$2
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "нужен полный SHA commit: $sha"
   [[ -z $(git -C "$repo" status --porcelain --untracked-files=no) ]] || fail "в $repo есть локальные изменения"
   git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null || git -C "$repo" fetch --quiet origin
   git -C "$repo" cat-file -e "$sha^{commit}" || fail "в $repo нет commit $sha"
-}
-
-enabled() {
-  systemctl is-enabled --quiet "$1" 2>/dev/null
-}
-
-check_idle() {
-  local code=0
-  if enabled factory-api; then
-    sudo -u factory "$FACTORY_PYTHON" "$SERVER/active.py" "$FACTORY_DATABASE" || code=$?
-    [[ $code -eq 0 ]] || fail "в фабрике есть незавершённая работа или проверка не выполнена (код $code)"
-  fi
-  if enabled qa-planner; then
-    run_as qa-planner "$QA_PYTHON" "$SERVER/active.py" || code=$?
-    [[ $code -eq 0 ]] || fail "в QA Studio есть незавершённая работа или проверка не выполнена (код $code)"
-  fi
 }
 
 check_http() {
