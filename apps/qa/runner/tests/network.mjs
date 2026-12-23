@@ -20,7 +20,8 @@ const destinations = [
 ]
 const client = await request.newContext({ proxy: { server: process.env.PROXY_SERVER }, timeout: 3000 })
 const version = await (await client.get(origin + '/api/version')).json()
-assert.equal(version.instance + '.test', new URL(origin).hostname)
+const { hostname } = new URL(origin)
+assert.equal(version.instance, hostname.endsWith('.test') ? hostname.slice(0, -5) : /^vibe-chat-(\w+)\.onrender\.com$/.exec(hostname)[1])
 await Promise.all(destinations.map(async target => {
   const [host, port] = target.split(':')
   const direct = await new Promise(resolve => {

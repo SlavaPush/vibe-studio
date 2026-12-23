@@ -14,9 +14,9 @@ from psycopg.types.json import Jsonb
 
 from . import attempt, files, protocol, registry, sandbox
 from .catalog import RESEARCH_FILES
-from .checks import Blocked, HERE, clean, make_opener, now, read_version
+from .checks import Blocked, DATA, clean, make_opener, now, read_version
 
-RESEARCHES = HERE / "researches"
+RESEARCHES = DATA / "researches"
 CLARIFICATIONS = 2
 OPERATIONS = protocol.LIMITS["operations"]
 TIME_LIMIT = protocol.LIMITS["timeMs"] / 1000
@@ -117,8 +117,7 @@ def cancellation(conn, task_id: str) -> str | None:
 def begin(conn, task_id: str, proposal_id: int | None = None) -> Research:
     if not isinstance(task_id, str) or not task_id.startswith("tsk_") or len(task_id) > 68:
         raise Blocked("неверный идентификатор задачи")
-    if not conn.autocommit or conn.info.user != "qa_runner":
-        raise Blocked("нужно подключение qa_runner с autocommit")
+    registry.check_role(conn)
     query = "SELECT id, author_name, kind, status, step, plan_version FROM qa.tasks WHERE id = %s"
     with conn.transaction():
         task = one(conn, query + " FOR UPDATE", (task_id,))
@@ -439,7 +438,7 @@ def execute(conn, research: Research, operations: list, clarify, *, lock=context
         if current != research.target:
             raise Finished("replan", "запись среды в реестре изменилась после подтверждения плана")
         if url != f"https://{environment.host}":
-            raise Finished("blocked", "адрес реестра не соответствует локальной среде")
+            raise Finished("blocked", "адрес реестра не соответствует настроенной среде")
         version = read_version(opener, f"{url}/api/version", phase)
         record["versions"].append(version)
         if phase != "during":

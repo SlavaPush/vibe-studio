@@ -25,7 +25,7 @@ def serve():
     assert port != 5432 and config["label"].startswith("codex.qa-2-7.runner.")
     assert config["network"].startswith("codex-qa-2-7-")
     sandbox.ROOT_CA = root / "cert.pem"
-    sandbox.IMAGE_REPOSITORY = sandbox.STAND_NETWORK = config["network"]
+    sandbox.IMAGE_REPOSITORY = sandbox.EGRESS_NETWORK = config["network"]
     sandbox.LABEL = config["label"]
     sandbox.docker = tagged
     catalog.HERE = root
