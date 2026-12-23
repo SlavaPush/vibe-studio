@@ -13,17 +13,45 @@ export const emptyReport = (runId: string): Json => ({
   timing: { queue_ms: null, generation_ms: null, execution_ms: null, human_wait_ms: null },
 })
 
+const fileOf = (evidence: Json) => (id: string, attemptId: string, kind: string, extra: Json): Json => ({
+  ...clone(evidence),
+  title: null,
+  id,
+  attempt_id: attemptId,
+  kind,
+  ...extra,
+})
+
+export function sampleRecordings(examples: Json): Json[] {
+  const [smoke] = examples['Attempt[]'][1]
+  const [first, second] = examples['Attempt[]'][0]
+  const file = fileOf({
+    ...examples.Evidence[0],
+    status: 'available',
+    reason: null,
+    created_at: '2026-12-18T10:00:28Z',
+    available_at: '2026-12-18T10:00:38Z',
+    expires_at: null,
+  })
+  const [health, login, catalog] = ['Здоровье и версия приложения', 'Экран входа', 'Каталог моделей без входа']
+  const reload = 'Выбор модели после обновления вкладки'
+  return [
+    file('fil_6', smoke.id, 'video', { title: health }),
+    file('fil_7', smoke.id, 'video', { title: login, status: 'pending', available_at: '2027-01-01T10:00:38Z' }),
+    file('fil_8', smoke.id, 'video', { title: catalog, status: 'withheld', reason: 'too_large' }),
+    file('fil_9', smoke.id, 'trace', { title: health }),
+    file('fil_10', smoke.id, 'trace', { title: login }),
+    file('fil_11', smoke.id, 'trace', { title: catalog, status: 'withheld', reason: 'missing', size_bytes: null, sha256: null }),
+    file('fil_12', first.id, 'video', { title: reload }),
+    file('fil_13', second.id, 'video', { title: reload, status: 'expired', reason: 'expired', expires_at: '2026-12-18T10:00:33Z' }),
+  ]
+}
+
 export function sampleReport(examples: Json): Json {
   const [smoke] = examples['Attempt[]'][1]
   const [first, second] = examples['Attempt[]'][0]
   const evidence = examples.Evidence[0]
-  const file = (id: string, attemptId: string, kind: string, extra: Json) => ({
-    ...clone(evidence),
-    id,
-    attempt_id: attemptId,
-    kind,
-    ...extra,
-  })
+  const file = fileOf(evidence)
   return {
     run_id: 'run_1',
     attempts: [clone(smoke), clone(first), clone(second)],
@@ -32,7 +60,7 @@ export function sampleReport(examples: Json): Json {
       clone(examples.ScenarioResult[0]),
     ],
     files: [
-      clone(evidence),
+      { title: null, ...clone(evidence) },
       file('fil_2', first.id, 'screenshot', {
         size_bytes: 20480,
         created_at: '2026-12-18T10:00:31Z',

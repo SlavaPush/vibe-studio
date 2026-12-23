@@ -195,6 +195,7 @@ export const EVIDENCE_KIND: Record<EvidenceKind, string> = {
   report: 'Отчёт Playwright',
   screenshot: 'Снимок экрана',
   trace: 'Trace Playwright',
+  video: 'Видео',
 }
 
 export const EVIDENCE_STATUS: Record<EvidenceStatus, string> = {

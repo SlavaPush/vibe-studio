@@ -248,7 +248,7 @@ export type ScenarioResultValue = (typeof SCENARIO_RESULTS)[number]
 export const SCENARIO_CATEGORIES = ['product', 'test', 'environment', 'unknown'] as const
 export type ScenarioCategory = (typeof SCENARIO_CATEGORIES)[number]
 
-export const EVIDENCE_KINDS = ['attempt', 'report', 'screenshot', 'trace'] as const
+export const EVIDENCE_KINDS = ['attempt', 'report', 'screenshot', 'trace', 'video'] as const
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number]
 
 export const EVIDENCE_STATUSES = ['pending', 'available', 'withheld', 'expired'] as const
@@ -291,6 +291,7 @@ export interface Evidence {
   run_id: string
   attempt_id: string
   kind: EvidenceKind
+  title: string | null
   size_bytes: number | null
   sha256: string | null
   created_at: string

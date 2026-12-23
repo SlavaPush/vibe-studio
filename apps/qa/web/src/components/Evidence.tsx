@@ -6,22 +6,34 @@ import { FileAction } from '@/components/RunReport'
 import { CopyLine, Dialog } from '@/components/Workspace'
 import { DOWNLOAD_ERROR, EVIDENCE_KIND, EVIDENCE_STATUS, formatTime } from '@/lib/labels'
 
-interface FileProps {
+export interface FileProps {
   file: Evidence
   onStale: () => void
 }
 
-function Preview({ file, onStale }: FileProps) {
+const MEDIA_TYPE: Partial<Record<Evidence['kind'], string>> = { screenshot: 'image/png', video: 'video/webm' }
+
+export function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="grid gap-2">
+      <p>{message}</p>
+      <button className="btn" onClick={onRetry}><Icon name="retry" />Повторить загрузку</button>
+    </div>
+  )
+}
+
+export function Preview({ file, onStale }: FileProps) {
   const [content, setContent] = useState<string>()
   const [error, setError] = useState<string>()
+  const [again, setAgain] = useState(0)
   const { run_id, id, kind } = file
   useEffect(() => {
     let current = true
     let url: string | undefined
     downloadFile(run_id, id).then(async ({ blob }) => {
       if (!current) return
-      if (kind === 'screenshot') {
-        url = URL.createObjectURL(blob.slice(0, blob.size, 'image/png'))
+      if (MEDIA_TYPE[kind]) {
+        url = URL.createObjectURL(blob.slice(0, blob.size, MEDIA_TYPE[kind]))
         setContent(url)
       } else {
         const text = await blob.text()
@@ -37,17 +49,22 @@ function Preview({ file, onStale }: FileProps) {
       current = false
       if (url) URL.revokeObjectURL(url)
     }
-  }, [id, run_id, kind, onStale])
-  if (error) return <p role="alert">{error}</p>
+  }, [id, run_id, kind, again, onStale])
+  if (error) {
+    return <LoadError message={error} onRetry={() => { setError(undefined); setContent(undefined); setAgain(again + 1) }} />
+  }
   if (content === undefined) return <p role="status">Загрузка файла…</p>
+  if (kind === 'video') {
+    return <video controls src={content} aria-label={file.title ?? 'Видео попытки'} onError={() => setError('Не удалось воспроизвести видео.')} />
+  }
   if (kind === 'screenshot') return <img src={content} alt="Снимок экрана попытки" />
   return <CopyLine label="JSON" value={content} />
 }
 
 function EvidenceRow({ file, onStale }: FileProps) {
   const [open, setOpen] = useState(false)
-  const label = EVIDENCE_KIND[file.kind]
-  const type = file.kind === 'screenshot' ? 'PNG' : file.kind === 'trace' ? 'ZIP' : 'JSON'
+  const label = EVIDENCE_KIND[file.kind] + (file.title ? ` · ${file.title}` : '')
+  const type = { attempt: 'JSON', report: 'JSON', screenshot: 'PNG', trace: 'ZIP', video: 'WebM' }[file.kind]
   return (
     <div className="proof">
       <button className="file" onClick={() => setOpen(true)}>

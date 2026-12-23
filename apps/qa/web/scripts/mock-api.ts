@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
-import { emptyReport, sampleReport } from './mock-reports.ts'
+import { emptyReport, sampleRecordings, sampleReport } from './mock-reports.ts'
 
 type Json = Record<string, any>
 
@@ -57,7 +57,9 @@ function createState(examples: Json) {
       seqs.set(event.task_id, event.seq)
     }
   }
-  const reports = new Map<string, Json>(empty ? [] : [['run_1', sampleReport(examples)], ['run_2', emptyReport('run_2')]])
+  const report = sampleReport(examples)
+  report.files.push(...sampleRecordings(examples))
+  const reports = new Map<string, Json>(empty ? [] : [['run_1', report],['run_2', emptyReport('run_2')]])
   return { overview, tasks, runs, reports, events, seqs, nextId: 100 }
 }
 
@@ -133,24 +135,29 @@ export function mockApi(): Plugin {
     changeRun(run, 'finished', { finished_at: now(), conclusion: 'pass', reasons: [] })
     Object.assign(report.timing, { execution_ms: Date.parse(run.finished_at) - Date.parse(run.started_at), generation_ms: 0, human_wait_ms: 0 })
     if (!attempt) return
-    state.nextId += 1
     const created = now()
-    const file = {
-      ...structuredClone(examples.Evidence[0]),
-      id: `fil_${state.nextId}`,
-      run_id: run.id,
-      attempt_id: attempt.id,
-      created_at: created,
-      available_at: new Date(Date.now() + 10_000).toISOString().replace(/\.\d+Z$/, 'Z'),
-      expires_at: new Date(Date.now() + 14 * 86_400_000).toISOString().replace(/\.\d+Z$/, 'Z'),
-      status: 'pending',
+    for (const owner of report.attempts) {
+      for (const kind of owner === attempt ? ['attempt', 'video', 'trace'] : ['video', 'trace']) {
+        const file = {
+          ...structuredClone(examples.Evidence[0]),
+          id: `fil_${++state.nextId}`,
+          run_id: run.id,
+          attempt_id: owner.id,
+          kind,
+          title: kind === 'attempt' ? null : SCENARIOS[owner.scenario_id] ?? owner.scenario_id,
+          created_at: created,
+          available_at: new Date(Date.now() + 10_000).toISOString().replace(/\.\d+Z$/, 'Z'),
+          expires_at: new Date(Date.now() + 14 * 86_400_000).toISOString().replace(/\.\d+Z$/, 'Z'),
+          status: 'pending',
+        }
+        report.files.push(file)
+        emit(run.task_id, 'file_changed', file.id, 'pending', null, 'Файл зарегистрирован.')
+        setTimeout(() => {
+          file.status = 'available'
+          emit(run.task_id, 'file_changed', file.id, 'available', null, 'Файл доступен.')
+        }, 10_000)
+      }
     }
-    report.files.push(file)
-    emit(run.task_id, 'file_changed', file.id, 'pending', null, 'Файл зарегистрирован.')
-    setTimeout(() => {
-      file.status = 'available'
-      emit(run.task_id, 'file_changed', file.id, 'available', null, 'Файл доступен.')
-    }, 10_000)
   }
 
   const progress = (run: Json) => {
@@ -181,9 +188,13 @@ export function mockApi(): Plugin {
       return apiError(res, 409, 'file_pending', 'Файл ещё проверяется.', {})
     }
     const attempt = report!.attempts.find((item: Json) => item.id === file.attempt_id)
-    const ext = { attempt: 'json', report: 'json', screenshot: 'png', trace: 'zip' }[file.kind as string] ?? 'bin'
-    const type = { json: 'application/json', png: 'image/png', zip: 'application/zip' }[ext] ?? 'application/octet-stream'
-    const body = ext === 'json' ? JSON.stringify(file.kind === 'attempt' ? attempt : { mock: true }, null, 2) : `mock ${file.kind} ${file.id}`
+    const ext = { attempt: 'json', report: 'json', screenshot: 'png', trace: 'zip', video: 'webm' }[file.kind as string] ?? 'bin'
+    const type = { json: 'application/json', png: 'image/png', zip: 'application/zip', webm: 'video/webm' }[ext] ?? 'application/octet-stream'
+    const body = ext === 'json'
+      ? JSON.stringify(file.kind === 'attempt' ? attempt : { mock: true }, null, 2)
+      : ext === 'zip' || ext === 'webm'
+        ? readFileSync(new URL(`./mock-files/${file.kind}.${ext}`, import.meta.url))
+        : `mock ${file.kind} ${file.id}`
     res.writeHead(200, {
       'Content-Type': type,
       'Content-Disposition': `attachment; filename="${file.kind}.${ext}"`,
@@ -259,7 +270,7 @@ export function mockApi(): Plugin {
       return send(res, 200, [...state.runs].reverse().filter((run) => !taskId || run.task_id === taskId))
     }
 
-    const task = /^\/api\/tasks\/([^/]+)(\/events|\/plans)?$/.exec(url.pathname)
+    const task = /^\/api\/tasks\/([^/]+)(\/events|\/plans|\/tests)?$/.exec(url.pathname)
     const events = url.pathname === '/api/events' || task?.[2] === '/events'
     if (req.method === 'GET' && events) {
       const taskId = task ? decodeURIComponent(task[1]) : null
@@ -285,6 +296,7 @@ export function mockApi(): Plugin {
     if (route.startsWith('GET /api/tasks/') && task) {
       const found = state.tasks.find((item) => item.id === decodeURIComponent(task[1]))
       if (!found) return apiError(res, 404, 'not_found', 'Объект не найден.')
+      if (task[2] === '/tests') return send(res, 200, examples.Test.filter((test: Json) => test.task_id === found.id))
       if (task[2] === '/plans') {
         const plans = examples.Plan.filter((plan: Json) => plan.task_id === found.id)
         return send(res, 200, plans.map((plan: Json) => {
