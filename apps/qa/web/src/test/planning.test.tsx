@@ -174,4 +174,30 @@ describe('задача по тексту', () => {
     const [body] = api.bodies(`POST /api/tasks/${task.id}/decisions`) as Record<string, unknown>[]
     expect(body).toEqual({ action: 'retry', expected_version: 3, idempotency_key: body.idempotency_key })
   })
+
+  it('неизвестный исход сначала требует сверки, затем разрешает повтор', async () => {
+    const api = fakeApi()
+    signedIn(api)
+    const task = { ...waiting(), status: 'failed', step: 'plan', question: null, reason: 'outcome_unknown', version: 3 } as Task
+    const checked = { ...task, reason: 'outcome_reconciled', version: 4 } as Task
+    card(api, task)
+    const path = `POST /api/tasks/${task.id}/decisions` as const
+    api.on(path, () => apiError(409, 'call_in_progress', 'Обращение ещё может выполняться.'))
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByText('Сверить обращение'))
+    expect(await screen.findByText(/Обращение ещё может выполняться/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Повторить шаг' })).not.toBeInTheDocument()
+    api.on(path, () => {
+      api.on(`GET /api/tasks/${task.id}`, checked)
+      return json(200, checked)
+    })
+    await user.click(screen.getByRole('button', { name: 'Повторить запрос' }))
+    expect(await screen.findByText('Сверка завершена. Шаг можно повторить.')).toBeInTheDocument()
+    expect(await screen.findByText('Повторить шаг')).toBeInTheDocument()
+    expect(screen.queryByText('Сверить обращение')).not.toBeInTheDocument()
+    const [first, second] = api.bodies(path) as Record<string, unknown>[]
+    expect(first).toEqual({ action: 'reconcile', expected_version: 3, idempotency_key: first.idempotency_key })
+    expect(second).toEqual(first)
+  })
 })

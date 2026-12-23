@@ -213,6 +213,8 @@ async def decide_task(conn, user, task_id, body):
         await approve(conn, user, task)
     elif body.action == "retry" and task.status == "failed":
         await retry(conn, user, task)
+    elif body.action == "reconcile" and task.status == "failed":
+        await reconcile(conn, user, task)
     else:
         raise Error("decision_not_allowed")
     return await queries.task(conn, task_id)
@@ -281,6 +283,20 @@ async def retry(conn, user, task):
                test_id = NULL, version = version + 1, updated_at = clock_timestamp() WHERE id = %s
     """, (task.id,))
     await event(conn, user, task.id, "task_changed", task.id, "planning", "Повтор составления плана.")
+
+
+async def reconcile(conn, user, task):
+    wait = (await one(conn, "SELECT qa.reconcile_call(%s) AS wait", (task.id,)))["wait"]
+    if wait:
+        raise Error("call_in_progress", wait)
+    if wait is None and task.reason != "outcome_unknown":
+        raise Error("decision_not_allowed")
+    await conn.execute("""
+        UPDATE qa.tasks SET reason = 'outcome_reconciled', version = version + 1, updated_at = clock_timestamp()
+        WHERE id = %s
+    """, (task.id,))
+    await event(conn, user, task.id, "task_changed", task.id, "failed",
+                "Сверка: ожидание обращения закончено, исход не установлен, резерв учтён полностью.")
 
 
 async def cancel_task(conn, task, reason, user=None):

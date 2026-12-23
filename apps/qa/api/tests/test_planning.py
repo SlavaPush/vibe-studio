@@ -476,7 +476,7 @@ def stop(process, sig=signal.SIGTERM):
     return output
 
 
-def test_process_restart_crash_and_unknown_outcome(user, db, repos, stand, tmp_path):
+def test_process_restart_crash_and_unknown_outcome(user, clients, db, repos, stand, tmp_path):
     rules = [
         {"match": "долго", "answers": [{"answer": plan(), "delay": 30}]},
         {"match": "той же вкладки", "answers": [{"answer": plan()}]},
@@ -507,10 +507,25 @@ def test_process_restart_crash_and_unknown_outcome(user, db, repos, stand, tmp_p
     assert len(user.request("GET", f"/api/tasks/{waiting['id']}")["history"]) == 1
     assert len(user.request("GET", f"/api/tasks/{waiting['id']}/plans")) == 1
     decide(user, failed, "retry", 409, "outcome_unknown")
-    with registry.connect("postgres") as owner:
-        owner.execute("SET ROLE qa_owner")
-        owner.execute("UPDATE qa.model_calls SET reconciled_at = now() WHERE task_id = %s", (slow["id"],))
-    assert decide(user, failed, "retry")["status"] == "planning"
+    path = f"/api/tasks/{slow['id']}/decisions"
+    body = {"action": "reconcile", "expected_version": failed["version"], "idempotency_key": "reconcile-early"}
+    with user.connect("POST", path, body) as early:
+        assert (early.status, json.loads(early.read())["code"]) == (409, "call_in_progress")
+        assert 0 < int(early.headers["Retry-After"]) <= 180
+    decide(user, failed, "retry", 409, "outcome_unknown")
+    db.execute("SET session_replication_role = replica")
+    db.execute("UPDATE qa.model_calls SET created_at = created_at - interval '181 seconds' WHERE task_id = %s", (slow["id"],))
+    db.execute("RESET session_replication_role")
+    decide(clients().login(), failed, "reconcile", 403, "forbidden_not_owner")
+    decide(user, failed, "retry", 409, "outcome_unknown")
+    checked = user.request("POST", path, body)
+    assert (checked["status"], checked["reason"]) == ("failed", "outcome_reconciled")
+    assert user.request("POST", path, body) == checked
+    decide(user, checked, "reconcile", 409, "decision_not_allowed")
+    assert db.execute("""
+        SELECT state, reconciled_at IS NOT NULL, input_tokens, output_tokens FROM qa.model_calls WHERE task_id = %s
+    """, (slow["id"],)).fetchall() == [("unknown", True, None, None)]
+    assert decide(user, checked, "retry")["status"] == "planning"
 
 
 def test_cancel_and_suspension_during_call(user, db, repos, stand):
@@ -612,7 +627,7 @@ def test_migration_from_research_with_data(postgres):
                                       "SELECT count(*) FROM qa.explanations; "
                                       "SELECT count(*) FROM qa.previews; SELECT count(*) FROM qa.publications; "
                                       "SELECT count(*) FROM qa.publication_operations").split()
-        assert rows == ["{smoke,login}|t", "0014_prod_rename", "1", "verified|[]|t|t", "0", "0", "0", "0",
+        assert rows == ["{smoke,login}|t", "0015_reconcile_call", "1", "verified|[]|t|t", "0", "0", "0", "0",
                         "0", "0", "0"]
     finally:
         with registry.connect("postgres") as admin:

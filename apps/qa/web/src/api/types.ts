@@ -46,7 +46,7 @@ export const EVENT_TYPES = [
 ] as const
 export type EventType = (typeof EVENT_TYPES)[number]
 
-export const TASK_ACTIONS = ['answer', 'revise', 'approve', 'retry', 'cancel'] as const
+export const TASK_ACTIONS = ['answer', 'revise', 'approve', 'retry', 'reconcile', 'cancel'] as const
 export type TaskAction = (typeof TASK_ACTIONS)[number]
 
 export interface Actor {
@@ -431,7 +431,7 @@ export type CreateTask = CreateSavedTask | CreateTextTask
 
 export type TaskDecision =
   | CancelTask
-  | { action: 'retry'; expected_version: number }
+  | { action: 'retry' | 'reconcile'; expected_version: number }
   | { action: 'answer'; expected_version: number; text: string }
   | { action: 'approve'; expected_version: number; plan_version: number }
   | { action: 'revise'; expected_version: number; plan_version: number; text: string }

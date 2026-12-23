@@ -69,11 +69,11 @@ class Revise(Decision):
     text: Text
 
 
-class RetryOrCancel(Decision):
-    action: Literal["retry", "cancel"]
+class StepDecision(Decision):
+    action: Literal["retry", "reconcile", "cancel"]
 
 
-TaskDecision = Annotated[Answer | Approve | Revise | RetryOrCancel, Field(discriminator="action")]
+TaskDecision = Annotated[Answer | Approve | Revise | StepDecision, Field(discriminator="action")]
 CancelRun = RetryPublication = Decision
 
 

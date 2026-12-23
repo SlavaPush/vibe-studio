@@ -244,6 +244,7 @@ def test_permissions_and_migration(db):
         ("0001_qa",), ("0002_queue",), ("0003_results",), ("0004_model_calls",), ("0005_research",),
         ("0006_planning",), ("0007_tests",), ("0008_flow",), ("0009_explanations",), ("0010_publications",),
         ("0011_publication_operations",), ("0012_rejection_detail",), ("0013_chat_reply",), ("0014_prod_rename",),
+        ("0015_reconcile_call",),
     ]
     assert db.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_owner'").fetchone() == (False,)
     assert db.execute("""
@@ -280,6 +281,7 @@ def test_permissions_and_migration(db):
         ("qa_api", "UPDATE qa.model_calls SET state = 'ok'"), ("qa_api", "DELETE FROM qa.model_calls"),
         ("qa_runner", "UPDATE qa.model_calls SET input_price = 1"), ("qa_runner", "DELETE FROM qa.model_calls"),
         ("qa_runner", "UPDATE qa.model_calls SET reconciled_at = now()"),
+        ("qa_runner", "SELECT qa.reconcile_call('tsk_test')"), ("qa_api", "UPDATE qa.model_calls SET reconciled_at = now()"),
         ("qa_api", "SELECT * FROM qa.researches"), ("qa_api", "DELETE FROM qa.researches"),
         ("qa_api", "SELECT environments.request_research('tsk_test', 'Участник')"),
         ("qa_runner", "DELETE FROM qa.researches"), ("qa_runner", "UPDATE qa.researches SET target = '{}'"),
