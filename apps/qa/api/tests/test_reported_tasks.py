@@ -192,7 +192,7 @@ def test_theme_choice_without_author_value_gets_plan(user, db, repos, stand):
     assert plan["criteria"] == [THEME] and plan["data"] == {}
 
 
-@pytest.mark.parametrize("data", [{"initial_model_label": "Авто"}, {"model_label": "Claude Sonnet 5.5"}])
+@pytest.mark.parametrize("data", [{"initial_model_label": "Авто"}, {"model_label": "Claude Sonnet 5.6"}])
 def test_missing_or_invented_author_value_gets_question(user, db, repos, stand, data):
     task = run_plan(user, repos, stand, GENERAL, plan_answer(2, data=data, author=["model_label"]))
     assert (task["status"], task["plan_version"], task["question"]) == ("needs_input", None, value_question(2))
@@ -449,8 +449,8 @@ def test_several_violations_keep_detail_limit():
 
 
 @pytest.mark.parametrize("index,item,reason", [
-    (3, op("select", MODEL, option="Claude Sonnet 5.5"), "option «Claude Sonnet 5.5» нет в data плана"),
-    (4, checked("text", "Claude Sonnet 5.5"), "expected «Claude Sonnet 5.5» нет в data плана"),
+    (3, op("select", MODEL, option="Claude Sonnet 5.6"), "option «Claude Sonnet 5.6» нет в data плана"),
+    (4, checked("text", "Claude Sonnet 5.6"), "expected «Claude Sonnet 5.6» нет в data плана"),
 ])
 def test_value_outside_plan_is_still_rejected_with_field(index, item, reason):
     steps = [*STEPS]

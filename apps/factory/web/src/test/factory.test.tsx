@@ -897,12 +897,12 @@ describe('TaskCard: вкладки', () => {
         roleEvent(
           'tool_called',
           'developer',
-          { arguments: 'developer/implement anthropic/claude-opus-5-5', provider: 'anthropic', model: 'claude-opus-5-5', result: 'ok' },
+          { arguments: 'developer/implement anthropic/claude-opus-5-6', provider: 'anthropic', model: 'claude-opus-5-6', result: 'ok' },
           'model',
         ),
       )
     })
-    expect(nowLine()).toHaveTextContent('Сейчас: Разработчик: реализация — ждёт ответ anthropic/claude-opus-5-5')
+    expect(nowLine()).toHaveTextContent('Сейчас: Разработчик: реализация — ждёт ответ anthropic/claude-opus-5-6')
     expect(nowLine()).toHaveTextContent('2 мин 15 с с последнего события')
     act(() => vi.advanceTimersByTime(2000))
     expect(nowLine()).toHaveTextContent('2 мин 17 с с последнего события')
@@ -957,10 +957,10 @@ describe('TaskCard: вкладки', () => {
         'tool_called',
         'developer',
         {
-          arguments: 'developer/implement anthropic/claude-sonnet-5-5',
+          arguments: 'developer/implement anthropic/claude-sonnet-5-6',
           result: 'ok',
           provider: 'anthropic',
-          model: 'claude-sonnet-5-5',
+          model: 'claude-sonnet-5-6',
           effort: 'high',
         },
         'model',
@@ -974,7 +974,7 @@ describe('TaskCard: вкладки', () => {
     const developer = within(board).getByRole('heading', { name: 'Разработчик' }).closest('div.rounded-md') as HTMLElement
     expect(developer).toHaveClass('ring-2')
     expect(developer).toHaveTextContent('работает')
-    expect(developer).toHaveTextContent('Модель: anthropic/claude-sonnet-5-5, усилие high')
+    expect(developer).toHaveTextContent('Модель: anthropic/claude-sonnet-5-6, усилие high')
     expect(developer).toHaveTextContent('читает ChatThread.tsx')
     expect(within(board).getByText('Supervisor передаёт требования → Разработчик, сейчас')).toHaveClass('sr-only')
     expect(within(board).getByText('не понадобился')).toBeInTheDocument()
