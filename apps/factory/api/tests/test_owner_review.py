@@ -2,7 +2,7 @@ from datetime import timedelta
 
 import pytest
 from conftest import FakeSuite, pr_review_answer
-from test_release_worker import drive, setup  # noqa: F401
+from test_release_worker import KNOWN_TEST, drive, known_test, setup  # noqa: F401
 
 from app.models_gateway import ProviderReply
 from app.schemas import Contour, FailureKind, TaskEventType, TaskStatus
@@ -175,14 +175,17 @@ def test_ui_pr_merges_without_owner_review(setup):
     assert not any(request.url.path.endswith("/reviews") for request in setup.fake.requests)
 
 
-@pytest.mark.parametrize("case", ["edited", "added", "deleted", "renamed", "setup"])
-def test_interface_pr_needs_owner_only_for_deleted_test_and_setup(setup, case):
-    source = setup.workspace.worktree_path(setup.task_id) / "apps/chat/web/src"
+@pytest.mark.parametrize("case", ["edited", "added", "deleted", "deleted_qa", "renamed", "setup"])
+def test_interface_pr_needs_owner_only_for_deleted_test_and_setup(known_test, setup, case):  # noqa: F811
+    tree = setup.workspace.worktree_path(setup.task_id)
+    source = tree / "apps/chat/web/src"
     test_file = source / "App.test.tsx"
     if case == "renamed":
         test_file.rename(source / "Main.test.tsx")
     elif case == "deleted":
         test_file.unlink()
+    elif case == "deleted_qa":
+        (tree / KNOWN_TEST).unlink()
     else:
         target = {"edited": "App.test.tsx", "added": "New.test.tsx", "setup": "test/setup.ts"}[case]
         (source / target).write_text("export const changed = true\n", encoding="utf-8")
