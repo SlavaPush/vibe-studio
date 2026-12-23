@@ -78,7 +78,7 @@ class Repositories:
         env["GIT_CEILING_DIRECTORIES"] = str(ceiling or path.parent)
         try:
             return subprocess.run(
-                ["git", "-C", str(path), *GIT_CONFIG, *args],
+                ["git", "-C", str(path), "-c", f"safe.directory={path}", *GIT_CONFIG, *args],
                 input=stdin, capture_output=True, env=env, timeout=GIT_TIMEOUT, check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as error:

@@ -12,6 +12,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps.qa.runner import checks as run_attempt
@@ -218,6 +219,12 @@ class VersionTest(ServerTest):
         with self.assertRaisesRegex(run_attempt.Blocked, "create-certs.sh"):
             run_attempt.make_opener(self.certificate.with_name("missing"))
 
+    def test_system_certificates(self):
+        self.assertIn("CERTIFICATE_VERIFY_FAILED", self.read("/version", run_attempt.make_opener(None))["error"])
+        with patch.dict(os.environ, SSL_CERT_FILE=str(self.certificate)):
+            opener = run_attempt.make_opener(None)
+        self.assertEqual(self.read("/version", opener)["commit"], SHA_A)
+
     def test_read(self):
         self.assertEqual(self.read("/version") | {"time": ""}, version() | {"phase": "before", "time": ""})
         self.assertIsNone(self.read("/null")["commit"])
@@ -230,6 +237,9 @@ class VersionTest(ServerTest):
 
 
 class ProxyTest(ServerTest):
+    host = "stage.test"
+    denied = ("prod.test", "example.com")
+
     def setUp(self):
         with socket.create_server(("127.0.0.1", 0)) as free:
             self.port = free.getsockname()[1]
@@ -237,7 +247,7 @@ class ProxyTest(ServerTest):
             ["node", str(run_attempt.HERE / "proxy.mjs")],
             env={
                 "PATH": os.environ["PATH"],
-                "TARGET": "stage.test:443",
+                "TARGET": f"{self.host}:443",
                 "UPSTREAM": self.target,
                 "PORT": str(self.port),
             },
@@ -255,7 +265,7 @@ class ProxyTest(ServerTest):
         return connection
 
     def test_without_tunnel_denied(self):
-        for url in ("http://stage.test/", "http://stage.test:443/", "https://stage.test/", f"http://{self.target}/", "/"):
+        for url in (f"http://{self.host}/", f"http://{self.host}:443/", f"https://{self.host}/", f"http://{self.target}/", "/"):
             with self.subTest(url):
                 connection = self.connect()
                 connection.request("GET", url)
@@ -263,18 +273,26 @@ class ProxyTest(ServerTest):
 
     def test_connect(self):
         connection = self.connect()
-        connection.set_tunnel("stage.test", 443)
+        connection.set_tunnel(self.host, 443)
         connection.request("GET", "/version")
         self.assertEqual(json.loads(connection.getresponse().read()), version())
 
     def test_connect_denied(self):
         host, port = self.target.split(":")
-        for address in (("prod.test", 443), ("stage.test", 80), ("example.com", 443), (host, int(port))):
+        for address in (*((name, 443) for name in self.denied), (self.host, 80), (host, int(port))):
             with self.subTest(address):
                 connection = self.connect()
                 connection.set_tunnel(*address)
                 with self.assertRaisesRegex(OSError, "403"):
                     connection.request("GET", "/")
+
+
+class HostedProxyTest(ProxyTest):
+    host = "vibe-chat-stage.onrender.com"
+    denied = (
+        "vibe-chat-prod.onrender.com", "other.onrender.com", "x.vibe-chat-stage.onrender.com", "vibe-studio.tw1.ru",
+        "host.docker.internal", "127.0.0.1", "169.254.169.254", "stage.test", "example.com",
+    )
 
 
 if __name__ == "__main__":

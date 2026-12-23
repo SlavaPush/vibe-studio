@@ -190,7 +190,7 @@ class Inputs(unittest.TestCase):
 
     def test_registry_change_or_unknown_url(self):
         conn = Mock(autocommit=True)
-        conn.info.user = "qa_runner"
+        conn.cursor.return_value.execute.return_value.fetchone.return_value = ("qa_runner", "qa_runner")
         with tempfile.TemporaryDirectory() as root, patch.object(attempt, "ATTEMPTS", Path(root)), \
                 patch.object(sandbox, "cleanup", return_value=[]), patch.object(attempt, "read_version") as read:
             for row, expected in (((TARGET | {"version_no": 2}, "https://stage.test"), "stale"),

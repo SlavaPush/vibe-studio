@@ -56,7 +56,7 @@ class DockerCase(unittest.TestCase):
         cls.network = f"codex-qa-2-7-{suffix}"
         cls.label = f"{LABEL}.runner.{suffix}"
         cls.enterClassContext(patch.multiple(
-            sandbox, docker=tagged, STAND_NETWORK=cls.network, LABEL=cls.label,
+            sandbox, docker=tagged, EGRESS_NETWORK=cls.network, LABEL=cls.label,
             ROOT_CA=cls.root / "cert.pem", IMAGE_REPOSITORY=cls.network,
         ))
         cls.enterClassContext(patch.object(catalog, "HERE", cls.root))
@@ -152,19 +152,21 @@ ENV TEST_SHA={sha}
         db.docker("exec", *options, pg, "psql", "-X", "-q", "-U", "postgres", "-d", "vibe",
                   "-f", "/prepare-db.sql", "-f", "/prepare-qa.sql")
         cls.conn = cls.enterClassContext(db.connect("qa_runner"))
-        db.register("registry_admin", "stage", "https://stage.test", CHAT_SHA)
-        db.register("registry_admin", "prod", "https://prod.test", CHAT_SHA, db.sha())
+        stage, prod = (f"https://{sandbox.ENVIRONMENTS[key].host}" for key in ("stage", "prod"))
+        db.register("registry_admin", "stage", stage, CHAT_SHA)
+        db.register("registry_admin", "prod", prod, CHAT_SHA, db.sha())
 
     @classmethod
     def start_servers(cls):
         key = cls.root / "key.pem"
+        stage, prod = (sandbox.ENVIRONMENTS[name].host for name in ("stage", "prod"))
         subprocess.run([
             "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=stage.test",
-            "-addext", "subjectAltName=DNS:stage.test,DNS:prod.test,IP:127.0.0.1",
+            "-addext", f"subjectAltName=DNS:{stage},DNS:{prod},IP:127.0.0.1",
             "-keyout", key, "-out", sandbox.ROOT_CA,
         ], check=True, capture_output=True)
         cls.server = cls.start(
-            "--network-alias", "stage.test", "--network-alias", "prod.test",
+            "--network-alias", stage, "--network-alias", prod, "-e", f"STAGE_HOST={stage}", "-e", f"PROD_HOST={prod}",
             "-p", "127.0.0.1::8443", "-p", "127.0.0.1::8444",
             "-v", f"{key}:/key.pem:ro", "-v", f"{sandbox.ROOT_CA}:/cert.pem:ro",
             "-v", f"{TESTS}/{cls.server_script}:/server.mjs:ro",
@@ -172,7 +174,7 @@ ENV TEST_SHA={sha}
             "-e", f"BROKEN_HEADING={int(cls.broken_heading)}", "-e", f"BROKEN_SESSION={int(cls.broken_session)}",
             "node:24-alpine", "node", "/server.mjs",
         )
-        addresses = {f"https://{env.host}/api/version": f"https://127.0.0.1:{port(cls.server, env.caddy_port)}/api/version"
+        addresses = {f"https://{env.host}/api/version": f"https://127.0.0.1:{port(cls.server, env.port)}/api/version"
                      for env in sandbox.ENVIRONMENTS.values()}
 
         cls.addresses = addresses
@@ -197,6 +199,32 @@ ENV TEST_SHA={sha}
         self.assertEqual(result["cleanup_errors"], [])
         self.assert_clean()
         return result, path
+
+    def probe(self, ident, env, code, *args):
+        sandbox.start_proxy(ident, self.image, env)
+        created = sandbox.test_args(ident, self.image, env, catalog.SCENARIOS["smoke"])
+        name = tagged(*created[:created.index(self.image)], "--entrypoint", "node", self.image,
+                      "--input-type=module", "-e", code, "probe", *args)
+        output = docker("start", "-a", name)
+        self.assertEqual(docker("inspect", "-f", "{{.State.ExitCode}}", name), "0")
+        return output
+
+    def check_network(self):
+        def address(container):
+            return docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", container)
+
+        for key, env in sandbox.ENVIRONMENTS.items():
+            with self.subTest(environment=key):
+                ident = secrets.token_hex(8)
+                other = sandbox.ENVIRONMENTS["prod" if key == "stage" else "stage"]
+                try:
+                    self.assertEqual(self.probe(
+                        ident, env, (TESTS / "network.mjs").read_text(), other.host,
+                        f"{address(self.server)}:{other.port}", f"{address(self.pg)}:5432",
+                    ), "ok")
+                finally:
+                    self.assertEqual(sandbox.cleanup(ident), [])
+                self.assert_clean()
 
     def assert_clean(self):
         for command in (("ps", "-a"), ("volume", "ls"), ("network", "ls")):
@@ -312,25 +340,56 @@ class Containers(DockerCase):
                 self.assertFalse(any(value in data for data in files for value in seen))
 
     def test_network(self):
-        def address(container):
-            return docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", container)
+        self.check_network()
 
-        for key, env in sandbox.ENVIRONMENTS.items():
-            with self.subTest(environment=key):
-                ident = secrets.token_hex(8)
-                try:
-                    sandbox.start_proxy(ident, self.image, env)
-                    args = sandbox.test_args(ident, self.image, env, catalog.SCENARIOS["smoke"])
-                    code = (TESTS / "network.mjs").read_text()
-                    other = 8444 if key == "stage" else 8443
-                    name = tagged(*args[:args.index(self.image)], "--entrypoint", "node", self.image,
-                                  "--input-type=module", "-e", code, "probe",
-                                  f"{address(self.server)}:{other}", f"{address(self.pg)}:5432")
-                    self.assertEqual(docker("start", "-a", name), "ok")
-                    self.assertEqual(docker("inspect", "-f", "{{.State.ExitCode}}", name), "0")
-                finally:
-                    self.assertEqual(sandbox.cleanup(ident), [])
-                self.assert_clean()
+    def test_connection_role(self):
+        with patch.object(psycopg.ConnectionInfo, "user", "qa_runner.abcdefghijklmnopqrst"):
+            registry.check_role(self.conn)
+        with db.connect("postgres") as conn:
+            conn.execute("GRANT qa_runner TO registry_admin")
+        try:
+            for role, statement in (("registry_admin", "SELECT 1"), ("registry_admin", "SET ROLE qa_runner"),
+                                    ("postgres", "SET ROLE qa_runner")):
+                with self.subTest(role, statement=statement), db.connect(role) as conn, \
+                        patch.object(psycopg.ConnectionInfo, "user", "qa_runner"):
+                    conn.execute(statement)
+                    with self.assertRaisesRegex(checks.Blocked, "нужно подключение qa_runner"):
+                        registry.check_role(conn)
+        finally:
+            db.run("postgres", "REVOKE qa_runner FROM registry_admin")
+        with db.connect("qa_runner", autocommit=False) as conn, self.assertRaises(checks.Blocked):
+            registry.check_role(conn)
+        conn = db.connect("qa_runner")
+        conn.close()
+        with self.assertRaisesRegex(checks.Blocked, "не удалось проверить роль"):
+            registry.check_role(conn)
+
+    def test_evidence_readable_by_group(self):
+        def owned(entry):
+            entry.uid, entry.gid = 2001, 3001
+            return entry
+
+        with patch.object(attempt, "DIRECTORY_MODE", 0o750):
+            result, path = self.run_one("login", 1)
+        self.assertEqual(result["result"], "passed", result["reasons"])
+        data = self.root / "evidence.tar"
+        with tarfile.open(data, "w") as archive:
+            archive.add(path, "attempt", filter=owned)
+        reader = self.start("node:24-alpine", "sleep", "600")
+        with data.open("rb") as file:
+            subprocess.run(["docker", "cp", "-", f"{reader}:/srv"], stdin=file, check=True, capture_output=True)
+
+        def allowed(user, name):
+            return subprocess.run(["docker", "exec", "--user", user, reader, "cat", f"/srv/attempt/{name}"],
+                                  capture_output=True).returncode == 0
+
+        for user, name, expected in (
+            ("2002:3001", "attempt.json", True), ("2002:3001", "results/report.json", True),
+            ("2002:3001", "users.json", False), ("2001:3001", "users.json", True),
+            ("2002:2002", "attempt.json", False), ("2002:2002", "results/report.json", False),
+        ):
+            with self.subTest(user=user, name=name):
+                self.assertEqual(allowed(user, name), expected)
 
     def test_timeout(self):
         with patch.object(sandbox, "TIME_LIMIT", 1):
@@ -406,3 +465,45 @@ class Containers(DockerCase):
         self.assert_clean()
         for container in (self.pg, self.server):
             self.assertEqual(docker("inspect", "-f", "{{.State.Running}}", container), "true")
+
+
+class Hosted(DockerCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(patch.object(sandbox, "ENVIRONMENTS", {
+            "stage": sandbox.Environment("vibe-chat-stage.onrender.com", 8443),
+            "prod": sandbox.Environment("vibe-chat-prod.onrender.com", 8444),
+        }))
+        super().setUpClass()
+
+    def test_attempt(self):
+        for scenario, count, environment in (("smoke", 0, "stage"), ("login", 1, "prod")):
+            with self.subTest(scenario):
+                result, _ = self.run_one(scenario, count, environment)
+                self.assertEqual(result["result"], "passed", result["reasons"])
+
+    def test_network(self):
+        self.check_network()
+
+    def test_system_certificates(self):
+        code = """
+            import assert from 'node:assert/strict'
+            import { existsSync } from 'node:fs'
+            import { chromium, request } from '@playwright/test'
+            assert.equal(existsSync('/rootCA.pem'), false)
+            assert.equal(process.env.NODE_EXTRA_CA_CERTS, undefined)
+            const proxy = { server: process.env.PROXY_SERVER }
+            const client = await request.newContext({ proxy })
+            await assert.rejects(client.get(process.env.BASE_URL), /self-signed certificate/)
+            const browser = await chromium.launch({ chromiumSandbox: true, proxy })
+            await assert.rejects((await browser.newPage()).goto(process.env.BASE_URL), /ERR_CERT_AUTHORITY_INVALID/)
+            await browser.close()
+            console.log('ok')
+        """
+        ident = secrets.token_hex(8)
+        try:
+            with patch.object(sandbox, "ROOT_CA", None):
+                self.assertEqual(self.probe(ident, sandbox.ENVIRONMENTS["stage"], code), "ok")
+        finally:
+            self.assertEqual(sandbox.cleanup(ident), [])
+        self.assert_clean()
