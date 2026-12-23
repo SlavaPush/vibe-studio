@@ -140,6 +140,9 @@ export function ProdReleases({ reading, releases, tasks, run, onRefresh, readOnl
               <span>
                 Последняя зарегистрированная версия{unverified && <>: <code title={prodSha ?? undefined}>{prodSha?.slice(0, 7)}</code></>}
               </span>
+              {!error && state.live_sha && state.live_sha !== prodSha && (
+                <span>Фактическая версия в Render: <code title={state.live_sha}>{state.live_sha.slice(0, 7)}</code></span>
+              )}
               <TaskLink task={taskOf(prodSha)} />
             </Version>
           </dl>

@@ -2,7 +2,7 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel
 
@@ -23,6 +23,7 @@ from app.schemas import (
     ProdReleaseRequest,
     ProdReleaseState,
     ProdReleaseStatus,
+    ProdUnavailableCode,
     ReleaseCandidate,
     ReleaseKind,
     ReleaseStatus,
@@ -35,6 +36,7 @@ from app.tasks import SIGNAL_DECISION_RECORDED, TaskStore, candidate_from_row, n
 logger = logging.getLogger("factory.release")
 
 P = ProdReleaseStatus
+C = ProdUnavailableCode
 PROD_OPERATION = "prod_release"
 PROD = "prod"
 PROD_DEPLOY = "prod_deploy"
@@ -44,6 +46,11 @@ SELECT = (
     "SELECT r.*, d.participant_id, p.display_name AS participant_name FROM prod_releases r "
     "JOIN decisions d ON d.id = r.decision_id JOIN participants p ON p.id = d.participant_id"
 )
+
+
+class Problem(NamedTuple):
+    code: ProdUnavailableCode
+    text: str
 
 
 def prod_from_row(row: dict[str, Any]) -> ProdRelease:
@@ -86,17 +93,22 @@ class ProdReleases:
         row = conn.fetchone("SELECT * FROM release_candidates WHERE is_published = :yes", {"yes": True})
         return candidate_from_row(row) if row else None
 
-    def _version(self) -> tuple[str | None, str | None]:
+    def _version(self) -> tuple[str | None, Problem | None]:
         if self.render is None:
-            return None, f"Выпуск на prod не настроен. {self.error}"
+            return None, Problem(C.not_configured, f"Выпуск на prod не настроен. {self.error}")
         try:
             current = self._registry().current(PROD)
         except FactoryError:
-            return None, "Реестр сред недоступен."
+            return None, Problem(C.registry_unavailable, "Реестр сред недоступен.")
         if current is None:
-            return None, "Версия prod не зарегистрирована в реестре сред. Первую версию регистрирует владелец."
+            return None, Problem(
+                C.prod_not_registered,
+                "Версия prod не зарегистрирована в реестре сред. Первую версию регистрирует владелец.",
+            )
         if current["url"] != self.url:
-            return None, "Адрес prod в реестре сред не совпадает с FACTORY_PROD_SERVICE_URL."
+            return None, Problem(
+                C.prod_url_mismatch, "Адрес prod в реестре сред не совпадает с FACTORY_PROD_SERVICE_URL."
+            )
         return current["commit_sha"], None
 
     def _registered(self) -> tuple[str | None, str | None]:
@@ -106,49 +118,49 @@ class ProdReleases:
             return None, None
         return stage and stage["commit_sha"], prod and prod["commit_sha"]
 
-    def _unavailable(self, conn: Connection, stage: ReleaseCandidate | None) -> str | None:
+    def _unavailable(self, conn: Connection, stage: ReleaseCandidate | None) -> Problem | None:
         if self._active(conn) is not None:
-            return "Выпуск на prod уже выполняется."
+            return Problem(C.prod_release_active, "Выпуск на prod уже выполняется.")
         waiting = conn.fetchone(
             "SELECT id FROM release_candidates WHERE kind = :kind AND status = :status LIMIT 1",
             {"kind": ReleaseKind.rollback.value, "status": ReleaseStatus.pending.value},
         )
         if self.queue.busy_in(conn) or waiting is not None:
-            return "Выпуск или откат stage ещё не завершён."
+            return Problem(C.stage_release_active, "Выпуск или откат stage ещё не завершён.")
         if self.store.queue_state(conn)["release_blocked_by"]:
-            return "Выпуск stage заблокирован до исправления."
+            return Problem(C.stage_release_blocked, "Выпуск stage заблокирован до исправления.")
         last = conn.fetchone(
             "SELECT id FROM release_candidates WHERE status IN (:released, :failed, :rolled_back) "
             "ORDER BY created_at DESC, id DESC LIMIT 1",
             {name: ReleaseStatus[name].value for name in ("released", "failed", "rolled_back")},
         )
         if stage is None or stage.id != last["id"] or stage.verify is None or not stage.verify.ok:
-            return "Последний выпуск stage не подтверждён проверкой фабрики."
+            return Problem(C.stage_not_verified, "Последний выпуск stage не подтверждён проверкой фабрики.")
         return None
 
     def state(self) -> ProdReleaseState:
         prod_sha, problem = self._version()
+        live_sha = None
         with self.store.db.connection() as conn:
             stage = self._published(conn)
-            reason = problem or self._unavailable(conn, stage)
+            problem = problem or self._unavailable(conn, stage)
             rows = conn.fetchall(f"{SELECT} ORDER BY r.created_at DESC, r.id DESC")
             published_sha = self.store.queue_state(conn)["published_sha"]
         stage_sha = stage.commit_sha if stage else published_sha
         if self.render is None:
             stage_sha, prod_sha = self._registered()
-        if reason is None:
-            try:
-                self._target(stage.commit_sha, prod_sha)
-            except FactoryError as error:
-                reason = error.message
+        if problem is None:
+            _, live_sha, problem = self._inspect(stage.commit_sha, prod_sha)
         return ProdReleaseState(
             configured=self.render is not None,
             configuration_error=self.error,
             stage_sha=stage_sha,
             stage_release_id=stage.id if stage and stage.commit_sha == stage_sha else None,
             prod_sha=prod_sha,
-            can_release=reason is None,
-            unavailable_reason=reason,
+            live_sha=live_sha,
+            can_release=problem is None,
+            unavailable_code=problem and problem.code,
+            unavailable_reason=problem and problem.text,
             releases=[prod_from_row(row) for row in rows],
         )
 
@@ -157,33 +169,45 @@ class ProdReleases:
             rows = conn.fetchall(f"{SELECT} WHERE r.status = :stopped", {"stopped": P.stopped.value})
         return deploy.get("id") in self._deploy_ids(rows)
 
-    def _target(self, stage_sha: str, sha: str) -> str:
+    def _inspect(self, stage_sha: str, sha: str) -> tuple[str | None, str | None, Problem | None]:
         try:
             deploys = self.render.list_deploys()
         except (RenderError, RenderUnavailable):
-            raise not_allowed("Render недоступен: состояние prod не проверено.") from None
+            return None, None, Problem(C.render_unavailable, "Render недоступен: состояние prod не проверено.")
+        live = next((deploy for deploy in deploys if deploy.get("status") == LIVE), None)
+        live_sha = commit_of(live)
         running = next((deploy for deploy in deploys if not is_terminal(deploy.get("status"))), None)
         if running is not None:
-            raise not_allowed(
-                f"В Render выполняется деплой prod {running.get('id')} ({running.get('status')}). Повторите позже."
+            return None, live_sha, Problem(
+                C.render_deploy_active,
+                f"В Render выполняется деплой prod {running.get('id')} ({running.get('status')}). Повторите позже.",
             )
-        live = next((deploy for deploy in deploys if deploy.get("status") == LIVE), None)
         if live is None:
-            raise not_allowed("Рабочий деплой prod не найден в Render.")
-        if commit_of(live) != sha and not self._left_by_factory(live):
-            raise not_allowed(
-                f"На prod работает версия {(commit_of(live) or 'без SHA')[:7]}, а в реестре сред записана {sha[:7]}. "
-                "Владелец регистрирует рабочую версию в реестре или возвращает прежнюю в Render."
+            return None, None, Problem(C.live_deploy_not_found, "Рабочий деплой prod не найден в Render.")
+        if live_sha != sha and not self._left_by_factory(live):
+            return None, live_sha, Problem(
+                C.prod_version_mismatch,
+                f"На prod работает версия {(live_sha or 'без SHA')[:7]}, а в реестре сред записана {sha[:7]}. "
+                "Владелец регистрирует рабочую версию в реестре или возвращает прежнюю в Render.",
             )
-        if commit_of(live) == sha == stage_sha:
-            raise not_allowed("Версия stage уже работает на prod.")
+        if live_sha == sha == stage_sha:
+            return None, live_sha, Problem(C.already_released, "Версия stage уже работает на prod.")
         found = [
             deploy for deploy in deploys
             if commit_of(deploy) == sha and deploy.get("status") in (LIVE, "deactivated")
         ]
         if not found:
-            raise not_allowed(f"Деплой текущей версии prod {sha[:7]} не найден в Render: откат был бы невозможен.")
-        return str(max(found, key=created_of)["id"])
+            return None, live_sha, Problem(
+                C.rollback_deploy_not_found,
+                f"Деплой текущей версии prod {sha[:7]} не найден в Render: откат был бы невозможен.",
+            )
+        return str(max(found, key=created_of)["id"]), live_sha, None
+
+    def _target(self, stage_sha: str, sha: str) -> str:
+        target, _, problem = self._inspect(stage_sha, sha)
+        if problem is not None:
+            raise not_allowed(problem.text)
+        return target
 
     def _replay(
         self, conn: Connection, participant: Participant, request: ProdReleaseRequest, body_hash: str
@@ -201,9 +225,9 @@ class ProdReleases:
                 f"На stage теперь версия {stage.commit_sha[:7]}, а подтверждена {request.commit_sha[:7]}. "
                 "Проверьте новую версию и подтвердите выпуск заново."
             )
-        reason = self._unavailable(conn, stage)
-        if reason is not None:
-            raise not_allowed(reason)
+        problem = self._unavailable(conn, stage)
+        if problem is not None:
+            raise not_allowed(problem.text)
         return stage
 
     def create(self, participant: Participant, request: ProdReleaseRequest) -> ProdRelease:
@@ -215,7 +239,7 @@ class ProdReleases:
         require_admin(participant)
         prod_sha, problem = self._version()
         if problem is not None:
-            raise not_allowed(problem)
+            raise not_allowed(problem.text)
         with self.store.db.connection() as conn:
             self._allow(conn, request)
         self._target(request.commit_sha, prod_sha)
@@ -331,7 +355,7 @@ class ProdReleases:
         sha, problem = self._version()
         try:
             if problem is not None:
-                raise not_allowed(problem)
+                raise not_allowed(problem.text)
             target = self._target(release.commit_sha, sha)
         except FactoryError as error:
             return self._close(release, P.failed, f"Деплой не начат. {error.message}")

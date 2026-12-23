@@ -13,7 +13,7 @@ from app.prod_release import ProdReleases
 from app.registry import access_unavailable
 from app.release import ReleaseWorker
 from app.render import RenderClient, is_terminal
-from app.schemas import ProdReleaseRequest, TaskEventType
+from app.schemas import ProdReleaseRequest, ReleaseStatus, TaskEventType
 from app.service_check import ServiceCheck
 
 URL = "https://prod.example.org"
@@ -293,6 +293,60 @@ def test_failed_rollback_stops_release_and_allows_new_one(p, case):
     p.registry.down = False
     confirm(p, current, stage.commit_sha, "release-prod-3")
     assert finish(p, current).status == "released"
+
+
+def set_queue(p, **fields):
+    with p.store.db.locked_transaction() as conn:
+        p.store.set_queue(conn, **fields)
+
+
+def stop_by_factory(p, current, stage):
+    p.prod_service.broken.add(stage.commit_sha[:7])
+    confirm(p, current, stage.commit_sha)
+    current.run_once()
+    p.prod_render.set("dep-2", "live")
+    p.prod_render.post_status = 400
+    assert finish(p, current).status == "stopped"
+    p.registry.prod.append(p.registry.prod[0] | {"commit_sha": "b" * 40})
+
+
+@pytest.mark.parametrize(("code", "prepare", "live"), [
+    ("not_configured", lambda p, current, stage: setattr(current.prod, "render", None), None),
+    ("registry_unavailable", lambda p, current, stage: setattr(p.registry, "down", True), None),
+    ("prod_not_registered", lambda p, current, stage: p.registry.prod.clear(), None),
+    ("prod_url_mismatch", lambda p, current, stage: p.registry.prod[0].update(url="https://other.example.org"), None),
+    ("prod_release_active", lambda p, current, stage: confirm(p, current, stage.commit_sha), None),
+    ("stage_release_active", lambda p, current, stage: set_queue(p, active_release_id=stage.id), None),
+    ("stage_release_blocked", lambda p, current, stage: set_queue(p, release_blocked_by=stage.id), None),
+    ("stage_not_verified", lambda p, current, stage: p.factory.add_candidate(
+        stage.task_id, commit_sha="c" * 40, expected_previous_sha=stage.commit_sha, status=ReleaseStatus.failed), None),
+    ("render_unavailable", lambda p, current, stage: setattr(p.prod_render, "down", True), None),
+    ("render_deploy_active", lambda p, current, stage: p.prod_render.add("a" * 40, "build_in_progress"), "base"),
+    ("live_deploy_not_found", lambda p, current, stage: p.prod_render.deploys.clear(), None),
+    ("prod_version_mismatch", lambda p, current, stage: p.prod_render.add("a" * 40, "live"), "foreign"),
+    ("already_released", lambda p, current, stage: (confirm(p, current, stage.commit_sha), finish(p, current)), "stage"),
+    ("rollback_deploy_not_found", stop_by_factory, "stage"),
+    (None, lambda p, current, stage: (stop_by_factory(p, current, stage), p.registry.prod.pop()), "stage"),
+])
+def test_state_has_reason_code_and_live_version(p, code, prepare, live):
+    stage = on_stage(p)
+    current = worker(p)
+    prepare(p, current, stage)
+    state = current.prod.state()
+    assert (state.can_release, state.unavailable_code) == (code is None, code)
+    assert state.live_sha == {"base": p.base, "stage": stage.commit_sha, "foreign": "a" * 40, None: None}[live]
+
+
+@pytest.mark.parametrize(("code", "prepare"), [
+    ("stage_release_active", lambda p, stage: set_queue(p, active_release_id=stage.id, release_blocked_by=stage.id)),
+    ("render_deploy_active", lambda p, stage: (
+        p.prod_render.deploys.clear(), p.prod_render.add("a" * 40, "build_in_progress"))),
+])
+def test_first_reason_in_contract_order_is_returned(p, code, prepare):
+    stage = on_stage(p)
+    current = worker(p)
+    prepare(p, stage)
+    assert current.prod.state().unavailable_code == code
 
 
 def test_running_render_deploy_closes_release(p):

@@ -81,6 +81,7 @@
 | `ReleaseStatus` | `pending`, `deploying`, `verifying`, `rolling_back`, `released`, `failed`, `superseded`, `revoked`, `rolled_back` |
 | `ReleaseOrigin` | `task`, `auto_revert`, `resume`, `manual_rollback` |
 | `ProdReleaseStatus` | `deploying`, `verifying`, `rolling_back`, `released`, `failed`, `stopped` |
+| `ProdUnavailableCode` | `not_configured`, `registry_unavailable`, `prod_not_registered`, `prod_url_mismatch`, `prod_release_active`, `stage_release_active`, `stage_release_blocked`, `stage_not_verified`, `render_unavailable`, `render_deploy_active`, `live_deploy_not_found`, `prod_version_mismatch`, `already_released`, `rollback_deploy_not_found` |
 
 Порядок статусов задачи фиксирован:
 
@@ -494,32 +495,36 @@ Revert изменения со схемой БД: после `git revert` фаб
 | `stage_sha` | string или `null` | Версия, которую фабрика считает опубликованной на `stage`; `null`, если фабрика её ещё не знает |
 | `stage_release_id` | string или `null` | Кандидат `ReleaseCandidate`, который опубликовал `stage_sha`; `null`, если версию опубликовали вне фабрики |
 | `prod_sha` | string или `null` | Текущая версия `prod` по реестру сред. `null`, если версия не зарегистрирована, реестр недоступен или при `configured = true` адрес в реестре другой |
+| `live_sha` | string или `null` | SHA рабочего деплоя `prod` по данным Render. `null`, если фабрика не обращалась к Render, Render не ответил, рабочего деплоя нет или его SHA неизвестен |
 | `can_release` | boolean | Можно выпустить `stage_sha` на `prod` сейчас |
-| `unavailable_reason` | string или `null` | Почему выпуск недоступен; `null`, если `can_release = true` |
+| `unavailable_code` | `ProdUnavailableCode` или `null` | Код причины, по которой выпуск недоступен; `null`, если `can_release = true` |
+| `unavailable_reason` | string или `null` | Текст той же причины; `null`, если `can_release = true` |
 | `releases` | `ProdRelease[]` | История выпусков на `prod`, новые первыми |
 
 При `configured = false` фабрика берёт `stage_sha` и `prod_sha` из реестра сред и не обращается к Render и GitHub. Это последние зарегистрированные версии. Какая версия работает на `prod`, фабрика не проверяет.
 
-Причины `unavailable_reason` в порядке проверки, панель показывает первую найденную:
+Причины `unavailable_reason` и коды `unavailable_code` в порядке проверки, панель показывает первую найденную:
 
-| Условие | Текст |
-| --- | --- |
-| Выпуск не настроен | «Выпуск на prod не настроен. » и текст `configuration_error` |
-| Реестр не ответил | «Реестр сред недоступен.» |
-| В реестре нет версии `prod` | «Версия prod не зарегистрирована в реестре сред. Первую версию регистрирует владелец.» |
-| Адрес в реестре не равен `FACTORY_PROD_SERVICE_URL` | «Адрес prod в реестре сред не совпадает с FACTORY_PROD_SERVICE_URL.» |
-| Предыдущий выпуск на `prod` ещё выполняется | «Выпуск на prod уже выполняется.» |
-| На `stage` идёт выпуск или откат, ручной откат ждёт очереди | «Выпуск или откат stage ещё не завершён.» |
-| Выпуск `stage` заблокирован (`release_blocked_by`) | «Выпуск stage заблокирован до исправления.» |
-| Последний завершённый выпуск `stage` закончился ошибкой, не прошёл проверку или версию опубликовали вне фабрики | «Последний выпуск stage не подтверждён проверкой фабрики.» |
-| Render не ответил | «Render недоступен: состояние prod не проверено.» |
-| В Render идёт деплой `prod` | «В Render выполняется деплой prod dep-7 (build_in_progress). Повторите позже.» |
-| Среди последних деплоев Render нет работающего | «Рабочий деплой prod не найден в Render.» |
-| На `prod` работает версия, которой нет в реестре | «На prod работает версия c3d4e5f, а в реестре сред записана 5e0c1a7. Владелец регистрирует рабочую версию в реестре или возвращает прежнюю в Render.» |
-| Эта версия записана в реестре и работает на `prod` | «Версия stage уже работает на prod.» |
-| Среди последних деплоев Render нет версии из реестра | «Деплой текущей версии prod 5e0c1a7 не найден в Render: откат был бы невозможен.» |
+| Условие | Код | Текст |
+| --- | --- | --- |
+| Выпуск не настроен | `not_configured` | «Выпуск на prod не настроен. » и текст `configuration_error` |
+| Реестр не ответил | `registry_unavailable` | «Реестр сред недоступен.» |
+| В реестре нет версии `prod` | `prod_not_registered` | «Версия prod не зарегистрирована в реестре сред. Первую версию регистрирует владелец.» |
+| Адрес в реестре не равен `FACTORY_PROD_SERVICE_URL` | `prod_url_mismatch` | «Адрес prod в реестре сред не совпадает с FACTORY_PROD_SERVICE_URL.» |
+| Предыдущий выпуск на `prod` ещё выполняется | `prod_release_active` | «Выпуск на prod уже выполняется.» |
+| На `stage` идёт выпуск или откат, ручной откат ждёт очереди | `stage_release_active` | «Выпуск или откат stage ещё не завершён.» |
+| Выпуск `stage` заблокирован (`release_blocked_by`) | `stage_release_blocked` | «Выпуск stage заблокирован до исправления.» |
+| Последний завершённый выпуск `stage` закончился ошибкой, не прошёл проверку или версию опубликовали вне фабрики | `stage_not_verified` | «Последний выпуск stage не подтверждён проверкой фабрики.» |
+| Render не ответил | `render_unavailable` | «Render недоступен: состояние prod не проверено.» |
+| В Render идёт деплой `prod` | `render_deploy_active` | «В Render выполняется деплой prod dep-7 (build_in_progress). Повторите позже.» |
+| Среди последних деплоев Render нет работающего | `live_deploy_not_found` | «Рабочий деплой prod не найден в Render.» |
+| На `prod` работает версия, которой нет в реестре | `prod_version_mismatch` | «На prod работает версия c3d4e5f, а в реестре сред записана 5e0c1a7. Владелец регистрирует рабочую версию в реестре или возвращает прежнюю в Render.» |
+| Эта версия записана в реестре и работает на `prod` | `already_released` | «Версия stage уже работает на prod.» |
+| Среди последних деплоев Render нет версии из реестра | `rollback_deploy_not_found` | «Деплой текущей версии prod 5e0c1a7 не найден в Render: откат был бы невозможен.» |
 
-Текст причины не нужно разбирать: для логики панели достаточно `can_release`.
+Текст причины не нужно разбирать: для логики панели используются `can_release` и `unavailable_code`.
+
+`live_sha` может отличаться от `prod_sha`. Тогда панель показывает обе версии.
 
 Последние шесть причин фабрика определяет запросом к Render при каждом чтении. Остальные причины она проверяет раньше, без обращения к Render. Если Render не отвечает, `GET` ждёт до 30 секунд.
 
@@ -2018,7 +2023,9 @@ HTML-отчёт Playwright с этими заголовками не работ�
   "stage_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
   "stage_release_id": "rel_8",
   "prod_sha": "5e0c1a7b9d2f4e6a8c0b1d3f5a7c9e1b3d5f7a90",
+  "live_sha": "5e0c1a7b9d2f4e6a8c0b1d3f5a7c9e1b3d5f7a90",
   "can_release": true,
+  "unavailable_code": null,
   "unavailable_reason": null,
   "releases": [
     {
@@ -2120,7 +2127,9 @@ HTML-отчёт Playwright с этими заголовками не работ�
   "stage_sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
   "stage_release_id": "rel_8",
   "prod_sha": "5e0c1a7b9d2f4e6a8c0b1d3f5a7c9e1b3d5f7a90",
+  "live_sha": null,
   "can_release": false,
+  "unavailable_code": "not_configured",
   "unavailable_reason": "Выпуск на prod не настроен. Не заданы RENDER_PROD_SERVICE_ID и FACTORY_PROD_SERVICE_URL.",
   "releases": []
 }
