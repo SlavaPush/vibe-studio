@@ -187,17 +187,16 @@ class ServerTest(unittest.TestCase):
         cls.server.server_close()
 
 
-class VersionTest(ServerTest):
+class TLSServerTest(ServerTest):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
         directory = tempfile.TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)
-        cls.certificate, other = (cls.create_certificate(Path(directory.name) / name) for name in ("server", "other"))
+        cls.certificate = cls.create_certificate(Path(directory.name) / "server")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cls.certificate, cls.certificate.with_suffix(".key"))
         cls.server.socket = context.wrap_socket(cls.server.socket, server_side=True)
-        cls.opener, cls.other_opener = run_attempt.make_opener(cls.certificate), run_attempt.make_opener(other)
 
     @staticmethod
     def create_certificate(path):
@@ -210,6 +209,14 @@ class VersionTest(ServerTest):
             capture_output=True,
         )
         return path
+
+
+class VersionTest(TLSServerTest):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        other = cls.create_certificate(cls.certificate.with_name("other"))
+        cls.opener, cls.other_opener = run_attempt.make_opener(cls.certificate), run_attempt.make_opener(other)
 
     def read(self, path, opener=None):
         return run_attempt.read_version(opener or self.opener, f"https://{self.target}{path}", "before")
@@ -236,11 +243,31 @@ class VersionTest(ServerTest):
         self.assertIn("error", run_attempt.read_version(self.opener, "https://127.0.0.1:1/version", "before"))
 
 
-class ProxyTest(ServerTest):
+def vector(data, size=2):
+    return len(data).to_bytes(size, "big") + data
+
+
+def server_name(*names, kind=0):
+    return b"\0\0" + vector(vector(b"".join(bytes([kind]) + vector(name.encode()) for name in names)))
+
+
+def client_hello(*extensions):
+    body = b"\3\3" + bytes(32) + vector(bytes(32), 1) + vector(b"\x13\1") + vector(b"\0", 1) + vector(b"".join(extensions))
+    return b"\1" + vector(body, 3)
+
+
+def records(message, size=16384):
+    return b"".join(b"\x16\3\1" + vector(message[i:i + size]) for i in range(0, len(message), size))
+
+
+class ProxyTest(TLSServerTest):
     host = "stage.test"
     denied = ("prod.test", "example.com")
 
     def setUp(self):
+        self.start_proxy(self.target)
+
+    def start_proxy(self, upstream):
         with socket.create_server(("127.0.0.1", 0)) as free:
             self.port = free.getsockname()[1]
         process = subprocess.Popen(
@@ -248,7 +275,7 @@ class ProxyTest(ServerTest):
             env={
                 "PATH": os.environ["PATH"],
                 "TARGET": f"{self.host}:443",
-                "UPSTREAM": self.target,
+                "UPSTREAM": upstream,
                 "PORT": str(self.port),
             },
             stdout=subprocess.PIPE,
@@ -257,7 +284,40 @@ class ProxyTest(ServerTest):
         self.addCleanup(process.stdout.close)
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
+        timer = threading.Timer(30, process.kill)
+        self.addCleanup(timer.cancel)
+        timer.start()
         self.assertEqual(process.stdout.readline(), "ready\n")
+        self.log = process.stdout
+
+    def capture(self, *parts, close=False):
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            server.settimeout(5)
+            self.start_proxy(f"127.0.0.1:{server.getsockname()[1]}")
+            with socket.create_connection(("127.0.0.1", self.port), timeout=20) as client:
+                client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                client.sendall(f"CONNECT {self.host}:443 HTTP/1.1\r\nHost: {self.host}:443\r\n\r\n".encode())
+                with server.accept()[0] as upstream, client.makefile("rb") as answer:
+                    upstream.settimeout(20)
+                    self.assertEqual(answer.readline(), b"HTTP/1.1 200 Connection Established\r\n")
+                    self.assertEqual(answer.readline(), b"\r\n")
+                    for part in parts:
+                        client.sendall(part)
+                    if close:
+                        client.shutdown(socket.SHUT_WR)
+                    self.assertTrue(json.loads(self.log.readline())["allowed"])
+                    entry = json.loads(self.log.readline())
+                    if entry["allowed"]:
+                        client.shutdown(socket.SHUT_WR)
+                    received = b""
+                    while chunk := upstream.recv(65536):
+                        received += chunk
+                    if not entry["allowed"]:
+                        try:
+                            self.assertEqual(answer.read(), b"")
+                        except ConnectionResetError:
+                            pass
+                    return entry["allowed"], entry["servername"], received
 
     def connect(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -272,10 +332,77 @@ class ProxyTest(ServerTest):
                 self.assertEqual(connection.getresponse().status, 403)
 
     def test_connect(self):
-        connection = self.connect()
-        connection.set_tunnel(self.host, 443)
+        connection = self.tunnel(self.host)
         connection.request("GET", "/version")
         self.assertEqual(json.loads(connection.getresponse().read()), version())
+
+    def tunnel(self, servername):
+        context = ssl.create_default_context(cafile=self.certificate)
+        context.check_hostname = False
+        connection = self.connect()
+        connection.set_tunnel(self.host, 443)
+        connection.connect()
+        connection.sock = context.wrap_socket(connection.sock, server_hostname=servername)
+        return connection
+
+    def test_tls_client_denied(self):
+        for servername in (*self.denied, None):
+            with self.subTest(servername), self.assertRaises(OSError):
+                self.tunnel(servername)
+
+    def test_servername_allowed(self):
+        hello = client_hello(b"\x0a\x0a" + vector(b""), server_name(self.host), b"\0\x15" + vector(bytes(1500)))
+        whole = records(hello)
+        for name, parts in {
+            "целиком": [whole],
+            "с данными после ClientHello": [whole + b"\x14\3\3\0\1\1"],
+            "по одному байту": [whole[i:i + 1] for i in range(200)] + [whole[200:]],
+            "несколько записей TLS": [records(hello, 100)],
+            "записи по одному байту": [records(hello[:300], 1) + records(hello[300:])],
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.capture(*parts), (True, self.host, b"".join(parts)))
+        upper = records(client_hello(server_name(self.host.upper())))
+        self.assertEqual(self.capture(upper), (True, self.host, upper))
+
+    def test_servername_denied(self):
+        for name in (*self.denied, f"{self.host}.", f"x.{self.host}", f"{self.host}.example.com", f"{self.host}\0", ""):
+            for size in (16384, 50):
+                with self.subTest(name, size=size):
+                    self.assertEqual(self.capture(records(client_hello(server_name(name)), size)), (False, name, b""))
+
+    def test_damaged_hello_denied(self):
+        own, other = server_name(self.host), server_name(self.denied[0])
+        hello = client_hello(own)
+        whole = records(hello)
+        for name, data in {
+            "нет SNI": records(client_hello(b"\x0a\x0a" + vector(b""))),
+            "нет расширений": records(b"\1" + vector(hello[4:-len(own) - 2], 3)),
+            "два расширения SNI": records(client_hello(own, other)),
+            "два расширения SNI, своё последнее": records(client_hello(other, own)),
+            "два имени": records(client_hello(server_name(self.host, self.denied[0]))),
+            "другой тип имени": records(client_hello(server_name(self.host, kind=1))),
+            "пустой список имён": records(client_hello(b"\0\0" + vector(vector(b"")))),
+            "лишний байт в расширении": records(client_hello(b"\0\0" + vector(own[4:] + b"\0"))),
+            "лишний байт после расширений": records(b"\1" + vector(hello[4:] + b"\0", 3)),
+            "лишний байт после ClientHello": records(hello + b"\0"),
+            "длина имени больше данных": whole[:-len(self.host) - 1] + b"\xff" + whole[-len(self.host):],
+            "другое сообщение TLS": records(b"\2" + hello[1:]),
+            "другой тип записи": b"\x17" + whole[1:],
+            "запись нулевой длины": b"\x16\3\1\0\0" + whole,
+            "ClientHello больше предела": records(client_hello(own, b"\0\x15" + vector(bytes(20000)))),
+            "HTTP": f"GET /version HTTP/1.1\r\nHost: {self.host}\r\n\r\n".encode(),
+            "SSH": b"SSH-2.0-test\r\n",
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.capture(data), (False, None, b""))
+
+    def test_incomplete_hello_denied(self):
+        whole = records(client_hello(server_name(self.host)))
+        for name, parts, close in (("закрыто клиентом", [whole[:-1]], True), ("нет данных", [], True),
+                                   ("истекло время", [whole[:-1]], False)):
+            with self.subTest(name):
+                self.assertEqual(self.capture(*parts, close=close), (False, None, b""))
 
     def test_connect_denied(self):
         host, port = self.target.split(":")
@@ -290,7 +417,7 @@ class ProxyTest(ServerTest):
 class HostedProxyTest(ProxyTest):
     host = "vibe-chat-stage.onrender.com"
     denied = (
-        "vibe-chat-prod.onrender.com", "other.onrender.com", "x.vibe-chat-stage.onrender.com", "vibe-studio.tw1.ru",
+        "vibe-chat-prod.onrender.com", "other.onrender.com", "x.vibe-chat-stage.onrender.com", "vibe-studio.twc1.net",
         "host.docker.internal", "127.0.0.1", "169.254.169.254", "stage.test", "example.com",
     )
 

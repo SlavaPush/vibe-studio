@@ -146,17 +146,18 @@ class Caddy(unittest.TestCase):
     def test_panel_from_build(self):
         response, data = self.request("GET", "/qa/")
         self.assertEqual((response.status, data), (200, PANEL))
-        for path in ("/qa/missing.js", "/", "/api/me", "/qaz/"):
+        for path in ("/qa/missing.js", "/index.html", "/api/me", "/qaz/"):
             with self.subTest(path=path):
                 response, _ = self.request("GET", path)
                 self.assertEqual(response.status, 404)
         self.assertEqual(self.seen, [])
 
     def test_panel_address_without_slash(self):
-        for app in ("qa", "factory"):
-            with self.subTest(app=app):
-                response, _ = self.request("GET", f"/{app}")
-                self.assertEqual((response.status, response.getheader("Location")), (302, f"/{app}/"))
+        for path, location in (("/", "/factory/"), ("/qa", "/qa/"), ("/factory", "/factory/")):
+            with self.subTest(path=path):
+                response, _ = self.request("GET", path)
+                self.assertEqual((response.status, response.getheader("Location")), (302, location))
+        self.assertEqual(self.seen, [])
 
     def test_api_gets_path_without_prefix(self):
         body = '{"login":"a","password":"b"}'

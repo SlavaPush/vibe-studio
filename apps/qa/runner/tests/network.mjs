@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { request as httpRequest } from 'node:http'
 import { createConnection } from 'node:net'
+import { connect as connectTLS } from 'node:tls'
 import { existsSync, readFileSync, statfsSync } from 'node:fs'
 import { request } from '@playwright/test'
 
@@ -37,4 +39,16 @@ await Promise.all(destinations.map(async target => {
   }
 }))
 await client.dispose()
+const proxy = new URL(process.env.PROXY_SERVER)
+const secured = servername => new Promise((resolve, reject) => {
+  const tunnel = httpRequest({ host: proxy.hostname, port: proxy.port, method: 'CONNECT', path: hostname + ':443' })
+  tunnel.on('error', reject).on('connect', (response, socket) => {
+    assert.equal(response.statusCode, 200)
+    const secure = connectTLS({ socket, servername, checkServerIdentity: () => undefined })
+    secure.once('error', () => resolve(false))
+    secure.once('secureConnect', () => { secure.destroy(); resolve(true) })
+  }).end()
+})
+assert.equal(await secured(hostname), true)
+for (const servername of [process.argv[2], 'example.com', '']) assert.equal(await secured(servername), false, servername)
 console.log('ok')

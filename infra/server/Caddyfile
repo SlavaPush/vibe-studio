@@ -15,6 +15,7 @@ https://{$VIBE_DOMAIN} {
 			disable_tlsalpn_challenge
 		}
 	}
+	redir / /factory/
 	redir /qa /qa/
 	redir /factory /factory/
 	handle_path /qa/* {
