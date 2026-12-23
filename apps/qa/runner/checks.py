@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import re
 import ssl
 import tarfile
@@ -10,6 +11,7 @@ from pathlib import Path
 from . import files
 
 HERE = Path(__file__).resolve().parents[3] / "infra" / "local"
+DATA = Path(os.environ.get("QA_DATA_DIR") or HERE)
 VERSION_TIMEOUT = 5
 RESULTS_MB = 64
 REPORT_LIMIT = files.LIMITS["report"]
@@ -45,7 +47,7 @@ def clean(value: object, limit: int = 500) -> str:
     return "".join(char for char in text if char.isprintable() or char == "\n").strip()[:limit]
 
 
-def make_opener(root_ca: Path) -> urllib.request.OpenerDirector:
+def make_opener(root_ca: Path | None) -> urllib.request.OpenerDirector:
     try:
         context = ssl.create_default_context(cafile=root_ca)
     except OSError as error:

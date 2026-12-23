@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from apps.qa.changes import reader
 from apps.qa.changes.reader import CHAT, TESTS, ChangesError, Repositories, read_catalog, read_changes
@@ -335,6 +336,14 @@ class Registry(Fixture):
     def test_environment_settings(self):
         repositories = Repositories.from_environment({"VIBE_CHAT_APP_DIR": str(self.chat), "VIBE_CHAT_E2E_DIR": str(self.tests)})
         self.assertEqual(read_changes(self.target(), self.test_sha, repositories)["paths"], ["README.md", "app/models/list.ts"])
+
+    def test_copy_of_another_owner(self):
+        environment = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+        refused = subprocess.run(["git", "-C", self.tests, "rev-parse", "HEAD"], env=ENV | environment, capture_output=True)
+        self.assertIn(b"dubious ownership", refused.stderr)
+        with patch.dict(reader.GIT_ENV, environment):
+            repositories = Repositories({CHAT: str(self.chat), TESTS: str(self.tests)})
+            self.assertEqual(read_catalog(repositories, self.test_sha), read_catalog(self.repositories, self.test_sha))
 
     def test_copies_are_unchanged(self):
         (self.chat / "untracked.txt").write_text("x")

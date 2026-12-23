@@ -249,7 +249,7 @@ def test_secret_in_pr_text_stops_creation_until_text_is_safe(setup, monkeypatch,
 
 def test_secret_in_owner_request_keeps_pr_description(setup, monkeypatch):
     marked(setup)
-    monkeypatch.setattr(ReleaseWorker, "_owner_facts", lambda self, c: f"- Факт {MARK}")
+    monkeypatch.setattr(ReleaseWorker, "_owner_facts", lambda self, c: [f"Факт {MARK}"])
     worker = server_task(setup)
     body = setup.fake.prs[1]["body"]
     drive(worker, setup.task_id)
@@ -334,7 +334,9 @@ def test_public_texts_keep_private_data_in_factory(e2e, factory, monkeypatch):
         "acceptance_criteria": [f"Заметка сохраняется {CONTROL['criterion']}"],
         "plan": [f"apps/chat/api/app/notes.py: модуль заметок {CONTROL['plan']}"],
     }
-    finding = {"blocking": False, "criterion": None, "file": None, "line": None, "text": CONTROL["critic"]}
+    finding = {
+        "blocking": False, "criterion": None, "file": None, "line": None, "text": CONTROL["critic"], "reproduction": None,
+    }
     e2e.gateway.handlers.update(
         supervisor=lambda call: spec_answer(call) | spec,
         developer=lambda call: server_answer(call) | {"summary": CONTROL["developer"]},

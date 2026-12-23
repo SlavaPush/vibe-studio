@@ -6,9 +6,10 @@ from pathlib import Path
 from . import files, registry, results, sandbox
 from .catalog import GENERATED_FILES, SCENARIOS, SHA, Scenario
 from .generate import CHAT_REPLY, FILE_LIMIT, SUFFIX, digest
-from .checks import Blocked, HERE, ReportError, judge, make_opener, now, read_report, read_version, version_reasons
+from .checks import Blocked, DATA, HERE, ReportError, judge, make_opener, now, read_report, read_version, version_reasons
 
-ATTEMPTS = HERE / "attempts"
+ATTEMPTS = DATA / "attempts"
+DIRECTORY_MODE = 0o700 if DATA == HERE else 0o750
 RECOVERY_LIMIT = 30
 GENERATED_ID = r"[A-Za-z0-9][A-Za-z0-9_-]{0,67}"
 
@@ -75,7 +76,7 @@ def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, 
         attempt["registry_changed"] = True
         return
     if url != f"https://{environment.host}":
-        raise Blocked("адрес реестра не соответствует локальной среде")
+        raise Blocked("адрес реестра не соответствует настроенной среде")
     opener = make_opener(sandbox.ROOT_CA)
 
     def watch(phase: str) -> dict:
@@ -140,13 +141,12 @@ def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, 
 def run_attempt(conn, *, target: dict, test_sha: str, scenario_id: str, user_count: int,
                 lease: registry.Lease | None = None, generated: dict | None = None) -> tuple[dict, Path]:
     validate(target, scenario_id, user_count, test_sha, generated)
-    if not conn.autocommit or conn.info.user != "qa_runner":
-        raise Blocked("нужно подключение qa_runner с autocommit")
+    registry.check_role(conn)
     attempt_id = lease.attempt_id if lease else "att_" + secrets.token_hex(12)
     if not re.fullmatch("att_[0-9a-f]{24}", attempt_id):
         raise Blocked("неверный идентификатор попытки")
     directory = ATTEMPTS / attempt_id
-    directory.mkdir(mode=0o700, parents=True)
+    directory.mkdir(mode=DIRECTORY_MODE, parents=True)
     attempt = {
         "id": attempt_id,
         "target": target,

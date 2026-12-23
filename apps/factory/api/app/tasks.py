@@ -97,7 +97,7 @@ LIMIT_REACHED = "Лимит доработки исчерпан: повторн�
 REWORK_RESET = (
     "rework_priority = :no, branch = NULL, base_sha = NULL, head_sha = NULL, pr_number = NULL, pr_url = NULL, "
     "merge_sha = NULL, checks = NULL, failure_kind = NULL, changed_files = '[]', fix_cycles = 0, pr_review_calls = 0, "
-    "contour = NULL, owner_review = NULL, halt_reason = NULL, merge_ready_at = NULL, merge_check = NULL"
+    "contour = NULL, owner_review = NULL, halt_reason = NULL, merge_ready_at = NULL, merge_check = NULL, notes = NULL"
 )
 HALT_REASON_LIMIT = 1000
 HALT_STATUSES = frozenset({TaskStatus.needs_attention, TaskStatus.failed, TaskStatus.cancelled})
@@ -249,6 +249,7 @@ def task_from_row(
             row["head_sha"] or row["pr_number"] is not None or row["merge_sha"] or row["has_operations"]
         ),
         changed_files=json.loads(row["changed_files"]),
+        notes=json.loads(row["notes"]) if row["notes"] else [],
         fix_cycles=row["fix_cycles"],
         usage={
             "model_calls": row["model_calls"],
@@ -881,6 +882,10 @@ class TaskStore:
             if not self.cancel_in(conn, oldest[1], text, step="spec_wait", expected=TaskStatus.awaiting_spec_approval):
                 return None
             return oldest[1]
+
+    def set_notes(self, task_id: str, notes: list[str]) -> None:
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE tasks SET notes = :notes WHERE id = :id", {"notes": _json(notes), "id": task_id})
 
     def set_rework_reason(self, conn: Connection, task: Task, reason: str) -> None:
         text = reason if task.rework_count < self.rework_limit else f"{reason} {LIMIT_REACHED}"

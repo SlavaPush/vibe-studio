@@ -30,7 +30,9 @@ from app.config import APP_DIR, Settings
 from app.errors import ErrorCode, FactoryError, not_found
 from app.operations import Operation, OperationLog, OpStatus
 from app.paths import PathDenied, PathPolicy
-from app.schemas import SLOT_STATUSES, WORKTREE_STATUSES, AgentRole, ChangeClass, Task, TaskEventType, TaskStatus
+from app.schemas import (
+    SLOT_STATUSES, WORKTREE_STATUSES, AgentRole, ChangeClass, Contour, Task, TaskEventType, TaskStatus,
+)
 from app.secret_scan import Leak, scan_range
 from app.tasks import CLOSED_STATUSES, SIGNAL_SLOT_ACQUIRED, SIGNAL_TASK_CLOSED, TaskStore, rework_tree
 
@@ -508,7 +510,7 @@ class Workspace:
             os.replace(index, real)
             sha = self.git("rev-parse", "HEAD", cwd=path)
             changed = self.changed_names(task_id, task.base_sha, sha)
-        self.store.record_commit(task_id, sha, changed, role, self.paths.contour(changed))
+        self.store.record_commit(task_id, sha, changed, role, self.contour(task_id, task.base_sha, sha))
         return sha
 
     def verify_branch(
@@ -676,6 +678,32 @@ class Workspace:
     def changed_names(self, tree: str, base: str, head: str) -> list[str]:
         output = run_git("diff", "--name-only", "-z", "--no-renames", base, head, cwd=self.task_worktree(tree))
         return [name for name in output.decode("utf-8").split("\0") if name]
+
+    def same_file(self, first: str, second: str, rel: str) -> bool:
+        content = self.file_at(first, rel)
+        return content is not None and content == self.file_at(second, rel)
+
+    def contour(self, tree: str, base: str, head: str, revert: bool = False) -> Contour:
+        changed = self.changed_names(tree, base, head)
+        deleted = [
+            path for path in changed
+            if self.file_at(head, path) is None and not (revert and path.endswith(".pw.ts"))
+        ]
+        return self.paths.contour(changed, deleted)
+
+    def changed_tests(self, tree: str, base: str, head: str) -> list[str]:
+        tests = [
+            path for path in self.changed_names(tree, base, head)
+            if self.paths.is_test(path) and self.file_at(base, path) is not None
+        ]
+        deleted = [path for path in tests if self.file_at(head, path) is None]
+        modified = [path for path in tests if path not in deleted]
+        found = []
+        if modified:
+            found.append(f"Изменены существующие тесты: {', '.join(modified)}.")
+        if deleted:
+            found.append(f"Удалены тесты: {', '.join(deleted)}.")
+        return found
 
     def head(self, task_id: str) -> str:
         return self.git("rev-parse", "HEAD", cwd=self.task_worktree(task_id))

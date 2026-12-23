@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps.qa.runner import protocol, registry, research, sandbox, worker
@@ -37,6 +38,19 @@ def load_operations(path: Path) -> tuple[list, list]:
         raise Blocked("файл операций не найден или не соответствует протоколу") from None
 
 
+def connection_options(url: str | None, password: str | None) -> dict:
+    options = dict(autocommit=True, connect_timeout=5)
+    if password:
+        return options | dict(host="127.0.0.1", port=5432, dbname="vibe", user="qa_runner", password=password)
+    try:
+        verified = conninfo_to_dict(url).get("sslmode") == "verify-full"
+    except psycopg.ProgrammingError:
+        verified = False
+    if not verified:
+        raise Blocked("DATABASE_URL должна быть строкой подключения с sslmode=verify-full")
+    return options | dict(conninfo=url)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Исполнитель QA Studio", allow_abbrev=False)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -62,14 +76,13 @@ def main() -> int:
 
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, stop)
-    if not os.environ.get("QA_RUNNER_PASSWORD"):
-        parser.error("не задана переменная QA_RUNNER_PASSWORD")
-    options = dict(
-        host="127.0.0.1", port=5432, dbname="vibe", user="qa_runner",
-        password=os.environ.pop("QA_RUNNER_PASSWORD"), autocommit=True, connect_timeout=5,
-    )
+    url, password = os.environ.pop("DATABASE_URL", None), os.environ.pop("QA_RUNNER_PASSWORD", None)
+    if bool(url) == bool(password):
+        parser.error("нужна одна из переменных: QA_RUNNER_PASSWORD для локального стенда или DATABASE_URL")
     try:
+        options = connection_options(url, password)
         with psycopg.connect(**options) as conn:
+            registry.check_role(conn)
             if args.action in ("queue", "recover"):
                 with psycopg.connect(**options) as browser:
                     worker.serve(conn, browser, shutdown, recover_only=args.action == "recover")

@@ -31,13 +31,15 @@
 
 | Каталог | Владелец | Права | Содержимое |
 |---|---|---|---|
-| `/opt/vibe` | `deploy:deploy` | `0755` | `vibe-studio`, `vibe-chat-e2e`, Python и журнал `deploys.log` |
+| `/opt/vibe` | `deploy:deploy` | `0755` | `vibe-studio`, `vibe-chat-e2e`, `vibe-chat-app`, Python и журнал `deploys.log` |
 | `/etc/vibe` | `root:root` | `0755` | Файлы окружения, ключи двух GitHub App, сертификат Supabase |
 | `/var/lib/vibe/factory` | `factory:factory` | `0700` | Базы SQLite, рабочая область, отчёты |
-| `/var/lib/vibe/qa` | `qa-runner:qa-runner` | `0750` | Попытки и исследования, после `S-1` |
+| `/var/lib/vibe/qa` | `qa-runner:qa-runner` | `0750` | Каталоги `attempts` и `researches`. Их создаёт исполнитель |
 | `/var/lib/vibe/repos` | `qa-planner:qa-planner` | `0750` | Копии `vibe-chat-app` и `vibe-chat-e2e` |
 
-Обработчик планирования читает commit чата из локальной копии. Если commit в ней нет, задача получает состояние `failed`. Поэтому таймер `qa-repos.timer` обновляет копии каждую минуту. Копии должны принадлежать `qa-planner`: Git отказывается читать репозиторий другого пользователя.
+Обработчик планирования читает commit чата из локальной копии. Если commit в ней нет, задача получает состояние `failed`. Поэтому таймер `qa-repos.timer` обновляет копии каждую минуту. Копии должны принадлежать `qa-planner`: Git отказывается обновлять репозиторий другого пользователя.
+
+Каталог каждой попытки имеет права `0750`, поэтому `qa-api` читает доказательства через группу `qa-runner`. Файл `users.json` и каталог исследования доступны только `qa-runner`. Путь `/var/lib/vibe/qa` задан в `systemd/qa-api.service` и `qa-runner.env`, значения должны совпадать. При другом пути или других правах API не найдёт файл и навсегда отметит доказательство как скрытое.
 
 ## Первая установка
 
@@ -63,6 +65,12 @@ git clone https://github.com/SlavaPush/vibe-studio.git /opt/vibe/vibe-studio
 ```bash
 git clone https://github.com/SlavaPush/vibe-chat-e2e.git /opt/vibe/vibe-chat-e2e
 ```
+
+```bash
+git clone https://github.com/SlavaPush/vibe-chat-app.git /opt/vibe/vibe-chat-app
+```
+
+Команда `catalog` исполнителя открывает обе копии из `/opt/vibe`. Каталог она читает из `vibe-chat-e2e`, копию `vibe-chat-app` обновлять не нужно. Если одной из копий нет, команда удалит запись каталога и не сообщит об ошибке, а новые задачи получат `catalog_missing`.
 
 ```bash
 sudo -u qa-planner git clone https://github.com/SlavaPush/vibe-chat-app.git /var/lib/vibe/repos/vibe-chat-app
@@ -103,7 +111,7 @@ sudoedit /etc/vibe/factory.env
 | `factory.env` | `FACTORY_REGISTRY_URL`, `RENDER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` |
 | `qa-api.env` | `DATABASE_URL` с ролью `qa_api` |
 | `qa-planner.env` | `DATABASE_URL` с ролью `qa_runner`, `QA_ANTHROPIC_API_KEY`, `QA_OPENAI_API_KEY` |
-| `qa-runner.env` | `DATABASE_URL` с ролью `qa_runner`, после `S-1` |
+| `qa-runner.env` | `DATABASE_URL` с ролью `qa_runner` |
 | `factory-app.pem` | Закрытый ключ GitHub App фабрики |
 | `qa-app.pem` | Закрытый ключ GitHub App QA Studio |
 
@@ -114,6 +122,8 @@ postgresql://<роль>.<ref проекта>:<пароль>@aws-0-eu-central-1.p
 ```
 
 Нужен порт `5432`. Обработчик и исполнитель держат блокировки базы в течение всего сеанса, порт `6543` для этого не подходит.
+
+В `qa-runner.env` задайте также `QA_STAGE_HOST` и `QA_PROD_HOST`: имена узлов Render без схемы и порта. Нужны оба значения, они должны отличаться и совпадать с адресами в реестре сред.
 
 Ключ GitHub App фабрики владелец передаёт через `scp` и устанавливает командой:
 
@@ -207,7 +217,7 @@ openssl s_client -connect 127.0.0.1:443 -servername <домен> </dev/null 2>/d
    sudo systemctl enable --now qa-api qa-repos.timer
    ```
 
-3. После `S-1` запишите каталог тестов и измерьте обе среды. Функция запускает команду исполнителя с его окружением и не выводит секреты:
+3. Запишите каталог тестов и измерьте обе среды. Функция запускает команду исполнителя с его окружением и не выводит секреты. Перед проверкой среды откройте её адрес `/healthz` и дождитесь ответа: сервис Render Free засыпает через 15 минут, а исполнитель его пока не будит (`S-2`).
 
    ```bash
    runner() { sudo systemd-run --quiet --pipe --wait --collect --uid=qa-runner -p EnvironmentFile=/etc/vibe/qa-runner.env -p WorkingDirectory=/opt/vibe/vibe-studio /opt/vibe/vibe-studio/apps/qa/api/.venv/bin/python -B infra/local/run_attempt.py "$@"; }
@@ -231,7 +241,7 @@ openssl s_client -connect 127.0.0.1:443 -servername <домен> </dev/null 2>/d
    sudo systemctl enable --now qa-planner factory-api
    ```
 
-5. После `S-1` запустите исполнитель. До этого он подключается только к базе локального стенда:
+5. Запустите исполнитель:
 
    ```bash
    sudo systemctl enable --now qa-runner

@@ -65,7 +65,9 @@ class Contour(StrEnum):
     server = "server"
 
 
-REWORK_SOURCES = frozenset({FailureKind.verify_failed, FailureKind.rolled_back, FailureKind.checks_failed})
+REWORK_SOURCES = frozenset(
+    {FailureKind.verify_failed, FailureKind.rolled_back, FailureKind.checks_failed, FailureKind.pr_rejected}
+)
 
 
 class AgentRole(StrEnum):
@@ -295,6 +297,7 @@ class Task(ContractModel):
     merge_pending: bool
     integration_started: bool
     changed_files: list[str]
+    notes: list[str] = Field(default_factory=list)
     fix_cycles: int = Field(ge=0, le=2)
     usage: Usage
     rework_count: int = Field(ge=0)

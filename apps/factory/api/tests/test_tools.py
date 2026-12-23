@@ -67,8 +67,6 @@ def test_allowed_write_creates_file(task):
         "apps/chat/web/package-lock.json",
         "apps/chat/web/vite.config.ts",
         "apps/chat/web/tsconfig.app.json",
-        "apps/chat/web/src/App.test.tsx",
-        "apps/chat/web/src/test/setup.ts",
         "apps/chat/web/src/new.spec.ts",
         "contracts/api.md",
         "apps/chat/api/main.py",
@@ -81,7 +79,7 @@ def test_allowed_write_creates_file(task):
         "apps/chat/web/src/../../api/x.ts",
         "/tmp/factory-absolute.ts",
         "apps/chat/web/src/script.sh",
-        "apps/chat/web/src/App.TEST.tsx",
+        "apps/chat/api/tests/test_models.py",
         "apps/chat/web/e2e/factory/a.pw.ts",
     ],
 )
@@ -155,28 +153,27 @@ def test_delete_file(task):
     assert developer.write_file("apps/chat/web/src/Old.tsx", "x\n").result == "ok"
     assert developer.delete_file("apps/chat/web/src/Old.tsx").result == "ok"
     assert not (root / "apps/chat/web/src/Old.tsx").exists()
-    assert developer.delete_file("apps/chat/web/src/App.test.tsx").result == "denied"
-    assert (root / "apps/chat/web/src/App.test.tsx").is_file()
+    assert developer.delete_file("apps/chat/web/package.json").result == "denied"
+    assert (root / "apps/chat/web/package.json").is_file()
 
 
-def test_backend_developer_changes_chat_tests(task, factory):
+def test_developer_changes_chat_tests_of_own_class(task, factory):
     _, task_id, root = task
     frontend = tools(task)
     factory.set_task(task_id, change_class="backend_api")
     developer = tools(task)
     qa = tools(task, AgentRole.qa)
-    for path in (
-        "apps/chat/api/tests/test_models.py",
-        "apps/chat/web/src/components/chat/ModelSelector.test.tsx",
-        "apps/chat/web/src/test/fixtures.ts",
-        "apps/chat/web/e2e/factory/support/mock-api.ts",
+    for path, interface in (
+        ("apps/chat/api/tests/test_models.py", "denied"),
+        ("apps/chat/web/src/components/chat/ModelSelector.test.tsx", "ok"),
+        ("apps/chat/web/src/test/fixtures.ts", "ok"),
+        ("apps/chat/web/e2e/factory/support/mock-api.ts", "denied"),
     ):
-        assert frontend.write_file(path, "x\n").result == "denied"
+        assert frontend.write_file(path, "y\n").result == interface
         assert qa.write_file(path, "x\n").result == "denied"
         assert developer.write_file(path, "x\n").result == "ok"
         assert (root / path).read_text() == "x\n"
     for path in ("apps/chat/api/tests/factory/test_tsk_1.py", "apps/chat/web/e2e/factory/a.pw.ts"):
         assert developer.write_file(path, "x\n").result == "denied"
-    assert frontend.delete_file("apps/chat/web/src/App.test.tsx").result == "denied"
     assert developer.delete_file("apps/chat/web/src/App.test.tsx").result == "ok"
     assert not (root / "apps/chat/web/src/App.test.tsx").exists()

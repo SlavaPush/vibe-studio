@@ -105,7 +105,9 @@ def record_catalog(conn, test_sha: str, ids: list[str]) -> None:
 
 
 def publish_catalog(conn, test_sha: str, files: dict, repositories=None) -> None:
-    rules_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip()
+    rules_sha = subprocess.check_output(
+        ["git", "-c", f"safe.directory={HERE.parents[1]}", "rev-parse", "HEAD"], cwd=HERE, text=True,
+    ).strip()
     published = [key for key, scenario in SCENARIOS.items() if scenario.path in files]
     ids = catalog_ids(test_sha, repositories)
     with conn.transaction():

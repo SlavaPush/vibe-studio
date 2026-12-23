@@ -1,5 +1,6 @@
 import contextlib
 import json
+import os
 import re
 import subprocess
 import threading
@@ -10,14 +11,14 @@ from pathlib import Path
 from .catalog import Scenario, manifest
 from .checks import Blocked, HERE, RESULTS_MB, clean, unpack_results
 
-ROOT_CA = HERE / "certs" / "rootCA.pem"
-STAND_NETWORK = "qa-stand_default"
+EGRESS_NETWORK = os.environ.get("QA_EGRESS_NETWORK") or "qa-stand_default"
 IMAGE_REPOSITORY = "vibe-chat-e2e"
 LABEL = "vibe.qa.runner"
 RUNNER_USER = "1001:1001"
 PROXY_PORT = 3128
 TIME_LIMIT = 300
 VERSION_INTERVAL = 0.5
+HOST = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"
 OUTPUT_LIMIT = 5 * 1024 * 1024
 stop = threading.Event()
 
@@ -25,13 +26,21 @@ stop = threading.Event()
 @dataclass(frozen=True)
 class Environment:
     host: str
-    caddy_port: int
+    port: int
 
 
 ENVIRONMENTS = {
     "stage": Environment("stage.test", 8443),
     "prod": Environment("prod.test", 8444),
 }
+ROOT_CA = HERE / "certs" / "rootCA.pem"
+if HOSTS := {key: host for key in ENVIRONMENTS if (host := os.environ.get(f"QA_{key.upper()}_HOST"))}:
+    if len(set(HOSTS.values())) != 2 or not all(re.fullmatch(HOST, host) for host in HOSTS.values()):
+        raise ValueError("QA_STAGE_HOST и QA_PROD_HOST должны содержать разные имена узлов без схемы и порта")
+    ENVIRONMENTS = {key: Environment(host, 443) for key, host in HOSTS.items()}
+    ROOT_CA = None
+if os.environ.get("QA_ROOT_CA"):
+    ROOT_CA = Path(os.environ["QA_ROOT_CA"])
 
 
 def docker(*args: str, timeout: float = 60) -> str:
@@ -78,6 +87,15 @@ def limits(attempt_id: str, memory: str, cpus: str, pids: int) -> list[str]:
     ]
 
 
+def root_ca_args() -> list[str]:
+    if ROOT_CA is None:
+        return []
+    return [
+        "--env", "NODE_EXTRA_CA_CERTS=/rootCA.pem",
+        "--mount", f"type=bind,source={ROOT_CA},target=/rootCA.pem,readonly",
+    ]
+
+
 def proxy_args(attempt_id: str, image_id: str, environment: Environment) -> list[str]:
     return [
         "create",
@@ -89,7 +107,7 @@ def proxy_args(attempt_id: str, image_id: str, environment: Environment) -> list
         "--network-alias", "proxy",
         "--sysctl", "net.ipv4.ip_forward=0",
         "--env", f"TARGET={environment.host}:443",
-        "--env", f"UPSTREAM={environment.host}:{environment.caddy_port}",
+        "--env", f"UPSTREAM={environment.host}:{environment.port}",
         "--env", f"PORT={PROXY_PORT}",
         "--mount", f"type=bind,source={HERE / 'proxy.mjs'},target=/proxy.mjs,readonly",
         "--entrypoint", "node",
@@ -112,8 +130,7 @@ def test_args(attempt_id: str, image_id: str, environment: Environment, scenario
         "--env", "HOME=/tmp", "--env", "TMPDIR=/tmp",
         "--env", f"BASE_URL=https://{environment.host}",
         "--env", f"PROXY_SERVER=http://proxy:{PROXY_PORT}",
-        "--env", "NODE_EXTRA_CA_CERTS=/rootCA.pem",
-        "--mount", f"type=bind,source={ROOT_CA},target=/rootCA.pem,readonly",
+        *root_ca_args(),
         "--mount", f"type=volume,source=qa-{attempt_id},target=/e2e/results,volume-nocopy",
         *mount,
         image_id,
@@ -134,8 +151,7 @@ def research_args(research_id: str, image_id: str, environment: Environment) -> 
         "--env", "HOME=/tmp", "--env", "TMPDIR=/tmp",
         "--env", f"BASE_URL=https://{environment.host}",
         "--env", f"PROXY_SERVER=http://proxy:{PROXY_PORT}",
-        "--env", "NODE_EXTRA_CA_CERTS=/rootCA.pem",
-        "--mount", f"type=bind,source={ROOT_CA},target=/rootCA.pem,readonly",
+        *root_ca_args(),
         image_id,
         "research",
     ]
@@ -161,7 +177,7 @@ def start_proxy(attempt_id: str, image_id: str, environment: Environment) -> Non
         f"qa-{attempt_id}",
     )
     docker(*proxy_args(attempt_id, image_id, environment))
-    docker("network", "connect", STAND_NETWORK, name)
+    docker("network", "connect", EGRESS_NETWORK, name)
     docker("start", name)
     deadline = time.monotonic() + 15
     while "ready" not in docker("logs", name).splitlines():

@@ -248,6 +248,7 @@ export interface Task {
   merge_pending: boolean
   integration_started: boolean
   changed_files: string[]
+  notes: string[]
   fix_cycles: number
   usage: Usage
   rework_count: number

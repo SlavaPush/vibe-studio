@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 for (const [name, port] of [['stage', 8443], ['prod', 8444]]) {
   const tls = { cert: readFileSync('/cert.pem'), key: readFileSync('/key.pem') }
   createServer(tls, (req, res) => {
-    const host = name + '.test'
+    const host = process.env[name.toUpperCase() + '_HOST'] ?? name + '.test'
     if (req.headers.host !== host && !req.headers.host.startsWith('127.0.0.1:')) {
       res.writeHead(421).end()
       return

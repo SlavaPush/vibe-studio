@@ -20,6 +20,8 @@ SOURCES = {
     "verify_failed": "проверка после деплоя не пройдена, выполнен автоматический откат",
     "rolled_back": "выпуск откатан администратором",
     "checks_failed": "обязательные проверки или критический E2E итогового commit не пройдены",
+    "pr_checks": "обязательные проверки PR не пройдены, PR закрыт до слияния",
+    "pr_rejected": "агент ревью отклонил PR, PR закрыт до слияния",
     "merge_queue": "ветка не обновилась до main без конфликта или обновлённая ветка не прошла проверки до слияния",
 }
 ACCESS_LINE = re.compile(r'"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) [^"]*" \d{3}')
@@ -115,10 +117,10 @@ class ReworkMaterials:
         release = self.store.get_candidate(context["release_id"]) if context.get("release_id") else None
         rollback = self.manual_rollback(release)
         items = [
-            ("Причина отката", lambda: self.reason(task, context, release, rollback), False),
+            ("Причина доработки", lambda: self.reason(task, context, release, rollback), False),
             ("События деплоя", lambda: self.deploys(task, [item for item in (release, rollback) if item]), False),
             ("Логи Render", lambda: self.render_logs(release, rollback), True),
-            ("Лог упавшей проверки GitHub Actions", lambda: self.actions_log(task, release), True),
+            ("Лог упавшей проверки GitHub Actions", lambda: self.actions_log(context, release), True),
             ("Исходный diff задачи", lambda: self.source_diff(context), False),
         ]
         raw = []
@@ -140,6 +142,11 @@ class ReworkMaterials:
             f"Причина: {task.rework_reason or 'нет данных'}",
             f"Комментарий администратора: {context.get('comment') or 'нет'}",
         ]
+        if source == "pr_rejected":
+            with self.store.db.connection() as conn:
+                review = self.store.load_review(conn, task.id, context.get("pr_head"))
+            changes = "\n".join(f"- {change}" for change in review.required_changes) if review else "нет данных"
+            lines.insert(1, f"Агент ревью требует изменить:\n{changes}")
         if release is not None:
             if release.verify is not None:
                 lines.append(f"Проверка после деплоя: {release.verify.model_dump_json()}")
@@ -226,13 +233,14 @@ class ReworkMaterials:
             start, end = str(data["nextStartTime"]), str(data.get("nextEndTime") or end)
         return "\n".join(lines) or "Строк уровня warning/error и трассировок за окно деплоя нет."
 
-    def actions_log(self, task: Task, release: ReleaseCandidate | None) -> str:
-        if release is None or not release.ci_run_ids or release.deploy is not None:
-            return "Не применимо: упавших проверок GitHub Actions итогового commit нет."
+    def actions_log(self, context: dict[str, Any], release: ReleaseCandidate | None) -> str:
+        run_ids = context.get("ci_run_ids") if release is None else release.ci_run_ids
+        if not run_ids or (release is not None and release.deploy is not None):
+            return "Не применимо: упавших проверок GitHub Actions нет."
         if self.github is None:
             return f"{UNAVAILABLE}: GitHub App не настроен"
         parts = []
-        for run_id in release.ci_run_ids:
+        for run_id in run_ids:
             for job in self.github.jobs(int(run_id)):
                 if job.get("conclusion") == "failure":
                     parts.append(f"Job {job.get('name')}:\n{self.github.job_log(int(job['id']))}")
