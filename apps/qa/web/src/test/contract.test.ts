@@ -246,7 +246,7 @@ describe('типы панели и примеры contracts/api.md', () => {
       if (result.category !== null) expect(SCENARIO_CATEGORIES).toContain(result.category)
     }
     for (const file of files) {
-      expectKeys(Object.assign({ title: null }, file), EVIDENCE)
+      expectKeys(file, EVIDENCE)
       expect(EVIDENCE_KINDS).toContain(file.kind)
       expect(EVIDENCE_STATUSES).toContain(file.status)
       if (file.reason !== null) expect(EVIDENCE_REASONS).toContain(file.reason)
