@@ -151,6 +151,23 @@ class ProdReleaseStatus(StrEnum):
     stopped = "stopped"
 
 
+class ProdUnavailableCode(StrEnum):
+    not_configured = "not_configured"
+    registry_unavailable = "registry_unavailable"
+    prod_not_registered = "prod_not_registered"
+    prod_url_mismatch = "prod_url_mismatch"
+    prod_release_active = "prod_release_active"
+    stage_release_active = "stage_release_active"
+    stage_release_blocked = "stage_release_blocked"
+    stage_not_verified = "stage_not_verified"
+    render_unavailable = "render_unavailable"
+    render_deploy_active = "render_deploy_active"
+    live_deploy_not_found = "live_deploy_not_found"
+    prod_version_mismatch = "prod_version_mismatch"
+    already_released = "already_released"
+    rollback_deploy_not_found = "rollback_deploy_not_found"
+
+
 class ReleaseOrigin(StrEnum):
     task = "task"
     auto_revert = "auto_revert"
@@ -472,7 +489,9 @@ class ProdReleaseState(ContractModel):
     stage_sha: str | None
     stage_release_id: str | None
     prod_sha: str | None
+    live_sha: str | None
     can_release: bool
+    unavailable_code: ProdUnavailableCode | None
     unavailable_reason: str | None
     releases: list[ProdRelease]
 

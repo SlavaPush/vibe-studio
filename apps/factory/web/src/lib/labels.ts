@@ -86,14 +86,11 @@ export function prodReleaseView(release: ProdRelease) {
   }
 }
 
-const PROD_NOT_CHECKED = 'Render недоступен: состояние prod не проверено.'
-const PROD_IS_STAGE = 'Версия stage уже работает на prod.'
-
 export function unverifiedProd(state: ProdReleaseState, error: string | null) {
-  const reason = state.unavailable_reason
-  if (error || !state.configured || reason === PROD_NOT_CHECKED) return 'Рабочая версия не проверена'
+  const code = state.unavailable_code
+  if (error || !state.configured || code === 'render_unavailable') return 'Рабочая версия не проверена'
   const changed = state.releases.find((release) => release.status !== 'failed' || release.rollback)
-  const confirmed = changed?.status === 'deploying' || reason === PROD_IS_STAGE
+  const confirmed = changed?.status === 'deploying' || code === 'already_released'
     || (state.can_release && changed?.status !== 'stopped')
   return confirmed ? null : 'Рабочая версия не подтверждена'
 }

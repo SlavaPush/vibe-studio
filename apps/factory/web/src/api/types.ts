@@ -112,13 +112,31 @@ export interface ProdRelease {
   reason: string | null
 }
 
+export type ProdUnavailableCode =
+  | 'not_configured'
+  | 'registry_unavailable'
+  | 'prod_not_registered'
+  | 'prod_url_mismatch'
+  | 'prod_release_active'
+  | 'stage_release_active'
+  | 'stage_release_blocked'
+  | 'stage_not_verified'
+  | 'render_unavailable'
+  | 'render_deploy_active'
+  | 'live_deploy_not_found'
+  | 'prod_version_mismatch'
+  | 'already_released'
+  | 'rollback_deploy_not_found'
+
 export interface ProdReleaseState {
   configured: boolean
   configuration_error: string | null
   stage_sha: string | null
   stage_release_id: string | null
   prod_sha: string | null
+  live_sha: string | null
   can_release: boolean
+  unavailable_code: ProdUnavailableCode | null
   unavailable_reason: string | null
   releases: ProdRelease[]
 }

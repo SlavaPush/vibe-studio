@@ -53,15 +53,17 @@ describe('состояние prod', () => {
   })
 
   it.each([
-    ['расхождение', { can_release: false, unavailable_reason: 'На prod работает версия fffffff, а в реестре сред записана 5e0c1a7.' }, 'Рабочая версия не подтверждена'],
-    ['Render недоступен', { can_release: false, unavailable_reason: 'Render недоступен: состояние prod не проверено.' }, 'Рабочая версия не проверена'],
+    ['расхождение', { can_release: false, unavailable_code: 'prod_version_mismatch' as const, live_sha: 'f'.repeat(40) }, 'Рабочая версия не подтверждена'],
+    ['Render недоступен', { can_release: false, unavailable_code: 'render_unavailable' as const, live_sha: null }, 'Рабочая версия не проверена'],
     ['после остановки', { releases: [{ ...rolledBack, status: 'stopped' as const }] }, 'Рабочая версия не подтверждена'],
     ['версия проверена', {}, null],
-  ])('карточка prod: %s', (_, changes, mark) => {
+  ])('карточка prod: %s', (name, changes, mark) => {
     renderState({ ...prodState, ...changes })
     const card = within(block()).getByText('prod', { selector: 'dt' }).parentElement as HTMLElement
     expect(card).toHaveTextContent(mark ? `${mark}Последняя зарегистрированная версия: 5e0c1a7` : '5e0c1a7Последняя зарегистрированная версия')
-    expect(card).not.toHaveTextContent('fffffff')
+    const live = within(card).queryByText(/Фактическая версия в Render/)
+    if (name === 'расхождение') expect(live).toHaveTextContent('Фактическая версия в Render: fffffff')
+    else expect(live).not.toBeInTheDocument()
   })
 
   it('без настройки видны версии реестра и причина, действие отключено', () => {
