@@ -117,7 +117,7 @@ class Structure(unittest.TestCase):
             {"action": "open"}, {"action": "select", "target": language, "option": "English"},
             {"action": "text", "target": language, "expected": "English", "criterion": "c1"}, {"action": "reload"},
             {"action": "text", "target": language, "expected": "English", "criterion": "c1"}])
-        self.rejected("reload_missing", model[:4], plan_for(model[:4], requirement="Сохраняется после обновления страницы"))
+        self.rejected("reload_missing", model[:4], scenario="model-reload")
         self.rejected("no_assertion_after_action", [*model[:4], model[4]])
 
     def test_persistence_rules_follow_plan(self):
@@ -171,15 +171,21 @@ class Structure(unittest.TestCase):
         theme = EXAMPLES[3]["steps"]
         self.rejected("value_unchanged", theme, observations=[{"step": 2, "observed": True}])
 
-    def test_answer_word_inside_other_words(self):
-        steps = EXAMPLES[1]["steps"]
-        for requirement in ("Значение поля «Сообщение» соответствует введённому тексту после обновления",
-                            "Неотправленный текст остаётся в поле «Сообщение»", "Ответственный текст сообщения"):
+    def test_kind_follows_operations_and_scenario(self):
+        create = [{"action": "open"}, {"action": "click", "target": {"role": "button", "name": "Новый диалог"}}]
+        empty = [*create, {"action": "value", "target": MESSAGE, "expected": "", "criterion": "c1"}]
+        listed = [*create, {"action": "visible", "target": {"role": "button", "name": "Переименовать диалог «Новый диалог»"},
+                            "criterion": "c1"}]
+        for steps, requirement in (
+            (empty, "В новом диалоге поле «Сообщение» пустое, ответа ассистента нет"),
+            (listed, "После обновления списка диалогов виден новый диалог"),
+            (listed, "Подпись диалога совпадает с каталогом названий, GET /api/models не меняется"),
+            (EXAMPLES[1]["steps"], "Текст в поле «Сообщение» сохраняется после обновления, ответ не запрашивается"),
+        ):
             with self.subTest(requirement):
-                self.assertNotIn("reply", generate.kinds(steps, plan_for(steps, requirement=requirement), "tsk_1"))
                 self.check(steps, plan_for(steps, requirement=requirement))
-        self.assertIn("reply", generate.kinds(steps, plan_for(steps, requirement="Чат отвечает на сообщение «Привет»"), "tsk_1"))
-        self.assertIn("reply", generate.kinds(steps, plan_for(steps, requirement="Получен ответ на отправленное сообщение"), "tsk_1"))
+        self.rejected("reply_scenario", [*create, FILL, VALUE, SEND, RECEIVED])
+        self.rejected("send_count", empty, scenario="chat-reply")
 
     def test_catalog_rules(self):
         steps = EXAMPLES[4]["steps"]
@@ -208,7 +214,6 @@ class Structure(unittest.TestCase):
         other = dict(FILL, value="Пока")
         self.check(reply(FILL, VALUE, SEND, RECEIVED), plan, "chat-reply")
         self.rejected("reply_scenario", reply(FILL, VALUE, SEND, RECEIVED), plan)
-        self.rejected("send_count", reply(FILL, VALUE), plan)
         for code, steps in (
             ("send_count", (FILL, VALUE)), ("send_count", (FILL, SEND, FILL, SEND, RECEIVED)),
             ("reply_count", (FILL, SEND, VALUE)), ("reply_not_last", (FILL, SEND, RECEIVED, VALUE)),

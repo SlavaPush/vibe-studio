@@ -1,7 +1,6 @@
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -44,9 +43,6 @@ MESSAGE_FIELD = ("textbox", "Сообщение")
 RENAME_FIELD = ("textbox", protocol.PRESS_FIELD)
 DEFAULTS = {("text", MODEL_FIELD): "Авто", ("value", MESSAGE_FIELD): ""}
 NEW_DIALOG = "Новый диалог"
-PERSIST_WORDS = re.compile(r"\b(?:обновлен|обновит|обновля|перезагруз|reload)", re.I)
-REPLY_WORDS = re.compile(r"\b(?:ответ(?!ствен)|отвеча)", re.I)
-SEND_WORDS = re.compile(r"\b(?:отправ|сообщени)", re.I)
 TOGGLES = ("checkbox", "radio", "switch")
 SETTERS = {"text": "select", "value": "fill", "checked": "click"}
 AUTO = "Авто"
@@ -252,22 +248,16 @@ def same(left: dict, right: dict) -> bool:
     return canonical_target(left["target"]) == canonical_target(right["target"])
 
 
-def criterion_text(plan: dict) -> str:
-    return " ".join(" ".join(str(item.get(field, "")) for field in ("requirement", "action", "expected"))
-                    for item in plan["criteria"]).casefold()
-
-
-def kinds(steps: list[dict], plan: dict, scenario: str) -> set[str]:
-    text = criterion_text(plan)
+def kinds(steps: list[dict], scenario: str) -> set[str]:
     found = set()
     if SCENARIO_KINDS.get(scenario):
         found.add(SCENARIO_KINDS[scenario])
     actions = {op["action"] for op in steps}
-    if "reload" in actions or PERSIST_WORDS.search(text):
+    if "reload" in actions:
         found.add("persist")
-    if "optionsEqualCatalog" in actions or "/api/models" in text or ("совпада" in text and "каталог" in text):
+    if "optionsEqualCatalog" in actions:
         found.add("catalog")
-    if actions & {"send", "replyReceived"} or (REPLY_WORDS.search(text) and SEND_WORDS.search(text)):
+    if actions & {"send", "replyReceived"}:
         found.add("reply")
     return found
 
@@ -483,7 +473,7 @@ def violations(steps: list[dict], plan: dict, stored: list[dict], scenario: str,
     if not any(op["action"] in ASSERTIONS for op in steps):
         yield Rejected("no_assertions", "в тесте нет утверждений")
         return
-    found = kinds(steps, plan, scenario)
+    found = kinds(steps, scenario)
     strict = SCENARIO_KINDS.get(scenario) == "persist"
     checks = [(check_links, steps, plan, stored), (check_data, steps, plan),
               (check_after_action, steps, plan, strict)]
