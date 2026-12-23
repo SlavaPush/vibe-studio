@@ -367,7 +367,8 @@ def test_negative_answer_and_repeat_without_new_call(user, db, e2e):
     assert stored(db, state(db, other)[3])[5] == sha and len(accepting.requests) == 1
 
 
-def test_new_plan_version_needs_new_decision(user, db, e2e):
+@pytest.mark.parametrize("answer,step", [(ACCEPT, "start"), (REJECT, "research")])
+def test_new_plan_version_needs_new_decision(user, db, e2e, answer, step):
     task_id = make_task(db, user, "model", test_sha=e2e["sha"])
     assert run(e2e, task_id, Model(REJECT)).step == "research"
     db.execute("UPDATE qa.plans SET status = 'superseded' WHERE task_id = %s", (task_id,))
@@ -379,11 +380,11 @@ def test_new_plan_version_needs_new_decision(user, db, e2e):
     db.execute("UPDATE qa.tasks SET status = 'generating', step = 'research', plan_version = 2, test_id = NULL, reason = NULL"
                " WHERE id = %s", (task_id,))
     add_research(db, task_id, CASES["model"]["steps"], {}, plan_version=2)
-    model = Model(ACCEPT)
+    model = Model(answer)
     task = run(e2e, task_id, model)
-    assert task.step == "start" and len(model.requests) == 1
+    assert (task.status, task.step) == ("generating", step) and len(model.requests) == 1
     assert db.execute("SELECT plan_version, review_ok FROM qa.verifications WHERE task_id = %s ORDER BY plan_version",
-                      (task_id,)).fetchall() == [(1, False), (2, True)]
+                      (task_id,)).fetchall() == [(1, False), (2, answer is ACCEPT)]
 
 
 def test_invalid_and_unknown_answers(user, db, e2e):
