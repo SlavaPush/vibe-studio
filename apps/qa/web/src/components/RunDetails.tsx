@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { Attempt, Participant, Report, Run, TestRecord } from '@/api/types'
+import { ScenarioSignal } from '@/components/common'
 import { Proofs } from '@/components/Evidence'
 import { Icon } from '@/components/Icon'
 import { RunCancel, RunRepeat } from '@/components/RunActions'
@@ -147,15 +148,11 @@ function Scenarios({ data, run, ...details }: Details & { data: CardData; run: R
       </div>
       <ul>{[...scenarios].map((id) => {
         const value = report.results.find((item) => item.scenario_id === id)?.result
-        const kind = value === 'passed' ? 'good' : value === 'failed' ? 'bad' : value ? 'warn' : 'neutral'
         return (
           <li key={id}>
             <button onClick={() => setSelected(id)}>
               <span>{name(id)}</span>
-              <span className={`signal ${kind}`}>
-                <Icon name={kind === 'warn' ? 'alert' : kind === 'neutral' ? 'pending' : kind} />
-                {value === 'blocked' ? 'Нет заключения' : value ? SCENARIO_RESULT[value] : 'Нет результата'}
-              </span>
+              <ScenarioSignal value={value} />
               <Icon name="next" />
             </button>
           </li>

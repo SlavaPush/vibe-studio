@@ -19,7 +19,10 @@ export function describeRequest(request: StageRequest): string {
 }
 
 const REQUESTS: Record<string, string> = { one: 'обращение', few: 'обращения', many: 'обращений', other: 'обращения' }
+const SCENARIOS: Record<string, string> = { one: 'сценарий', few: 'сценария', many: 'сценариев', other: 'сценария' }
 const rules = new Intl.PluralRules('ru-RU')
+
+export const scenarioCount = (count: number) => `${count} ${SCENARIOS[rules.select(count)]}`
 
 export function stageBusy(overview: Pick<Overview, 'stage_holder' | 'queue'>): string | null {
   const { stage_holder, queue } = overview

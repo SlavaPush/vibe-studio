@@ -179,7 +179,7 @@ class Client:
 
     def create(self, **changes):
         body = {
-            "kind": "saved", "scenario_id": "smoke", "test_sha": TEST_SHA, "environment": "stage",
+            "kind": "saved", "scenario_ids": ["smoke"], "test_sha": TEST_SHA, "environment": "stage",
             "version_no": 2, "idempotency_key": secrets.token_hex(8),
         }
         return self.request("POST", "/api/tasks", body | changes, status=201)

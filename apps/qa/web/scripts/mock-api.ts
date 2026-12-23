@@ -10,6 +10,13 @@ const LOGINS: Record<string, Json> = {
   'participant-2': { id: 'prt_2', display_name: 'Участник 2' },
 }
 const PASSWORD = 'mock-password-1'
+const SCENARIOS: Record<string, string> = {
+  'auth-session': 'Сеанс после выхода и повторного входа',
+  'conversation-isolation': 'Изоляция диалогов пользователей',
+  login: 'Вход тестовых пользователей',
+  'model-catalog': 'Список моделей совпадает с каталогом API',
+  'model-session-boundary': 'Выбор модели при смене пользователя',
+}
 
 function apiError(res: ServerResponse, status: number, code: string, message: string, headers: Record<string, string> = {}) {
   send(res, status, { code, message, retryable: status === 429 || code === 'access_unavailable', operation_id: `op_${'0'.repeat(32)}` }, headers)
@@ -32,6 +39,15 @@ function createState(examples: Json) {
   const overview = clone(examples.Overview[0])
   const tasks: Json[] = empty ? [] : [clone(examples.Task[4])]
   const runs: Json[] = empty ? [] : [clone(examples.Run[1]), clone(examples.Run[3])]
+  const [smoke] = overview.saved
+  for (const [scenario_id, title] of Object.entries(SCENARIOS)) {
+    const check = { scenario_id, selection: 'required', reason: 'Выбранный сценарий', has_test: true }
+    overview.saved.push({ ...clone(smoke), scenario_id, title, checks: [...clone(smoke.checks), check] })
+  }
+  if (!empty) {
+    const [{ id, task_id, target, finished_at }] = runs
+    smoke.latest = [{ environment: target.environment, task_id, run_id: id, finished_at, result: 'passed' }]
+  }
   const events: Json[] = []
   const seqs = new Map<string, number>()
   if (!empty) {
@@ -104,7 +120,14 @@ export function mockApi(): Plugin {
     if (attempt) {
       Object.assign(attempt, { status: 'finished', result: 'passed', finished_at: now(), duration_ms: Date.now() - Date.parse(attempt.started_at) })
       emit(run.task_id, 'attempt_changed', attempt.id, 'finished', null, `Завершён ${attempt.scenario_id}.`)
-      report.results = [{ scenario_id: attempt.scenario_id, result: 'passed', category: null, flaky: false, reasons: [] }]
+      const others = (state.tasks.find((item) => item.id === run.task_id)?.scenario_ids ?? []).filter((item: string) => item !== 'smoke')
+      report.attempts.push(...others.map((scenario_id: string) => ({ ...structuredClone(attempt), id: `att_${++state.nextId}`, scenario_id })))
+      report.results = ['smoke', ...others].map((scenario_id) => ({ scenario_id, result: 'passed', category: null, flaky: false, reasons: [] }))
+      const { environment } = run.target
+      for (const saved of state.overview.saved.filter((item: Json) => report.results.some((result: Json) => result.scenario_id === item.scenario_id))) {
+        const latest = { environment, task_id: run.task_id, run_id: run.id, finished_at: now(), result: 'passed' }
+        saved.latest = [...saved.latest.filter((item: Json) => item.environment !== environment), latest]
+      }
     }
     observe(run, 'after')
     changeRun(run, 'finished', { finished_at: now(), conclusion: 'pass', reasons: [] })
@@ -282,7 +305,9 @@ export function mockApi(): Plugin {
         state.nextId += 1
         const id = `tsk_${state.nextId}`
         const runId = `run_${state.nextId}`
-        const created = { ...structuredClone(examples.Task[0]), id, author: who, created_at: now(), updated_at: now(), target: env.target, scenario_id: body.scenario_id, first_run_id: runId }
+        const others = (body.scenario_ids ?? []).filter((item: string) => item !== 'smoke').sort()
+        const scenarios = body.kind === 'saved' ? { scenario_ids: others.length ? others : ['smoke'] } : { kind: 'text', text: body.text, scenario_ids: null }
+        const created = { ...structuredClone(examples.Task[0]), id, author: who, created_at: now(), updated_at: now(), target: env.target, ...scenarios, first_run_id: runId }
         const run = { ...structuredClone(examples.Run[0]), id: runId, task_id: id, initiator: who, created_at: now(), target: env.target }
         state.tasks.push(created)
         state.runs.push(run)

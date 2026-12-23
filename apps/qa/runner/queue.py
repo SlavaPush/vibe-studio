@@ -8,7 +8,10 @@ from .catalog import SCENARIOS
 
 RUN = """
     SELECT r.*, t.scenario_id AS selected, t.content AS generated_content, t.path AS generated_path,
-           p.checks, p.blocks_if_missing
+           p.checks, p.blocks_if_missing, (
+               SELECT jsonb_object_agg(s.scenario_id, s.file_sha256) FROM qa.tests s
+               WHERE s.task_id = r.task_id AND s.plan_version = r.plan_version
+           ) || jsonb_build_object(t.scenario_id, r.file_sha256) AS hashes
     FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
     JOIN qa.plans p ON p.task_id = r.task_id AND p.version = r.plan_version
 """
@@ -172,7 +175,7 @@ def start_attempt(conn, run, scenarios, number=1):
     event(conn, run, f"Начат {scenario}." if number == 1 else f"Начата повторная попытка {scenario}.",
           attempt=attempt_id, status="running")
     lease = registry.Lease(run["id"], attempt_id, row["lease_no"], run["image"],
-                           run["file_sha256"] if scenario == run["selected"] else None)
+                           run["hashes"].get(scenario))
     generated = None
     if scenario == run["selected"] and run["generated_content"] is not None:
         generated = {"path": run["generated_path"], "content": bytes(run["generated_content"])}

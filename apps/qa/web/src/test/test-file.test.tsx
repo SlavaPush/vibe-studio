@@ -24,7 +24,7 @@ async function digest(bytes: Uint8Array<ArrayBuffer>) {
 
 async function card(api: FakeApi, file: () => Response, sha?: string) {
   const task = {
-    ...example<Task>('Task'), kind: 'text', text: 'Проверь модель', scenario_id: null, mode: 'mock',
+    ...example<Task>('Task'), kind: 'text', text: 'Проверь модель', scenario_ids: null, mode: 'mock',
     status: 'generating', step: 'start', test_id: 'tst_1', plan_version: 1, first_run_id: null,
   } as Task
   const plan = { ...example<Plan>('Plan'), task_id: task.id, version: task.plan_version! } as Plan

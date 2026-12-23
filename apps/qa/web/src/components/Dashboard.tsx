@@ -1,16 +1,17 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useId, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { createTask, getOverview, listRuns, listTasks } from '@/api/client'
-import type { Comparison, CreateSavedTask, CreateTextTask, Overview, Remaining, Run, Task, TaskExample } from '@/api/types'
+import type { Comparison, CreateTextTask, Overview, Remaining, Run, Task, TaskExample } from '@/api/types'
 import { CheckTarget } from '@/components/CheckTarget'
-import { EnvironmentSelect, LoadProblem, StreamStatus } from '@/components/common'
+import { CreateNotice, EnvironmentSelect, LoadProblem, StreamStatus } from '@/components/common'
 import { Icon } from '@/components/Icon'
 import { Attention, BuildRecord, Environments, Runner } from '@/components/Overview'
 import { Readiness } from '@/components/Readiness'
 import { ChoosePair, RunComparison, Sample, type ComparisonNavigation } from '@/components/RunComparison'
 import { OverviewFilters, RunHistory, TaskHistory, type FilterProps, type HistoryData } from '@/components/RunHistory'
+import { Scenarios } from '@/components/Scenarios'
 import { BackLink, Dialog, PageTitle } from '@/components/Workspace'
-import { ActionAlert, Button, Muted, Section, fieldClass } from '@/components/ui'
+import { Button, Muted, Section, fieldClass } from '@/components/ui'
 import { stageBusy } from '@/lib/describe'
 import { showTarget } from '@/lib/focus'
 import { comparisonPath, defaultFilters, runSelection, taskTitle, updatedAt } from '@/lib/history'
@@ -62,23 +63,6 @@ interface FormProps {
   onCreated: (task: Task) => void
   onRefresh: () => void
   writable: boolean
-}
-
-function CreateNotice({ action, onRefresh }: {
-  action: Pick<ReturnType<typeof useAction>, 'notice' | 'sending' | 'retry' | 'dismiss'>
-  onRefresh: () => void
-}) {
-  const alert = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const active = document.activeElement
-    if (action.notice && (active === document.body || active?.matches(':disabled'))) alert.current?.focus()
-  }, [action.notice])
-  if (!action.notice) return null
-  return (
-    <div ref={alert} tabIndex={-1}>
-      <ActionAlert notice={action.notice} sending={action.sending} onRetry={action.retry} onRefresh={onRefresh} onDismiss={action.dismiss} />
-    </div>
-  )
 }
 
 function TextForm({ overview, onCreated, onRefresh, writable }: FormProps) {
@@ -169,85 +153,6 @@ function TextForm({ overview, onCreated, onRefresh, writable }: FormProps) {
   )
 }
 
-function SavedForm({ overview, onCreated, onRefresh, writable }: FormProps) {
-  const scenarioId = useId()
-  const choice = useCheckTarget(overview, writable)
-  const { scenario, saved } = choice
-  const [invalid, setInvalid] = useState<string | null>(null)
-  const action = useAction<CreateSavedTask, Task>('create-saved', createTask, onCreated)
-  const locked = action.sending || action.awaiting
-
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!writable || locked || choice.changed) return
-    const { target } = choice
-    if (!target || !saved) {
-      setInvalid('Выберите доступную среду и сценарий.')
-      return
-    }
-    setInvalid(null)
-    action.submit({
-      kind: 'saved',
-      environment: target.environment,
-      version_no: target.version_no,
-      scenario_id: saved.scenario_id,
-      test_sha: saved.test_sha,
-    })
-  }
-
-  return (
-    <Section id="saved-title" title="Запустить сохранённый сценарий">
-      {!overview.saved.length && !scenario && !locked ? (
-        <Muted>Сохранённых сценариев нет.</Muted>
-      ) : (
-        <form className="grid gap-3" onSubmit={submit} aria-busy={action.sending} noValidate>
-          <EnvironmentSelect
-            environments={overview.environments}
-            busy={stageBusy(overview)}
-            value={choice.environment}
-            onChange={(value) => { choice.chooseEnvironment(value); setInvalid(null) }}
-            label="Среда сценария"
-            disabled={locked}
-          />
-          <div className="grid gap-1">
-            <label htmlFor={scenarioId} className="text-sm font-medium">
-              Сценарий
-            </label>
-            <select
-              id={scenarioId}
-              className={fieldClass}
-              value={scenario}
-              disabled={locked}
-              onChange={(event) => { choice.chooseScenario(event.target.value); setInvalid(null) }}
-            >
-              <option value="">Выберите сценарий</option>
-              {scenario && !overview.saved.some((item) => item.scenario_id === scenario) && (
-                <option value={scenario} disabled>{scenario} · Нет данных</option>
-              )}
-              {overview.saved.map((item) => (
-                <option key={item.scenario_id} value={item.scenario_id}>
-                  {item.title} ({item.scenario_id})
-                </option>
-              ))}
-            </select>
-            {saved && <Muted>{saved.title}</Muted>}
-          </div>
-          {invalid && (
-            <p role="alert" className="text-sm text-destructive">
-              {invalid}
-            </p>
-          )}
-          <CreateNotice action={action} onRefresh={onRefresh} />
-          <CheckTarget choice={choice} locked={locked} />
-          <Button type="submit" disabled={locked || choice.changed} className="justify-self-start">
-            {action.sending ? 'Ставим задачу…' : 'Запустить проверку'}
-          </Button>
-        </form>
-      )}
-    </Section>
-  )
-}
-
 const lastEventId = (data: HistoryData) => data.overview.last_event_id
 
 interface DashboardProps extends FilterProps, StreamSession {
@@ -322,6 +227,7 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
               <Sample data={data} name={name} />
             </div>
             <Attention data={data} name={name} />
+            <Scenarios overview={data.overview} now={data.now} writable={writable} onCreated={onOpenTask} onRefresh={live.refresh} />
             <RunHistory data={data} filters={filters} setFilters={setFilters} name={name} choose={choose} selection={selection} />
             <Runner data={data} name={name}><Limits overview={data.overview} /></Runner>
           </div>
@@ -340,7 +246,6 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
           {!writable && <p role="alert">Нет актуальных данных. Дождитесь восстановления связи.</p>}
           <fieldset className="create-form grid gap-3" disabled={!writable || build === null}>
             <TextForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} writable={writable} />
-            <SavedForm overview={data.overview} onCreated={onOpenTask} onRefresh={live.refresh} writable={writable} />
           </fieldset>
         </Dialog>
       )}

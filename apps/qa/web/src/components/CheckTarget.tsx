@@ -14,34 +14,34 @@ function Version({ target, sha, choice, full }: { target?: Target | null; sha?: 
       {choice.environment && <span>{choice.environment} · {target
         ? <>версия {target.version_no} · SHA {hash(target.commit_sha)}</>
         : 'сборка недоступна'}</span>}
-      {choice.scenario && <span>{choice.scenario} · {sha ? <>SHA теста {hash(sha)}</> : 'тест недоступен'}</span>}
+      {choice.test.sha && <span>Сценарии · {sha ? <>SHA тестов {hash(sha)}</> : 'тесты недоступны'}</span>}
     </>
   )
 }
 
-export function CheckTarget({ choice, locked }: { choice: Choice; locked: boolean }) {
+export function CheckTarget({ choice, locked, onAccepted }: { choice: Choice; locked: boolean; onAccepted?: () => void }) {
   const box = useRef<HTMLDivElement>(null)
-  const { build, test, target, saved, changed } = choice
-  if (!build && !test) return null
-  const available = (!build || target) && (!test || saved?.test_sha)
+  const { build, test, target, testSha, changed } = choice
+  if (!build && !test.sha) return null
+  const available = (!build || target) && (!test.sha || testSha)
   return (
     <div className="check-target" ref={box} tabIndex={-1}>
       {changed ? (
         <>
           <div role="alert" aria-atomic="true">
             <strong>{available ? 'Цель проверки изменилась' : 'Цель проверки недоступна'}</strong>
-            <p><b>{locked ? 'В запросе' : 'Было'}</b> <Version choice={choice} target={build?.target} sha={test?.sha} full /></p>
-            <p><b>Сейчас</b> <Version choice={choice} target={target} sha={saved?.test_sha} full /></p>
+            <p><b>{locked ? 'В запросе' : 'Было'}</b> <Version choice={choice} target={build?.target} sha={test.sha} full /></p>
+            <p><b>Сейчас</b> <Version choice={choice} target={target} sha={testSha} full /></p>
           </div>
           {!locked && (available ? (
-            <Button variant="outline" key={`${target?.version_no}:${target?.commit_sha}:${saved?.test_sha}`}
-              onClick={() => { choice.accept(); showTarget(box.current) }}>Принять новую цель</Button>
+            <Button variant="outline" key={`${target?.version_no}:${target?.commit_sha}:${testSha}`}
+              onClick={() => { choice.accept(); showTarget(box.current); onAccepted?.() }}>Принять новую цель</Button>
           ) : <p>Измените выбор или дождитесь обновления данных.</p>)}
         </>
       ) : (
         <details>
-          <summary><span><Version choice={choice} target={build?.target} sha={test?.sha} /></span></summary>
-          <p><Version choice={choice} target={build?.target} sha={test?.sha} full /></p>
+          <summary><span><Version choice={choice} target={build?.target} sha={test.sha} /></span></summary>
+          <p><Version choice={choice} target={build?.target} sha={test.sha} full /></p>
         </details>
       )}
     </div>

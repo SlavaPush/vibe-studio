@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 
 from app import queries
 from app.auth import Session
-from app.db import access_timeout, one
+from app.db import access_timeout, many, one
 from app.errors import Error
 from app.schemas import Action, Plan, Test
 
@@ -147,11 +147,18 @@ def model_mode():
 async def create_task(conn, user: Session, object_id, body):
     if body.kind == "text":
         return await create_text_task(conn, user, body)
-    saved = await one(conn, "SELECT * FROM qa.saved_scenarios WHERE scenario_id = %s", (body.scenario_id,))
-    if not saved or saved["test_sha"] != body.test_sha:
+    selected = [item for item in body.scenario_ids if item != "smoke"] or ["smoke"]
+    saved = await many(conn, """
+        SELECT * FROM qa.saved_scenarios WHERE scenario_id = ANY(%s) AND test_sha = %s ORDER BY scenario_id
+    """, (body.scenario_ids, body.test_sha))
+    if len(saved) != len(body.scenario_ids):
         raise Error("version_mismatch")
+    saved = [item for item in saved if item["scenario_id"] in selected]
     target = await target_for(conn, body)
-    task_id, test_id, run_id = "tsk_" + uuid4().hex, "tst_" + uuid4().hex, "run_" + uuid4().hex
+    task_id, run_id = "tsk_" + uuid4().hex, "run_" + uuid4().hex
+    test_ids = ["tst_" + uuid4().hex for _ in saved]
+    test_id, scenario_id = test_ids[0], saved[0]["scenario_id"]
+    checks = Jsonb(list({check["scenario_id"]: check for item in saved for check in item["checks"]}.values()))
     await conn.execute("""
         INSERT INTO qa.tasks (
             id, author_id, author_name, suspension_seq, kind, scenario_id, target, mode,
@@ -159,7 +166,7 @@ async def create_task(conn, user: Session, object_id, body):
         ) VALUES (%s, %s, %s, %s, 'saved', %s, %s, 'none', 'ready', 1, %s, %s)
     """, (
         task_id, user.actor.id, user.actor.display_name, user.suspension_seq,
-        body.scenario_id, target, test_id, run_id,
+        scenario_id, target, test_id, run_id,
     ))
     plan = await one(conn, """
         INSERT INTO qa.plans (
@@ -168,23 +175,26 @@ async def create_task(conn, user: Session, object_id, body):
         ) VALUES (%s, 1, 'approved', %s, statement_timestamp(), %s, %s, %s, %s, %s, %s, %s, qa.required_checks(%s))
         RETURNING *
     """, (
-        task_id, Jsonb(user.actor.model_dump()), target, saved["test_sha"], saved["rules_sha"],
-        saved["diff_known"], Jsonb(saved["criteria"]), Jsonb(saved["checks"]), Jsonb(saved["data"]),
-        Jsonb(saved["checks"]),
+        task_id, Jsonb(user.actor.model_dump()), target, body.test_sha, saved[0]["rules_sha"],
+        all(item["diff_known"] for item in saved), Jsonb([row for item in saved for row in item["criteria"]]), checks,
+        Jsonb({key: value for item in saved for key, value in item["data"].items()}), checks,
     ))
     Plan.model_validate(plan)
-    test = await one(conn, f"""
-        INSERT INTO qa.tests (
-            id, task_id, plan_version, scenario_id, status, path, file_sha256,
-            assertions, structure_ok, review_reason, checked_at
-        ) VALUES (%s, %s, 1, %s, 'verified', %s, %s, %s, true, 'Проверенный тест из каталога.', statement_timestamp())
-        RETURNING {queries.TEST_COLUMNS}
-    """, (test_id, task_id, body.scenario_id, saved["path"], saved["file_sha256"], Jsonb(saved["assertions"])))
-    Test.model_validate(test)
-    await enqueue(conn, user, run_id, test_id, target, body.scenario_id)
-    await event(conn, user, task_id, "task_created", task_id, "ready", "Выбран сохранённый сценарий.")
+    for id_, item in zip(test_ids, saved):
+        test = await one(conn, f"""
+            INSERT INTO qa.tests (
+                id, task_id, plan_version, scenario_id, status, path, file_sha256,
+                assertions, structure_ok, review_reason, checked_at
+            ) VALUES (%s, %s, 1, %s, 'verified', %s, %s, %s, true, 'Проверенный тест из каталога.', statement_timestamp())
+            RETURNING {queries.TEST_COLUMNS}
+        """, (id_, task_id, item["scenario_id"], item["path"], item["file_sha256"], Jsonb(item["assertions"])))
+        Test.model_validate(test)
+    await enqueue(conn, user, run_id, test_id, target, scenario_id)
+    await event(conn, user, task_id, "task_created", task_id, "ready", "Выбран сохранённый сценарий."
+                if len(saved) == 1 else f"Выбран набор сценариев: {', '.join(item['scenario_id'] for item in saved)}.")
     await event(conn, user, task_id, "plan_changed", task_id + "/1", "approved", "Выбран фиксированный план.")
-    await event(conn, user, task_id, "test_changed", test_id, "verified", "Сохранён проверенный тест.")
+    for id_ in test_ids:
+        await event(conn, user, task_id, "test_changed", id_, "verified", "Сохранён проверенный тест.")
     await event(conn, user, task_id, "run_created", run_id, "queued", "Первый запуск.")
     return await queries.task(conn, task_id)
 

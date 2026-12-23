@@ -94,7 +94,7 @@ export interface Task {
   version: number
   kind: 'text' | 'saved'
   text: string | null
-  scenario_id: string | null
+  scenario_ids: string[] | null
   target: Target
   mode: 'live' | 'mock' | 'none'
   status: TaskStatus
@@ -163,12 +163,21 @@ export interface Check {
   has_test: boolean
 }
 
+export interface LatestResult {
+  environment: EnvironmentName
+  task_id: string
+  run_id: string
+  finished_at: string
+  result: ScenarioResultValue
+}
+
 export interface SavedScenario {
   scenario_id: string
   title: string
   test_sha: string
   file_sha256: string
   checks: Check[]
+  latest: LatestResult[]
 }
 
 export interface TaskExample {
@@ -359,7 +368,7 @@ export interface CreateSavedTask {
   kind: 'saved'
   environment: EnvironmentName
   version_no: number
-  scenario_id: string
+  scenario_ids: string[]
   test_sha: string
 }
 

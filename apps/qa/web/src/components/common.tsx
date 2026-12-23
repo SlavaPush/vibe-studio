@@ -1,10 +1,39 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ApiRequestError } from '@/api/client'
-import type { EnvironmentName, EnvironmentState } from '@/api/types'
-import { Button, fieldClass } from '@/components/ui'
+import type { EnvironmentName, EnvironmentState, ScenarioResultValue } from '@/api/types'
+import { Icon } from '@/components/Icon'
+import { ActionAlert, Button, fieldClass } from '@/components/ui'
 import { environmentLabel } from '@/lib/describe'
-import { ENVIRONMENT_STATUS } from '@/lib/labels'
+import { ENVIRONMENT_STATUS, SCENARIO_RESULT } from '@/lib/labels'
 import type { StreamState } from '@/lib/stream'
+import type { useAction } from '@/lib/use-action'
+
+export function ScenarioSignal({ value }: { value?: ScenarioResultValue }) {
+  const kind = value === 'passed' ? 'good' : value === 'failed' ? 'bad' : value ? 'warn' : 'neutral'
+  return (
+    <span className={`signal ${kind}`}>
+      <Icon name={kind === 'warn' ? 'alert' : kind === 'neutral' ? 'pending' : kind} />
+      {value === 'blocked' ? 'Нет заключения' : value ? SCENARIO_RESULT[value] : 'Нет результата'}
+    </span>
+  )
+}
+
+export function CreateNotice({ action, onRefresh }: {
+  action: Pick<ReturnType<typeof useAction>, 'notice' | 'sending' | 'retry' | 'dismiss'>
+  onRefresh: () => void
+}) {
+  const alert = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const active = document.activeElement
+    if (action.notice && (active === document.body || active?.matches(':disabled'))) alert.current?.focus()
+  }, [action.notice])
+  if (!action.notice) return null
+  return (
+    <div ref={alert} tabIndex={-1}>
+      <ActionAlert notice={action.notice} sending={action.sending} onRetry={action.retry} onRefresh={onRefresh} onDismiss={action.dismiss} />
+    </div>
+  )
+}
 
 const STREAM_TEXT: Record<StreamState, string> = {
   connecting: 'Подключение к событиям…',

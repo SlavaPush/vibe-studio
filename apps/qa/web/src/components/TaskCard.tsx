@@ -645,7 +645,9 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
         )}
         <dl className="grid gap-1 text-sm">
           <Field name="Автор">{task.author.display_name}</Field>
-          <Field name="Содержание">{task.kind === 'saved' ? `Сохранённый сценарий ${task.scenario_id}` : task.text}</Field>
+          <Field name="Содержание">{task.scenario_ids
+            ? `${task.scenario_ids.length > 1 ? 'Сохранённые сценарии' : 'Сохранённый сценарий'} ${task.scenario_ids.join(', ')}`
+            : task.text}</Field>
           <Field name="Среда">
             {task.target.environment}, версия {task.target.version_no}, SHA{' '}
             <span className="font-mono">{shortSha(task.target.commit_sha)}</span>
