@@ -52,13 +52,14 @@ import {
 import { Button } from '@/components/ui/button'
 import { AboutDialog } from '@/components/factory/AboutDialog'
 import { connectFactoryEvents, type FactoryEvents, type StreamState } from '@/lib/events'
-import { formatDateTime } from '@/lib/labels'
+import { formatDateTime, unverifiedProd } from '@/lib/labels'
 import {
   STAGE_POLL_MS,
   initialFactoryState,
   factoryReducer,
   focusSection,
   stageOpen,
+  taskOnProd,
   taskUrl,
 } from '@/lib/factory-state'
 import { nextPulse, type TaskPulse } from '@/lib/pipeline'
@@ -119,7 +120,7 @@ function App() {
   const origin = useRef<HTMLElement | null>(null)
   const focusAfterLogin = useRef(false)
   const lastTask = useRef<string | undefined>(undefined)
-  const queueOrigin = useRef<string | null>(null)
+  const queueOrigin = useRef<{ hash: string; link: string } | null>(null)
   const [pulses, setPulses] = useState<Record<string, TaskPulse>>({})
   const generation = useRef(0)
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
@@ -153,7 +154,7 @@ function App() {
     if (detail) {
       lastTask.current = task?.id
       origin.current ??= document.getElementById('overview-heading')
-      const fromQueue = queueOrigin.current === hash && document.getElementById('task-releases')
+      const fromQueue = queueOrigin.current?.hash === hash && document.getElementById(queueOrigin.current.link)
       queueOrigin.current = null
       if (fromQueue) {
         document.getElementById('root')?.scrollIntoView?.()
@@ -166,11 +167,12 @@ function App() {
       }
       document.getElementById('task-heading')?.focus({ preventScroll: true })
       document.getElementById('root')?.scrollIntoView?.()
-    } else if (hash === '#releases') {
-      if (origin.current && document.getElementById('releases')?.contains(origin.current)) {
+    } else if (hash === '#releases' || hash === '#prod') {
+      const section = hash.slice(1)
+      if (origin.current && document.getElementById(section)?.contains(origin.current)) {
         origin.current.focus({ focusVisible: true })
       } else {
-        focusSection('releases-heading')
+        focusSection(`${section}-heading`)
       }
     } else if (afterLogin) {
       focusSection('overview-heading', false)
@@ -623,7 +625,12 @@ function App() {
                     readOnly={readOnly}
                     queue={state.queue}
                     mergeQueue={state.mergeQueue}
-                    onOpenQueue={() => { queueOrigin.current = hash }}
+                    onOpenQueue={(event) => { queueOrigin.current = { hash, link: event.currentTarget.id } }}
+                    onProd={taskOnProd(
+                      task,
+                      state.releases,
+                      prod.state && !unverifiedProd(prod.state, prod.error) ? prod.state.prod_sha : null,
+                    )}
                   />
                 ) : (
                   <h1 id="task-heading" tabIndex={-1}>Задача не найдена</h1>

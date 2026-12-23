@@ -245,7 +245,7 @@ export function PipelineBoard({ pipeline }: { pipeline: Pipeline }) {
         <StageBlock id="pipeline-github-heading" title="GitHub" stages={pipeline.github} />
         <StageBlock
           id="pipeline-release-heading"
-          title="Выпуск"
+          title="Выпуск на stage"
           stages={pipeline.release}
           empty={pipeline.releaseStarted ? undefined : 'Выпуск начнётся после слияния PR.'}
         />

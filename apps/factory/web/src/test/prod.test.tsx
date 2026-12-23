@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ProdRelease, ProdReleaseState } from '@/api/types'
+import type { ProdRelease, ProdReleaseState, ReleaseCandidate, Task } from '@/api/types'
 import App from '@/App'
 import { ProdReleases } from '@/components/factory/ProdReleases'
+import { taskOnProd } from '@/lib/factory-state'
 import { clearAwaitedDecisions } from '@/lib/use-decision'
 import {
   createdProdRelease,
@@ -177,5 +178,72 @@ describe('выпуск на prod в панели', () => {
     await act(async () => answers[1].resolve(json(200, { ...prodState, stage_sha: NEXT_SHA })))
     expect(await within(block()).findByRole('link', { name: /b2c3d4e/ })).toBeInTheDocument()
     expect(api.count(GET)).toBe(2)
+  })
+
+  describe('строка о prod в карточке выпущенной задачи', () => {
+    const shipped: Task = { ...tasks[2], status: 'released', merge_sha: STAGE_SHA }
+    const link = { name: 'Перейти к выпуску на prod' }
+
+    async function openShipped(state: unknown, participant = participants[0]) {
+      const api = backend(state)
+      api.on('GET /api/me', participant)
+      api.on('GET /api/tasks', [shipped])
+      api.on(`GET /api/tasks/${shipped.id}`, shipped)
+      await connect()
+      const row = within(screen.getByRole('table')).getByRole('link', { name: shipped.title })
+      expect(row.closest('tr')).toHaveTextContent('Выпущена на stage')
+      fireEvent.click(row)
+      await screen.findByRole('heading', { level: 1, name: shipped.title })
+    }
+
+    it('выпущена', async () => {
+      await openShipped({ ...prodState, prod_sha: STAGE_SHA, can_release: false, unavailable_code: 'already_released' })
+      expect(await screen.findByText('На prod: выпущена')).toBeInTheDocument()
+      expect(screen.queryByRole('link', link)).not.toBeInTheDocument()
+    })
+
+    it.each(participants)('ещё не выпущена: ссылка ведёт к блоку, назад возвращает фокус ($role)', async (participant) => {
+      await openShipped(prodState, participant)
+      expect(await screen.findByText('На prod: ещё не выпущена')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('link', link))
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Выпуск на prod' })).toHaveFocus())
+      act(() => window.history.back())
+      await waitFor(() => expect(screen.getByRole('link', link)).toHaveFocus())
+    })
+
+    it.each([
+      ['API недоступен', () => apiError(503, 'access_unavailable', 'Реестр недоступен.')],
+      ['рабочая версия не подтверждена', { ...prodState, can_release: false, unavailable_code: 'prod_version_mismatch' }],
+      ['версии нет в истории выпусков', { ...prodState, prod_sha: 'f'.repeat(40) }],
+    ])('нет данных: %s', async (_, state) => {
+      await openShipped(state)
+      expect(screen.getByText('На prod: нет данных о версии этой задачи')).toBeInTheDocument()
+      expect(screen.getByRole('link', link)).toHaveAttribute('href', '#prod')
+    })
+  })
+})
+
+describe('версия задачи на prod', () => {
+  const release = (id: string, commit: string, previous: string, changes: Partial<ReleaseCandidate> = {}): ReleaseCandidate =>
+    ({ ...releases[1], id, commit_sha: commit, expected_previous_sha: previous, ...changes })
+  const first = release('rel_a', 'a', 'base')
+  const joined = release('rel_b', 'b', 'a', { status: 'superseded', superseded_by: 'rel_c' })
+  const last = release('rel_c', 'c', 'a')
+  const history = [last, joined, first]
+
+  it.each([
+    ['более поздняя версия на prod включает задачу', 'a', 'c', true],
+    ['задача вошла в общий выпуск', 'b', 'c', true],
+    ['на prod версия до общего выпуска', 'b', 'a', false],
+    ['prod отстаёт на несколько выпусков', 'c', 'base', false],
+    ['версия prod не связана с историей', 'c', 'other', null],
+    ['версия prod неизвестна', 'c', null, null],
+  ])('%s', (_, merge_sha, prodSha, expected) => {
+    expect(taskOnProd({ ...tasks[2], merge_sha }, history, prodSha)).toBe(expected)
+  })
+
+  it('после отката stage более новая версия на prod включает задачу', () => {
+    const back = release('rel_d', 'a', 'c', { kind: 'rollback' })
+    expect(taskOnProd({ ...tasks[2], merge_sha: 'a' }, [back, { ...last, status: 'rolled_back' }, first], 'c')).toBe(true)
   })
 })

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import {
   apiUrl,
   asApiError,
@@ -62,7 +62,8 @@ interface TaskCardProps {
   releases?: ReleaseCandidate[]
   queue?: ReleaseQueueState | null
   mergeQueue?: MergeQueueState | null
-  onOpenQueue?: () => void
+  onOpenQueue?: (event: MouseEvent<HTMLElement>) => void
+  onProd?: boolean | null
   readOnly?: boolean
 }
 
@@ -111,6 +112,7 @@ export function TaskCard({
   queue,
   mergeQueue,
   onOpenQueue,
+  onProd = null,
   readOnly = false,
 }: TaskCardProps) {
   const merge = mergeEntry(mergeQueue, task.id)
@@ -232,8 +234,16 @@ export function TaskCard({
             ) : (
               <>
                 <h2 className="flag"><Icon name={awaitingRelease ? 'box' : stopped ? 'alert' : 'pending'} />
-                  {awaitingRelease ? 'Очередь выпусков' : stageLabel(task)}
+                  {awaitingRelease ? 'Очередь выпусков на stage' : stageLabel(task)}
                 </h2>
+                {task.status === 'released' && (
+                  <>
+                    <p>На prod: {onProd ? 'выпущена' : onProd === false ? 'ещё не выпущена' : 'нет данных о версии этой задачи'}</p>
+                    {!onProd && (
+                      <a id="task-prod" href="#prod" className="textlink" onClick={onOpenQueue}>Перейти к выпуску на prod<Icon name="arrow" /></a>
+                    )}
+                  </>
+                )}
                 {awaitingRelease && (
                   <>
                     {candidate

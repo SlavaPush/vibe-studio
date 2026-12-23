@@ -417,7 +417,7 @@ describe('buildPipeline: выпуск', () => {
       expect(stageOf(release, 'result')).toMatchObject({ state: 'error', detail: { text: 'Проверка после деплоя не пройдена.' } })
     }
     expect(stageOf(build(log, merged, [failed, revertRelease]).release, 'revert').detail?.tail).toBe(
-      '; выпуск revert-commit: Опубликован',
+      '; выпуск revert-commit: Опубликован на stage',
     )
     expect(stageOf(build(log, merged).release, 'revert').detail?.tail).toBe('; выпуск revert-commit: деплой опубликован')
   })
@@ -567,7 +567,7 @@ describe('describeEvent', () => {
       { text: 'проверка запрещена политикой' },
       { text: 'обращается к модели ', code: 'openai/gpt-6.2-sol', tail: ', усилие high' },
       { text: 'Обязательные проверки: 1 из 1 успешно для ', code: HEAD.slice(0, 7) },
-      { text: 'Деплой Render: опубликован' },
+      { text: 'Деплой на stage: опубликован' },
     ])
   })
 
@@ -776,8 +776,8 @@ describe('currentActivity', () => {
       text: 'ждёт подтверждения требований заказчиком',
       since: null,
     })
-    expect(now(empty, { ...developing, status: 'awaiting_release' })?.text).toBe('в очереди выпуска')
-    expect(now(empty, { ...developing, status: 'deploying' })?.text).toBe('деплой на Render')
+    expect(now(empty, { ...developing, status: 'awaiting_release' })?.text).toBe('в очереди выпуска на stage')
+    expect(now(empty, { ...developing, status: 'deploying' })?.text).toBe('деплой на stage')
     expect(now(empty, { ...developing, status: 'queued' })?.text).toBe('ждёт свободного слота')
     const integrating = { ...developing, status: 'awaiting_integration' as const }
     const log = new Log().add('pr_opened', { pr_number: 7 })

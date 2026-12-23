@@ -568,7 +568,7 @@ export function ReleaseQueue({ releases, tasks, queue, participant, run, onRefre
     <Card>
       <CardHeader>
         <CardTitle>
-          <h2 id="releases-heading" tabIndex={-1} className="text-lg">Выпуски vibe-chat</h2>
+          <h2 id="releases-heading" tabIndex={-1} className="text-lg">Выпуски vibe-chat на stage</h2>
         </CardTitle>
       </CardHeader>
       <CardContent className="grid gap-4">
@@ -637,7 +637,7 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt, mergeQueue =
   return (
     <aside className="panel context" aria-labelledby="queue-heading">
       <div className="sectionhead">
-        <h2 id="queue-heading">Очередь выпусков</h2>
+        <h2 id="queue-heading">Очередь выпусков на stage</h2>
         <a href="#releases" className="history-link">История</a>
       </div>
       {queue && !queue.configured && <p className="hint">Выпуск не настроен. {queue.configuration_error}</p>}
@@ -665,9 +665,9 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt, mergeQueue =
           const started = release.deploy?.started_at ?? release.created_at
           const running = release === active && !release.blocked_reason
           const status = release.blocked_reason ? 'Остановлен'
-            : release.status === 'deploying' ? 'Публикуется'
+            : release.status === 'deploying' ? 'Публикуется на stage'
             : release.status === 'verifying' ? 'Проверка после публикации'
-            : release.status === 'pending' && release.kind === 'release' ? 'Ждёт выпуска'
+            : release.status === 'pending' && release.kind === 'release' ? 'Ждёт выпуска на stage'
             : RELEASE_STATUS_LABELS[release.status]
           return (
             <li key={release.id}>
