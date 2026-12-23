@@ -3,12 +3,12 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar
 
 import anthropic
 import openai
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, ValidationError
 
 from app.config import Settings
 from app.roles import input_budget, provider_schema
@@ -51,7 +51,7 @@ class Classification(BaseModel):
 
     related_to_vibe_chat: bool
     change_class: Literal["frontend_ui", "backend_api", "out_of_scope", "internal_probe", "other"]
-    reason: str = Field(max_length=300)
+    reason: Annotated[str, AfterValidator(lambda value: value[:300])]
     title: str
 
 
@@ -94,6 +94,10 @@ class TruncatedModelResponse(InvalidModelResponse):
     pass
 
 
+class SchemaMismatch(InvalidModelResponse):
+    pass
+
+
 @dataclass(frozen=True)
 class ClassifierReply:
     classification: Classification
@@ -105,7 +109,7 @@ def parse_classification(text: str) -> Classification:
     try:
         return Classification.model_validate(json.loads(text))
     except (ValueError, ValidationError) as error:
-        raise InvalidModelResponse("classifier answer does not match schema") from error
+        raise SchemaMismatch("classifier answer does not match schema") from error
 
 
 @dataclass(frozen=True)

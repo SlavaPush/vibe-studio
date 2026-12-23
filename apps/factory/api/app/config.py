@@ -82,7 +82,7 @@ class Settings:
     prod_service_url: str = ""
     render_prod_service_id: str = ""
     render_api_url: str = "https://api.render.com"
-    verify_seconds: float = 120.0
+    verify_seconds: float = 300.0
     verify_fault: bool = False
     external_deploy_wait_minutes: float = 30.0
     trusted_github_logins: tuple[str, ...] = ()

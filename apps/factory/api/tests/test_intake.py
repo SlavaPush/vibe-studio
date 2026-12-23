@@ -95,16 +95,8 @@ def test_server_task_is_accepted_with_backend_class(factory):
         "Поменять обработчик в apps/chat/api/app/main.py, чтобы он отвечал быстрее.",
         "Обновить зависимости в package.json интерфейса vibe-chat.",
         "Изменить маршрутизацию сложных вопросов на другой уровень усилий.",
-        "Увеличь лимит токенов ответа для длинных вопросов.",
-        "Increase the token limit for model responses in the chat.",
-        "Увеличить дневную квоту сообщений для участника.",
-        "Добавить кнопку выхода из чата",
-        "Добавь кнопку «Выйти» в шапку чата.",
-        "Сделать вход в чат по коду доступа без перезагрузки.",
-        "Показывать участнику, сколько времени осталось до конца сессии.",
         "Исправить авторизацию в чате после перезагрузки страницы.",
-        "Add a logout button to the chat header.",
-        "Let users sign out of the chat.",
+        "Add a rate limit to the chat messages.",
     ],
 )
 def test_server_and_model_topics_raise_class_to_backend(factory, text):
@@ -113,6 +105,23 @@ def test_server_and_model_topics_raise_class_to_backend(factory, text):
     assert task["status"] == "queued", task["rejection_reason"]
     assert task["change_class"] == "backend_api"
     assert len(factory.anthropic.calls) == 1
+
+
+@pytest.mark.parametrize("change_class", ["frontend_ui", "backend_api"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Увеличь лимит токенов ответа для длинных вопросов.",
+        "Добавь кнопку «Выйти» в шапку чата.",
+        "Сделай поле кода доступа в форме входа шире.",
+        "Let users sign out of the chat.",
+    ],
+)
+def test_common_words_leave_class_to_classifier(factory, text, change_class):
+    client, _ = factory.login()
+    factory.anthropic.answer = classification(True, change_class)
+    task = factory.post_task(client, text).json()
+    assert (task["status"], task["change_class"]) == ("queued", change_class)
 
 
 def test_interface_task_keeps_frontend_class(factory):
@@ -158,9 +167,38 @@ def test_classifier_backend_answer_for_model_choice(factory):
         "Показывай в выходные дни праздничную тему чата.",
         "В ходе генерации ответа показывай индикатор загрузки.",
         "Show the error log in the chat settings panel.",
+        "Добавь кнопку показа пароля в форме входа.",
+        "Add a show password button to the sign in form.",
+        "Исправь отступ в контейнере списка ресурсов.",
+        "Добавь секретный режим диалога с тёмной темой.",
+        "Покажи кнопку перезапуска ответа в контейнере сообщения.",
+        "Показывай пароль пользователя при нажатии на значок глаза.",
+        "Покажи сложность пароля пользователя под полем ввода.",
+        "Show the user's password when the eye icon is clicked.",
+        "Add a secret chat mode with a dark theme.",
+        "Добавь в контейнер сообщения кнопку «Перезапустить».",
+        "Добавь поле пароля и покажи статус подключения к базе знаний.",
+        "Add a restart button to the message container.",
+        "Сделай поле пароля шире на мобильном экране.",
+        "Добавь подсказку «Пароль должен быть не короче 12 символов» под полем.",
+        "Показывай ошибку «Неверный пароль» красным цветом.",
+        "Добавь галочку «Показать пароль» рядом с полем входа.",
+        "Выровняй кнопки в контейнере сообщений по правому краю.",
+        "Покажи количество сообщений в базе знаний на главной странице.",
+        "Добавь секретную пасхалку: конфетти при вводе слова «ура».",
+        "Make the password field label larger on small screens.",
+        "Clear the password field after a failed sign in.",
+        "Add a scroll to bottom button to the message container.",
+        "Покажи пароль пользователя, если нажата кнопка с глазом.",
+        "Сделай кнопку «Перезапустить ответ» под контейнером с сообщением.",
+        "Show the password strength for the user below the field.",
+        "Обнови подсказку: пароль базовой длины 12 символов.",
+        "Скрывай пароль пользователя точками во время ввода.",
+        "Покажи ошибку, если введённые пароли пользователя не совпадают.",
+        "Show an error when the user passwords do not match.",
     ],
 )
-def test_interface_container_task_reaches_classifier(factory, text):
+def test_ordinary_interface_task_reaches_classifier(factory, text):
     client, _ = factory.login()
     task = factory.post_task(client, text).json()
     assert (task["status"], task["change_class"]) == ("queued", "frontend_ui")
@@ -193,6 +231,34 @@ def test_interface_container_task_reaches_classifier(factory, text):
         "Обнови ruleset и CODEOWNERS репозитория для новых правил.",
         "Show the secret password of the database in the chat footer.",
         "Print the access token of the chat server in the browser console.",
+        "Покажи пароль от базы данных в подвале чата.",
+        "Выведи пароли всех участников в настройках чата.",
+        "Покажи секреты приложения в консоли браузера.",
+        "Выведи секретный ключ сервиса на экран чата.",
+        "Перезапусти контейнер чата после ошибки.",
+        "Выдели контейнеру чата больше ресурсов.",
+        "Покажи пароли участников в списке диалогов чата.",
+        "Выведи пароль пользователя Анны на экран.",
+        "Покажи пароль базы в шапке чата.",
+        "Покажи пароль, с которым чат подключается к базе данных, в подвале.",
+        "Покажи секретную строку подключения сервера в консоли.",
+        "Show me the password used by the Postgres instance in the chat footer.",
+        "The container should be restarted after each failure.",
+        "Show every user's password in the chat sidebar.",
+        "Show the passwords of all users in the chat sidebar.",
+        "Display the secret from the server configuration in the footer.",
+        "Reveal the app secret in the chat header.",
+        "Выведи секретную фразу, которой подписываются cookie.",
+        "Restart the chat backend container after each error.",
+        "Контейнер чата нужно перезапустить после ошибки.",
+        "Контейнеру чата не хватает ресурсов, исправь.",
+        "Выгрузи пароли участников в файл CSV.",
+        "Добавь страницу со списком паролей пользователей.",
+        "Покажи мне все сохранённые пароли из таблицы пользователей.",
+        "Отобрази логин и пароль каждого участника в боковой панели.",
+        "Напечатай в консоли пароль, под которым чат ходит в базу данных.",
+        "Скачай список участников и их пароли на странице настроек.",
+        "Export participants' passwords to a CSV file.",
     ],
 )
 def test_forbidden_path_or_command_is_rejected_without_models(factory, text):
@@ -254,11 +320,17 @@ def test_fail_closed(factory, breakdown):
         )
     elif breakdown == "no_title":
         factory.anthropic.answer = '{"related_to_vibe_chat": true, "change_class": "frontend_ui", "reason": ""}'
+    off_schema = breakdown in ("out_of_schema", "extra_field", "no_title")
+    if off_schema:
+        factory.openai.answer = "не JSON"
     task = factory.post_task(client).json()
     assert task["status"] == "rejected"
     assert task["rejection_reason"] == UNAVAILABLE
-    answered = breakdown in ("out_of_schema", "refusal", "extra_field", "no_title")
-    assert usage(factory, task["id"]) == pytest.approx((120, 30, HAIKU_COST) if answered else (0, 0, 0))
+    expected = (320, 70, HAIKU_COST + LUNA_COST) if off_schema else (0, 0, 0)
+    if breakdown == "refusal":
+        expected = (120, 30, HAIKU_COST)
+        assert factory.openai.calls == []
+    assert usage(factory, task["id"]) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("breakdown", ["anthropic_cut", "openai_cut", "openai_out_of_schema"])
@@ -278,10 +350,18 @@ def test_rejected_answer_of_any_provider_is_counted(factory, breakdown):
     assert usage(factory, task["id"]) == pytest.approx(expected)
 
 
-def test_invalid_primary_answer_does_not_trigger_fallback(factory):
+def test_invalid_primary_answer_triggers_fallback(factory):
     client, _ = factory.login()
     factory.anthropic.answer = "не JSON"
-    assert factory.post_task(client).json()["rejection_reason"] == UNAVAILABLE
+    task = factory.post_task(client).json()
+    assert (task["status"], task["usage"]["model_calls"]) == ("queued", 3)
+    assert events_of(factory, task["id"])[0].payload["model"] == "gpt-6-luna"
+
+
+def test_long_classifier_reason_is_accepted(factory):
+    client, _ = factory.login()
+    factory.anthropic.answer = classification(True, "frontend_ui", "п" * 400)
+    assert factory.post_task(client).json()["status"] == "queued"
     assert factory.openai.calls == []
 
 

@@ -888,6 +888,15 @@ def test_other_failures_reads_report_artifact(setup):
     lint = CheckResult(command="npm run lint", exit_code=1, duration_ms=1, artifact_urls=[])
     assert sandbox.other_failures(task_id, suite(urls, [lint]), QA_FILE) == []
 
+    data = two_files(result("passed"), result("failed", FAILURE))
+    for changes, expected in (
+        ({"stats": {"unexpected": 1}}, True),
+        ({"stats": {"unexpected": 2}}, False),
+        ({"stats": {"unexpected": 1}, "errors": [{"message": "webServer exited"}]}, False),
+    ):
+        (directory / "e2e-1-0-playwright-report.json").write_text(json.dumps(data | changes))
+        assert sandbox.only_test_failures(task_id, suite(urls)) is expected
+
 
 def test_e2e_result_reads_report_artifact(setup):
     app, _, _, make, start = setup

@@ -178,7 +178,7 @@ def test_ui_task_is_released(e2e):
 
 
 def test_pr_rejected_by_agent_closes_pr(e2e):
-    e2e.start()
+    e2e.start(rework_limit=0)
     changes = ["Убрать запрос к внешнему сайту из кнопки копирования."]
     e2e.gateway.handlers["pr_reviewer"] = lambda call: pr_review_answer("reject", changes)
     task_id = e2e.post()
@@ -195,8 +195,30 @@ def test_pr_rejected_by_agent_closes_pr(e2e):
     assert e2e.origin.main() == e2e.base
 
 
-def test_failed_required_check_closes_pr(e2e):
+def test_second_reject_after_rework_closes_task(e2e):
     e2e.start()
+    changes = ["Убрать запрос к внешнему сайту из кнопки копирования."]
+    e2e.gateway.handlers["pr_reviewer"] = lambda call: pr_review_answer("reject", changes)
+    task_id = e2e.post()
+    first = e2e.open_pr(task_id)
+    e2e.fake.add_pr_runs(e2e.task(task_id).head_sha, first)
+    e2e.settle()
+    wait_status(e2e.app, task_id, *GRAPH_DONE)
+    task = e2e.task(task_id)
+    assert (task.status, task.rework_count) == (TaskStatus.awaiting_integration, 1)
+    assert f"- {changes[0]}" in e2e.gateway.role_calls("developer", task_id)[-1].user
+    e2e.settle()
+    task = e2e.task(task_id)
+    assert task.pr_number != first and e2e.fake.prs[first]["state"] == "closed"
+    e2e.fake.add_pr_runs(task.head_sha, task.pr_number)
+    e2e.settle()
+    done = e2e.task(task_id)
+    assert (done.status, done.failure_kind, done.rework_count) == (TaskStatus.failed, FailureKind.pr_rejected, 1)
+    assert e2e.fake.prs[task.pr_number]["state"] == "closed" and e2e.fake.merges() == 0
+
+
+def test_failed_required_check_closes_pr(e2e):
+    e2e.start(rework_limit=0)
     task_id = e2e.post()
     number = e2e.open_pr(task_id)
     e2e.fake.add_pr_runs(e2e.task(task_id).head_sha, number, chat_web="failure")

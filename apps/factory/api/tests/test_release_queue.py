@@ -687,6 +687,23 @@ def test_unavailable_version_before_deploy_frees_queue(q, failure):
     assert q.render.posts() == []
 
 
+def test_version_is_read_again_before_deploy_until_service_wakes(q):
+    sha = q.push("apps/chat/web/src/A.tsx", "export const a = 1\n")
+    release = q.candidate(sha)
+    q.service.down = True
+    seen = []
+
+    def waking(request):
+        seen.append(request.url.path)
+        q.service.down = len(seen) < 3
+
+    q.service.on_request = waking
+    q.settle(q.worker(verify_seconds=120))
+    assert seen[:3] == ["/api/version"] * 3
+    assert q.release(release.id).status == "deploying"
+    assert q.render.posts() == [("/deploys", {"commitId": sha})]
+
+
 def test_active_release_defers_new_candidate_and_rollback_keeps_publication(q):
     first = q.push("apps/chat/web/src/A.tsx", "export const a = 1\n")
     previous = q.candidate(first)

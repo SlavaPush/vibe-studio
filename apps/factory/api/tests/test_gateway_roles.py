@@ -377,9 +377,10 @@ def test_valid_second_answer_is_accepted_after_schema_error(setup):
 def test_retry_note_is_clipped(setup):
     store, task_id, claude, _, make = setup
     finding = {"blocking": True, "criterion": None, "file": None, "line": None, "text": "т" * 900}
-    review = {"verdict": "changes_requested", "findings": [finding] * 10}
-    answer_in_turn(claude, [(json.dumps(review), "end_turn"), (json.dumps({"verdict": "pass", "findings": []}), "end_turn")])
-    assert make().structured(store, task_id, AgentRole.critic, "review", "S", "U", CriticReview).verdict == "pass"
+    turn = {"summary": "s", "criteria_covered": [1], "findings": [], "done": True, "actions": []}
+    broken = turn | {"findings": [finding] * 8}
+    answer_in_turn(claude, [(json.dumps(broken), "end_turn"), (json.dumps(turn), "end_turn")])
+    assert make().structured(store, task_id, AgentRole.qa, "qa", "S", "U", QaTurn).findings == []
     retry = claude.calls[1]["messages"][0]["content"]
     detail = retry.removeprefix("U\n\nПредыдущий ответ отклонён: ").removesuffix(". Верни ответ заново строго по схеме.")
     assert 0 < len(detail) <= 1000 and "criterion or file" in detail
@@ -440,7 +441,8 @@ def test_provider_schema_is_inline_and_keeps_title_property():
 def test_finding_line_below_one_means_unknown(setup, line):
     store, task_id, claude, _, make = setup
     finding = {"blocking": True, "criterion": None, "file": "web/src/App.tsx", "line": line, "text": "Нет кнопки."}
-    claude.answer = json.dumps({"verdict": "changes_requested", "findings": [finding]})
+    noted = finding | {"reproduction": None}
+    claude.answer = json.dumps({"verdict": "changes_requested", "findings": [noted]})
     review = make().structured(store, task_id, AgentRole.critic, "review", "S", "U", CriticReview)
     assert review.findings[0].line is None
     qa = QaTurn.model_validate(
@@ -450,16 +452,17 @@ def test_finding_line_below_one_means_unknown(setup, line):
     assert QaTurn.model_validate(
         {"summary": "s", "criteria_covered": [1], "findings": [finding | {"line": 5}], "done": True, "actions": []}
     ).findings[0].line == 5
-    for broken in ({"line": "x"}, {"line": 1.5}, {"criterion": 0}, {"file": None}):
+    for broken in ({"line": "x"}, {"line": 1.5}, {"criterion": 0}):
         with pytest.raises(ValueError):
-            CriticReview.model_validate({"verdict": "pass", "findings": [finding | broken]})
+            CriticReview.model_validate({"verdict": "pass", "findings": [noted | broken]})
 
 
 def test_prompts_keep_requirements_and_blocking_proportional():
     for prompt in (CRITIC, CRITIC_API):
         assert "verdict = pass, даже если есть неблокирующие замечания" in prompt
         assert "не требуй добавления тестов" in prompt
-    for prompt in (CRITIC, CRITIC_API, QA, QA_API):
+        assert "У блокирующего замечания должен быть заполнен criterion или reproduction" in prompt
+    for prompt in (QA, QA_API):
         assert "У блокирующего замечания должен быть заполнен criterion или file." in prompt
         assert "У замечания должен" not in prompt
     for prompt in (QA, QA_API):
@@ -473,15 +476,30 @@ def test_prompts_keep_requirements_and_blocking_proportional():
 def test_only_blocking_finding_requires_anchor():
     loose = {"blocking": False, "criterion": None, "file": None, "line": None, "text": "Можно короче."}
     stored = loose | {"id": "qa-0-1", "source": "qa"}
-    assert CriticReview.model_validate({"verdict": "pass", "findings": [loose]}).findings[0].file is None
     assert QaTurn.model_validate(
         {"summary": "s", "criteria_covered": [1], "findings": [loose], "done": True, "actions": []}
     ).findings[0].criterion is None
     assert Finding.model_validate(stored).model_dump() == stored
     with pytest.raises(ValueError, match="criterion or file"):
-        CriticReview.model_validate({"verdict": "pass", "findings": [loose | {"blocking": True}]})
-    with pytest.raises(ValueError, match="criterion or file"):
         Finding.model_validate(stored | {"blocking": True})
+
+
+@pytest.mark.parametrize(
+    ("fields", "blocks"),
+    [
+        ({}, False),
+        ({"file": "apps/chat/web/src/App.tsx"}, False),
+        ({"criterion": 2}, True),
+        ({"criterion": 3}, False),
+        ({"reproduction": "  "}, False),
+        ({"reproduction": "Нажать «Копировать»: ошибка TypeError."}, True),
+        ({"criterion": 1, "blocking": False}, False),
+    ],
+)
+def test_critic_finding_blocks_only_by_criterion_or_reproduction(fields, blocks):
+    finding = {"blocking": True, "criterion": None, "file": None, "line": None, "text": "Замечание.", "reproduction": None}
+    [item] = CriticReview.model_validate({"verdict": "changes_requested", "findings": [finding | fields]}).findings
+    assert item.blocks(2) is blocks
 
 
 @pytest.mark.parametrize("reply_type", [Turn, QaTurn])
@@ -508,8 +526,9 @@ def test_long_descriptive_text_is_clipped_and_strict_fields_stay_strict(setup):
     )
     assert len(qa.summary) == 500 and qa.summary.endswith(CLIPPED)
     assert len(qa.findings[0].text) == 1000 and qa.findings[0].text.endswith(CLIPPED)
-    review = CriticReview.model_validate({"verdict": "changes_requested", "findings": [finding]})
-    assert len(review.findings[0].text) == 1000
+    noted = finding | {"reproduction": "ш" * 3000}
+    review = CriticReview.model_validate({"verdict": "changes_requested", "findings": [noted]})
+    assert len(review.findings[0].text) == len(review.findings[0].reproduction) == 1000
     notes = ResearchNotes.model_validate(
         {"notes": "н" * 5000, "sources": [{"title": "т" * 300, "url": "https://example.com"}]}
     )
@@ -524,9 +543,9 @@ def test_long_descriptive_text_is_clipped_and_strict_fields_stay_strict(setup):
         with pytest.raises(ValueError):
             Turn.model_validate(broken)
     with pytest.raises(ValueError):
-        CriticReview.model_validate({"verdict": "pass", "findings": [finding | {"text": ""}]})
+        CriticReview.model_validate({"verdict": "pass", "findings": [noted | {"text": ""}]})
     with pytest.raises(ValueError):
-        CriticReview.model_validate({"verdict": "pass", "findings": [finding | {"file": "a" * 401}]})
+        CriticReview.model_validate({"verdict": "pass", "findings": [noted | {"file": "a" * 401}]})
     with pytest.raises(ValueError):
         ResearchNotes.model_validate({"notes": "", "sources": [{"title": "t", "url": "h" * 2001}]})
     with pytest.raises(ValueError):

@@ -42,7 +42,6 @@ def test_normalize_rejects(path):
         "apps/chat/API/main.py",
         "apps/chat/Api/x.ts",
         "apps/chat/web/SRC/test/setup.ts",
-        "apps/chat/web/src/App.TEST.tsx",
         "apps/chat/web/src/.ENV",
         "apps/chat/WEB/package.json",
         "apps/chat/web/Package-Lock.json",
@@ -140,14 +139,45 @@ def test_server_zone_is_written_only_by_backend_developer(path):
     assert POLICY.contour(["apps/chat/web/src/App.tsx", path]) == Contour.server
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "apps/chat/web/src/components/chat/ModelSelector.test.tsx",
+        "apps/chat/web/src/App.test.tsx",
+        "apps/chat/web/src/test/fixtures.ts",
+        "apps/chat/web/src/test/setup.ts",
+    ],
+)
+def test_interface_tests_are_written_by_developer_of_both_classes(path):
+    for change_class in ChangeClass:
+        assert POLICY.check_write(AgentRole.developer, path, 10, change_class) == path
+        assert POLICY.check_any_writer(path, None, change_class) == path
+        for role in (AgentRole.qa, None):
+            with pytest.raises(PathDenied):
+                POLICY.check_write(role, path, 10, change_class)
+    assert POLICY.is_test(path)
+    edited = Contour.server if path.endswith("setup.ts") else Contour.ui
+    assert POLICY.contour(["apps/chat/web/src/App.tsx", path]) == edited
+    assert POLICY.contour([path], [path]) == Contour.server
+
+
+@pytest.mark.parametrize(
+    "path", ["apps/chat/web/SRC/test/setup.ts", "apps/chat/web/src/Test/Setup.ts", "apps/chat/web/src/App.TEST.tsx"]
+)
+def test_case_variants_need_owner_when_deleted(path):
+    assert POLICY.contour([path], [path]) == Contour.server
+
+
+def test_deleted_non_test_file_has_ui_contour():
+    path = "apps/chat/web/src/App.tsx"
+    assert POLICY.contour([path], [path]) == Contour.ui
+
+
 CHAT_TEST_PATHS = [
     "apps/chat/api/tests/test_models.py",
     "apps/chat/api/tests/conftest.py",
     "apps/chat/api/tests/data/gateway_cases.json",
-    "apps/chat/web/src/components/chat/ModelSelector.test.tsx",
-    "apps/chat/web/src/App.test.tsx",
-    "apps/chat/web/src/test/fixtures.ts",
-    "apps/chat/web/src/test/setup.ts",
+    "apps/chat/web/src/api/client.test.ts",
     "apps/chat/web/e2e/factory/support/mock-api.ts",
     "apps/chat/web/e2e/factory/support/mock-api.test.ts",
 ]
@@ -194,8 +224,9 @@ def test_developer_cannot_write_qa_tests_and_build_config(path):
 
 
 def test_non_test_paths_are_not_tests():
-    for path in ("apps/chat/web/src/App.tsx", "apps/chat/api/app/main.py", "apps/chat/web/e2e/factory/a.pw.ts"):
+    for path in ("apps/chat/web/src/App.tsx", "apps/chat/api/app/main.py"):
         assert not POLICY.is_test(path)
+    assert POLICY.is_test("apps/chat/web/e2e/factory/a.pw.ts")
 
 
 def test_interface_paths_have_ui_contour():

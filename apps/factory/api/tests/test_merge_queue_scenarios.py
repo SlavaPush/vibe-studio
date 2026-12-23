@@ -7,7 +7,7 @@ from test_merge_queue import (  # noqa: F401
     APP, COPY, SUMMARY, add_task, events, green, has_runs, main_line, merge_title, owner_push, parents, pr_of, puts,
     queue, run, task, trace, updates, where,
 )
-from test_release_worker import Crash, setup  # noqa: F401
+from test_release_worker import KNOWN_TEST, Crash, known_test, setup  # noqa: F401
 from test_suspension_release import login_of
 
 from app.decisions import decide_release
@@ -172,6 +172,25 @@ def test_failed_checks_of_updated_branch_return_task(queue, conclusions):
     assert (other.status, other.rework_count) == (S.developing, 1)
     assert "(failure)" in other.rework_reason
     assert queue.fake.prs[2]["state"] == "closed"
+
+
+@pytest.mark.parametrize("before", ["failed", "passed"])
+def test_suite_before_merge_ignores_only_test_failing_on_base(known_test, queue, before):  # noqa: F811
+    second, second_head = add_task(queue, {COPY: "export const copy = true\n"})
+    failure = {"file": KNOWN_TEST, "title": "старый", "message": "Error: expect(locator).toBeVisible() failed"}
+    queue.suite.exits = lambda task_id, app_sha, qa_sha, e2e: {"e2e": 1} if task_id == second else {}
+    queue.suite.others = lambda task_id, app_sha, test_file: (
+        [] if before == "passed" and app_sha == task(queue, second).base_sha else [failure]
+    )
+    run(queue, 16)
+    other = task(queue, second)
+    if before == "passed":
+        assert (other.status, other.rework_count) == (S.developing, 1)
+        assert puts(queue, 2) == []
+        return
+    assert other.head_sha != second_head and len(puts(queue, 2)) == 1
+    assert (other.status, other.rework_count) == (S.awaiting_release, 0)
+    assert KNOWN_TEST in events(queue, second, TaskEventType.role_finished, "known_failures")[0].payload["summary"]
 
 
 @pytest.mark.parametrize("conclusion", ["cancelled", "timed_out", "skipped"])

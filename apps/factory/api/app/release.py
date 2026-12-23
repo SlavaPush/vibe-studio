@@ -74,6 +74,8 @@ MERGE_PR = "merge_pr"
 REVERT = "revert"
 OWNER_SUMMARY = "owner_summary"
 MERGE_QUEUE = "merge_queue"
+PR_CHECKS = "pr_checks"
+PR_REJECTED = "pr_rejected"
 DEPENDENCY_FILES = (PACKAGE_JSON, f"{APP_DIR}/web/package-lock.json", PYPROJECT, f"{APP_DIR}/api/uv.lock")
 SCHEMA_ONLY = (
     "изменение затрагивает только схему БД; проверьте текущий main и снимите блокировку решением "
@@ -130,6 +132,15 @@ class Carrier:
             not self.merge_sha and self.owner_review is not None and self.owner_review.state == "requested"
             and self.owner_review.head_sha == self.head_sha
         )
+
+
+def bullets(items: list[str]) -> str:
+    return "\n".join(f"- {item}" for item in items)
+
+
+def rejection(c: Carrier, review: PullRequestReview) -> str:
+    changes = "; ".join(review.required_changes)
+    return f"Агент ревью отклонил PR #{c.pr_number}: {review.reasons} Что изменить: {changes}"
 
 
 def public_title(task: Task) -> str:
@@ -191,6 +202,7 @@ class ReleaseWorker:
         self.ops = OperationLog(store.db)
         self.merges = MergeQueue(store)
         self._probed: dict[str, tuple[str | None, str]] = {}
+        self._known_failures: dict[tuple[str, str], bool] = {}
         self._wake = threading.Condition()
         self._pending = False
         self._stopping = False
@@ -706,7 +718,7 @@ class ReleaseWorker:
                 if self._checks_expired(c):
                     return self._halt(c, f"Head PR #{c.pr_number} не обновился за {minutes} мин.")
                 return False
-            summary = self.summary(c)
+            summary, run_ids = self._pr_summary(c)
         except (GitHubError, GitHubUnavailable) as error:
             logger.warning("checks of %s are not read: %s", c.id, error)
             if self._checks_expired(c):
@@ -717,12 +729,15 @@ class ReleaseWorker:
                 self._save_in(conn, c, checks=summary)
                 self._event(conn, c, TaskEventType.checks_status, summary.model_dump())
         failed = [check for check in summary.checks if check.status == "completed" and check.conclusion != "success"]
-        if failed and self._updated(c):
+        if failed and c.release_id is None:
+            updated = self._updated(c)
             names = ", ".join(f"{check.name} ({check.conclusion})" for check in failed)
-            reason = f"Обязательные проверки PR обновлённой ветки {c.head_sha[:7]} не пройдены: {names}."
-            if any(check.conclusion == "failure" for check in failed):
-                return self._return(self._reload(c), reason)
-            return self._halt(c, f"{reason} «Повторить» проверит этот commit ещё раз.", step="pr_checks")
+            branch = "обновлённой ветки " if updated else ""
+            reason = f"Обязательные проверки PR {branch}{c.head_sha[:7]} не пройдены: {names}."
+            if not any(check.conclusion == "failure" for check in failed):
+                return self._halt(c, f"{reason} «Повторить» проверит этот commit ещё раз.", step=PR_CHECKS)
+            if updated or self._reworkable(c):
+                return self._return(self._reload(c), reason, MERGE_QUEUE if updated else PR_CHECKS, run_ids)
         if failed:
             return self._close(self._reload(c))
         waiting = [check.name for check in summary.checks if check.status != "completed"]
@@ -752,13 +767,15 @@ class ReleaseWorker:
         if review is None:
             return self._ask_reviewer(c, contour)
         if review.verdict == "reject":
+            if self._reworkable(c):
+                return self._return(c, rejection(c, review), PR_REJECTED)
             return self._close(c)
         if contour == Contour.server:
             return self._owner_gate(c, review)
         return self._queue_merge(c, review)
 
     def _contour(self, c: Carrier) -> Contour:
-        contour = self.workspace.paths.contour(self.workspace.changed_names(c.tree, c.base_sha, c.head_sha))
+        contour = self.workspace.contour(c.tree, c.base_sha, c.head_sha, c.release_id is not None)
         current = self._task_contour(c)
         if current != contour:
             with self.store.db.locked_transaction() as conn:
@@ -867,7 +884,7 @@ class ReleaseWorker:
             )
         return True
 
-    def _owner_facts(self, c: Carrier) -> str:
+    def _owner_facts(self, c: Carrier) -> list[str]:
         changed = self.workspace.changed_names(c.tree, c.base_sha, c.head_sha)
         facts = []
         files = [path for path in DEPENDENCY_FILES if path in changed]
@@ -884,17 +901,7 @@ class ReleaseWorker:
                 f"Изменена схема БД ({SCHEMA_SQL}). Откат Render не возвращает состояние общей БД: "
                 "добавленные таблицы и колонки останутся после отката."
             )
-        tests = [
-            path for path in changed
-            if self.workspace.paths.is_test(path) and self.workspace.file_at(c.base_sha, path) is not None
-        ]
-        deleted = [path for path in tests if self.workspace.file_at(c.head_sha, path) is None]
-        modified = [path for path in tests if path not in deleted]
-        if modified:
-            facts.append(f"Изменены защитные тесты: {', '.join(modified)}.")
-        if deleted:
-            facts.append(f"Удалены тесты: {', '.join(deleted)}.")
-        return "\n".join(f"- {fact}" for fact in facts)
+        return facts + self.workspace.changed_tests(c.tree, c.base_sha, c.head_sha)
 
     def _changed_packages(self, base: str, head: str) -> list[str]:
         def python_deps(sha: str) -> list[str]:
@@ -945,7 +952,7 @@ class ReleaseWorker:
             )
             if contour == Contour.server and reply.verdict == "approve" and not reply.owner_summary.strip():
                 reason = "Агент ревью PR не подготовил сводку для владельца по PR серверного контура; решение не принято, PR открыт."
-            facts = self._owner_facts(c) if contour == Contour.server else ""
+            facts = bullets(self._owner_facts(c)) if contour == Contour.server else ""
         except OutcomeUnknown:
             self._unknown(c, operation, REVIEW_UNKNOWN)
             return False
@@ -1076,6 +1083,7 @@ class ReleaseWorker:
                 checks_entry,
                 Entry("Итог QA последнего цикла", summaries[AgentRole.qa], required=True),
                 Entry("Итог критика последнего цикла", summaries[AgentRole.critic], required=True),
+                *([Entry("Пометки фабрики", bullets(task.notes), required=True)] if task.notes else []),
                 checklist,
                 Entry("Изменённые файлы", "\n".join(task.changed_files), required=True),
                 diff_entry,
@@ -1255,7 +1263,10 @@ class ReleaseWorker:
             return None
         return self._return(c, f"Ветка {c.branch} конфликтует с main {main[:7]}: конфликт в файлах {', '.join(paths)}.")
 
-    def _return(self, c: Carrier, reason: str) -> bool:
+    def _reworkable(self, c: Carrier) -> bool:
+        return c.release_id is None and self.store.get_task(c.task_id).rework_count < self.store.rework_limit
+
+    def _return(self, c: Carrier, reason: str, cause: str = MERGE_QUEUE, run_ids: list[str] | None = None) -> bool:
         check = dict(c.merge_check or {})
         previous = check.get("previous") or [c.base_sha, c.head_sha]
         task = self.store.get_task(c.task_id)
@@ -1274,7 +1285,9 @@ class ReleaseWorker:
             source = self.workspace.squash_source(c.tree, *previous)
         except WorkspaceError as error:
             return self._halt(c, f"{reason} Доработка не подготовлена: {error}", step=MERGE_QUEUE)
-        check.update(returning=reason[:HALT_REASON_LIMIT], source=source, previous=previous)
+        check.update(
+            returning=reason[:HALT_REASON_LIMIT], source=source, previous=previous, cause=cause, run_ids=run_ids or []
+        )
         with self.store.db.locked_transaction() as conn:
             if not self._active_in(conn, c):
                 return False
@@ -1295,15 +1308,19 @@ class ReleaseWorker:
         check = c.merge_check
         reason = check["returning"]
         base, head = check["previous"]
+        cause = check.get("cause", MERGE_QUEUE)
+        rejected = cause == PR_REJECTED
         task = self.store.load_task(conn, c.task_id)
         self.store.halt_in(
-            conn, c.task_id, S.failed, statuses=INTEGRATING, role=None, step=MERGE_QUEUE, reason=reason,
-            failure_kind=FailureKind.checks_failed,
+            conn, c.task_id, S.failed, statuses=INTEGRATING, role=AgentRole.pr_reviewer if rejected else None,
+            step=PR_REVIEW if rejected else cause, reason=reason,
+            failure_kind=FailureKind.pr_rejected if rejected else FailureKind.checks_failed,
         )
         self.store.set_rework_reason(conn, task, reason)
         context = {
-            "source": MERGE_QUEUE, "release_id": None, "owner_id": f"{MERGE_QUEUE}:{c.id}", "merge_sha": check["source"],
-            "comment": None, "materials": None, "base_sha": base, "head_sha": head,
+            "source": cause, "release_id": None, "owner_id": f"{MERGE_QUEUE}:{c.id}", "merge_sha": check["source"],
+            "comment": None, "materials": None, "base_sha": base, "head_sha": head, "pr_head": c.head_sha,
+            "ci_run_ids": check.get("run_ids", []),
         }
         access = self.store.access.check(c.task_id, conn=conn)
         self.store.rework_in(conn, c.task_id, context["owner_id"], context, access)
@@ -1371,7 +1388,7 @@ class ReleaseWorker:
                 )
             except (SandboxError, SandboxCancelled, WorkspaceError, OSError) as error:
                 return self._halt(c, f"Набор проверок обновлённой ветки {head[:7]} не выполнен: {error}", step=MERGE_QUEUE)
-        critical, reason = self._verdict(head, report, commands, "обновлённой ветки")
+        critical, reason = self._verdict(head, report, commands, "обновлённой ветки", base)
         if critical:
             return self._return(c, reason)
         if reason:
@@ -1603,12 +1620,48 @@ class ReleaseWorker:
             for item in self.suite.other_failures(report.task_id, report, "")
         ]
 
+    def _failed_before(self, sha: str, report: CheckReport, base: str) -> bool:
+        e2e = self.commands.steps["e2e"].command
+        failures = self.suite.other_failures(report.task_id, report, "")
+        if (
+            not failures
+            or any(check.exit_code != 0 and check.command != e2e for check in report.checks)
+            or not self.suite.only_test_failures(report.task_id, report)
+            or not all(self.workspace.same_file(base, sha, item["file"]) for item in failures)
+        ):
+            return False
+        self.suite.reset_task(report.task_id)
+        before = self.suite.run_suite(report.task_id, base, base, require_e2e=True, diff_base=base, record=False)
+        known = {(item["file"], item["title"]) for item in self.suite.other_failures(report.task_id, before, "")}
+        if any((item["file"], item["title"]) not in known for item in failures):
+            return False
+        names = "; ".join(f"«{item['title']}» ({item['file']})" for item in failures)
+        self.store.add_event(
+            report.task_id, TaskEventType.role_finished,
+            {
+                "step": "known_failures", "outcome": "ok",
+                "summary": f"Тесты прежних задач не проходят и на исходной версии, слияние и выпуск не блокируют: {names}."[
+                    :HALT_REASON_LIMIT
+                ],
+            },
+        )
+        return True
+
     def _verdict(
-        self, sha: str, report: CheckReport, commands: list[str], subject: str = "итогового commit"
+        self, sha: str, report: CheckReport, commands: list[str], subject: str = "итогового commit",
+        base: str | None = None,
     ) -> tuple[bool, str | None]:
-        sha = sha[:7]
+        full, sha = sha, sha[:7]
         failed = [f"{check.command} (exit {check.exit_code})" for check in report.checks if check.exit_code != 0]
-        if any(check.exit_code != 0 and check.command in commands for check in report.checks):
+        if failed and base is not None:
+            if (full, base) not in self._known_failures:
+                try:
+                    self._known_failures[full, base] = self._failed_before(full, report, base)
+                except (SandboxError, SandboxCancelled, WorkspaceError, OSError) as error:
+                    return False, f"Набор проверок {subject} {sha} не сравнён с исходной версией: {error}"
+            if self._known_failures[full, base]:
+                failed = []
+        if failed and any(check.exit_code != 0 and check.command in commands for check in report.checks):
             e2e = self.commands.steps["e2e"].command
             tests = self._failed_tests(report)
             failed = tests + [
@@ -1625,7 +1678,8 @@ class ReleaseWorker:
         return False, None
 
     def _judge(self, c: Carrier, report: CheckReport, commands: list[str]) -> CheckReport | None:
-        critical, reason = self._verdict(c.merge_sha, report, commands)
+        base = f"{c.merge_sha}^" if c.release_id is None else None
+        critical, reason = self._verdict(c.merge_sha, report, commands, base=base)
         if critical:
             self._fail_final(c, reason, revert=True, report=report)
             return None
@@ -1670,7 +1724,7 @@ class ReleaseWorker:
             )
         except (SandboxError, SandboxCancelled, WorkspaceError, OSError) as error:
             return self.queue._halt(candidate, f"Проверки итогового commit {sha[:7]} не выполнены: {error}")
-        critical, reason = self._verdict(sha, report, commands)
+        critical, reason = self._verdict(sha, report, commands, base=f"{sha}^" if own else None)
         if critical:
             return self._recheck_failed(candidate, reason, True, run_ids, report)
         if reason:
@@ -1975,10 +2029,8 @@ class ReleaseWorker:
                 return
             review = self.store.load_review(conn, c.task_id, current.head_sha)
             if review is not None and review.verdict == "reject":
-                changes = "; ".join(review.required_changes)
                 self._halt_in(
-                    conn, c, f"Агент ревью отклонил PR #{current.pr_number}: {review.reasons} Что изменить: {changes}",
-                    step=PR_REVIEW, role=AgentRole.pr_reviewer, failure_kind=FailureKind.pr_rejected,
+                    conn, c, rejection(current, review), step=PR_REVIEW, role=AgentRole.pr_reviewer, failure_kind=FailureKind.pr_rejected,
                 )
                 return
             failed = [
@@ -1988,16 +2040,19 @@ class ReleaseWorker:
             ]
             self._halt_in(
                 conn, c, f"Обязательные проверки PR не пройдены: {', '.join(failed)}. PR #{current.pr_number} закрыт.",
-                step="pr_checks", failure_kind=FailureKind.checks_failed,
+                step=PR_CHECKS, failure_kind=FailureKind.checks_failed,
             )
 
     def summary(self, c: Carrier | Task) -> PullRequestChecks:
+        return self._pr_summary(c)[0]
+
+    def _pr_summary(self, c: Carrier | Task) -> tuple[PullRequestChecks, list[str]]:
         required = [(check, check.pr_event) for check in self.required]
         return self._summary(
             c.head_sha,
             required,
             lambda run: any(pr.get("number") == c.pr_number for pr in run.get("pull_requests") or []),
-        )[0]
+        )
 
     def _summary(
         self, sha: str, required_checks: list[tuple[RequiredCheck, str]], belongs: Callable[[dict[str, Any]], bool]
@@ -2092,15 +2147,18 @@ class ReleaseWorker:
                 "Commit владельца не отменяются.\n\n"
                 f"Задача фабрики: `{c.task_id}`. Причина отката хранится в фабрике.\n"
             )
-        return (
+        body = (
             f"Задача фабрики: `{c.task_id}`. Изменения подготовлены агентами фабрики от `main` {str(c.base_sha)[:7]}.\n\n"
             "Текст задачи, требования, отчёты ролей и журналы хранятся в фабрике.\n"
         )
+        notes = self.store.get_task(c.task_id).notes
+        return f"{body}\nОбратите внимание:\n{bullets(notes)}\n" if notes else body
 
     def _owner_body(self, c: Carrier) -> str:
-        facts = self._owner_facts(c)
+        body = self._body(c)
+        facts = bullets([fact for fact in self._owner_facts(c) if fact not in body])
         body = (
-            f"{self._body(c)}\n## Запрос владельцу\n\n"
+            f"{body}\n## Запрос владельцу\n\n"
             f"PR серверного контура сливается после одобрения владельца для head `{c.head_sha[:7]}`. "
             "Сводка агента ревью хранится в фабрике.\n"
         )
