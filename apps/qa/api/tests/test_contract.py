@@ -57,7 +57,7 @@ def test_empty_overview_example(user, db):
     example, = [json.loads(raw) for name, raw in EXAMPLES if name == "Overview" and '"offline"' in raw]
     overview = user.request("GET", "/api/overview")
     assert overview["limits"]["paid_allowed"] is True
-    assert overview["limits"]["tasks"] == {"participant_remaining": 5, "total_remaining": 20}
+    assert overview["limits"]["tasks"] == {"participant_remaining": 20, "total_remaining": 20}
     assert overview | {"limits": None} == example
     db.execute("DELETE FROM access.settings")
     try:

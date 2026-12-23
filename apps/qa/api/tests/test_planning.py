@@ -448,7 +448,7 @@ def test_paid_stop_quota_registry_and_target_change(user, db, repos, stand):
     assert ready["status"] == "awaiting_approval" and ready["target"]["version_no"] == changed
     assert user.request("GET", f"/api/tasks/{task['id']}/plans")[0]["target"]["commit_sha"] == repos["store"]
     assert ("task_changed", "planning") in events(db, task["id"])[-4:]
-    for _ in range(4):
+    for _ in range(19):
         create(user, "вопрос", changed)
     user.request("POST", "/api/tasks", {
         "kind": "text", "text": "вопрос", "environment": "prod", "version_no": changed,
@@ -646,7 +646,7 @@ def test_migration_from_research_with_data(postgres):
                                       "SELECT count(*) FROM qa.explanations; "
                                       "SELECT count(*) FROM qa.previews; SELECT count(*) FROM qa.publications; "
                                       "SELECT count(*) FROM qa.publication_operations").split()
-        assert rows == ["{smoke,login}|t", "0015_reconcile_call", "1", "verified|[]|t|t", "0", "0", "0", "0",
+        assert rows == ["{smoke,login}|t", "0016_participant_limits", "1", "verified|[]|t|t", "0", "0", "0", "0",
                         "0", "0", "0"]
     finally:
         with registry.connect("postgres") as admin:

@@ -203,7 +203,7 @@ describe('обзор', () => {
     expect(screen.getByText('Откат Factory rel_83, Участник 1')).toBeInTheDocument()
     expect(screen.getByText('Запуск run_9, Участник 2, ждёт доступа к stage')).toBeInTheDocument()
     await userEvent.click(screen.getByText('Доступные лимиты'))
-    expect(screen.getByText('Задачи по тексту: у вас 3, всего 12.')).toBeInTheDocument()
+    expect(screen.getByText('Задачи по тексту: всего 12.')).toBeInTheDocument()
   })
 
   it('неизвестные значения не показываются нулём, неготовая среда недоступна', async () => {

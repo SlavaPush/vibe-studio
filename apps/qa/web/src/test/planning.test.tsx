@@ -32,7 +32,7 @@ describe('задача по тексту', () => {
     const user = userEvent.setup()
     render(<App />)
     await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
-    expect(await screen.findByText(/Осталось задач по тексту на сутки UTC: у вас 3, всего 12\. Сброс: 19\.12/)).toBeInTheDocument()
+    expect(await screen.findByText(/Осталось задач по тексту на сутки UTC: 12\. Сброс: 19\.12/)).toBeInTheDocument()
     await user.click(screen.getByText('Образцы задач'))
     await user.click(screen.getByRole('button', { name: 'Проверь сохранение модели (prod)' }))
     const field = screen.getByLabelText('Текст задачи')
@@ -55,7 +55,7 @@ describe('задача по тексту', () => {
     const api = fakeApi()
     signedIn(api)
     const overview = example<Overview>('Overview')
-    overview.limits = { ...overview.limits!, tasks: { participant_remaining: 0, total_remaining: 4 } }
+    overview.limits = { ...overview.limits!, tasks: { participant_remaining: 0, total_remaining: 0 } }
     api.on('GET /api/overview', overview)
     api.on('GET /api/tasks', [])
     api.on('GET /api/runs', [])
@@ -65,7 +65,7 @@ describe('задача по тексту', () => {
     const user = userEvent.setup()
     render(<App />)
     await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
-    expect(await screen.findByText(/Осталось задач по тексту на сутки UTC: у вас 0, всего 4/)).toBeInTheDocument()
+    expect(await screen.findByText(/Осталось задач по тексту на сутки UTC: 0\./)).toBeInTheDocument()
     expect(screen.queryByText(/неизвестен/)).not.toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('Среда задачи'), 'stage')
     await user.type(screen.getByLabelText('Текст задачи'), 'Проверь тему')

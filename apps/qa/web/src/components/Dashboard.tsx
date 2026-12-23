@@ -41,7 +41,7 @@ function Limits({ overview }: { overview: Overview }) {
         <Muted>Данные о лимитах недоступны. Остаток неизвестен.</Muted>
       ) : (
         <ul className="grid gap-1 text-sm">
-          <li>Задачи по тексту: {remaining(limits.tasks)}.</li>
+          <li>Задачи по тексту: всего {limits.tasks.total_remaining}.</li>
           <li>Проверки ответа чата: {remaining(limits.chat_reply)}.</li>
           <li>Сброс: {formatTime(limits.resets_at)}.</li>
           <li>{limits.paid_allowed ? 'Платные операции разрешены.' : 'Новые платные операции остановлены владельцем.'}</li>
@@ -54,7 +54,7 @@ function Limits({ overview }: { overview: Overview }) {
 function taskLimit(overview: Overview): string {
   const { limits } = overview
   if (limits === null) return 'Остаток задач по тексту на сутки неизвестен: данные о лимитах недоступны.'
-  const left = `Осталось задач по тексту на сутки UTC: ${remaining(limits.tasks)}. Сброс: ${formatTime(limits.resets_at)}.`
+  const left = `Осталось задач по тексту на сутки UTC: ${limits.tasks.total_remaining}. Сброс: ${formatTime(limits.resets_at)}.`
   return limits.paid_allowed ? left : `${left} Новые платные операции остановлены владельцем, задача не будет принята.`
 }
 

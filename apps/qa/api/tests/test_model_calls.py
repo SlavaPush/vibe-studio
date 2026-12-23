@@ -296,7 +296,7 @@ def test_concurrent_last_call_and_ninth(db, user):
     rejected("model_limit", task, user, lambda _: pytest.fail())
 
 
-@pytest.mark.parametrize("scope", ["participant", "total"])
+@pytest.mark.parametrize("scope", ["total"])
 def test_daily_last_task(db, user, clients, scope):
     users = [user]
     if scope == "total":
@@ -327,14 +327,14 @@ def test_daily_last_task(db, user, clients, scope):
     assert limits["chat_reply"] == {"participant_remaining": 5, "total_remaining": 20}
 
 
-@pytest.mark.parametrize("scope", ["task", "participant", "total"])
+@pytest.mark.parametrize("scope", ["task", "total"])
 def test_concurrent_token_reservations(db, user, clients, scope):
     participants = [user]
     if scope == "total":
         participants.extend(clients().login() for _ in range(4))
     jobs, started = [], []
     gate = asyncio.Event()
-    allowed = {"task": 1, "participant": 3, "total": 14}[scope]
+    allowed = {"task": 1, "total": 14}[scope]
 
     async def send(request):
         started.append(request.url.host)
@@ -372,17 +372,17 @@ def test_midnight_and_paid(db, user, clients):
     db.execute("UPDATE qa.tasks SET created_at = %s WHERE id = %s", (midnight - timedelta(microseconds=1), task))
     db.execute("UPDATE access.settings SET paid_allowed = false")
     limits = user.request("GET", "/api/overview")["limits"]
-    assert limits["tasks"] == {"participant_remaining": 5, "total_remaining": 19}
+    assert limits["tasks"] == {"participant_remaining": 20, "total_remaining": 19}
     assert not limits["paid_allowed"] and datetime.fromisoformat(limits["resets_at"]) == midnight + timedelta(days=1)
     db.execute("UPDATE qa.tasks SET created_at = %s WHERE id = %s", (midnight, task))
-    assert user.request("GET", "/api/overview")["limits"]["tasks"] == {"participant_remaining": 4, "total_remaining": 18}
+    assert user.request("GET", "/api/overview")["limits"]["tasks"] == {"participant_remaining": 19, "total_remaining": 18}
     db.execute("SET TIME ZONE 'Asia/Bangkok'")
     try:
         assert db.execute("SELECT * FROM qa.task_quota(%s, %s)", (user.me["id"], midnight)).fetchone() == (
-            4, 18, midnight + timedelta(days=1),
+            19, 18, midnight + timedelta(days=1),
         )
         assert db.execute("SELECT * FROM qa.task_quota(%s, %s)", (user.me["id"], midnight + timedelta(days=1))).fetchone() == (
-            5, 20, midnight + timedelta(days=2),
+            20, 20, midnight + timedelta(days=2),
         )
     finally:
         db.execute("RESET TIME ZONE")
@@ -547,7 +547,7 @@ def test_configuration_secrets_and_owner(db, user, clients, monkeypatch, caplog)
 
 
 def test_task_quota_api_error(db, user, monkeypatch):
-    for _ in range(5):
+    for _ in range(20):
         create(db, user)
 
     async def create_task(conn, session, object_id, body):
@@ -559,7 +559,7 @@ def test_task_quota_api_error(db, user, monkeypatch):
     }) as response:
         assert response.status == 429 and json.loads(response.read())["code"] == "quota_exceeded"
         assert 0 < int(response.getheader("Retry-After")) <= 86400
-    assert db.execute("SELECT count(*) FROM qa.tasks").fetchone() == (5,)
+    assert db.execute("SELECT count(*) FROM qa.tasks").fetchone() == (20,)
     assert db.execute("SELECT result, reason FROM qa.action_log").fetchone() == ("denied", "quota_exceeded")
 
 

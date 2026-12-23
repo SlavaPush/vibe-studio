@@ -92,3 +92,9 @@ SELECT NOT EXISTS (SELECT FROM qa.migrations WHERE name = '0015_reconcile_call')
 \ir 0015_reconcile_call.sql
 INSERT INTO qa.migrations (name) VALUES ('0015_reconcile_call');
 \endif
+
+SELECT NOT EXISTS (SELECT FROM qa.migrations WHERE name = '0016_participant_limits') AS pending \gset
+\if :pending
+\ir 0016_participant_limits.sql
+INSERT INTO qa.migrations (name) VALUES ('0016_participant_limits');
+\endif
