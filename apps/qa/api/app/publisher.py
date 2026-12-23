@@ -416,6 +416,8 @@ async def expire_stale(conn):
 async def read(function, *args):
     try:
         return await asyncio.to_thread(function, *args)
+    except (github.Denied, github.Limited):
+        raise
     except Exception:
         raise github.Unavailable() from None
 
@@ -423,7 +425,7 @@ async def read(function, *args):
 async def write(function, *args):
     try:
         return await asyncio.to_thread(function, *args)
-    except github.Rejected:
+    except (github.Rejected, github.Limited):
         raise
     except Exception:
         raise github.Unavailable() from None
@@ -620,7 +622,7 @@ async def send(conn, context, item):
 async def refused(conn, context, item):
     try:
         pulls = await pulls_of(context.github, item)
-    except github.Unavailable:
+    except (github.Denied, github.Unavailable):
         await mark_unknown(conn, item)
         return
     if pull := single(item, pulls):
@@ -681,6 +683,14 @@ async def refresh(conn, context, item):
                             NOTES["refreshed"])
 
 
+async def access_denied(conn, context, publication_id):
+    item = await one(conn, PUBLICATION, (publication_id,))
+    if item["status"] == "requested" and item["step"] != "pull":
+        await conclude(conn, item, "failed", "github_rejected")
+    else:
+        context.refreshed[publication_id] = asyncio.get_running_loop().time() + REFRESH_SECONDS
+
+
 async def process(conn, context, publication_id):
     if not (await one(conn, f"SELECT pg_try_advisory_lock({WORKER}) AS free", (publication_id,)))["free"]:
         return
@@ -695,9 +705,13 @@ async def process(conn, context, publication_id):
         if item["status"] == "requested":
             await send(conn, context, item)
         elif item["status"] == "unknown":
-            await reconcile(conn, context, item)
+            if context.refreshed.get(publication_id, 0) <= asyncio.get_running_loop().time():
+                await reconcile(conn, context, item)
         elif item["status"] == "opened":
             await refresh(conn, context, item)
+    except github.Denied:
+        await access_denied(conn, context, publication_id)
+        raise
     finally:
         if not conn.closed and not conn.broken:
             await conn.execute(f"SELECT pg_advisory_unlock({WORKER})", (publication_id,))

@@ -8,6 +8,7 @@ dependencies = [
     "jsonschema>=4.23",
     "psycopg-pool>=3.3.3",
     "psycopg[binary]>=3.3.6",
+    "pyjwt[crypto]>=2.15.1",
     "referencing>=0.35",
     "uvicorn>=0.54.0",
 ]

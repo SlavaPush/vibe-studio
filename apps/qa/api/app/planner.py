@@ -548,6 +548,10 @@ async def publications(context):
                     print(f"Публикация {publication_id} отложена: {error.code}.", file=sys.stderr)
                     if error.code == "access_unavailable":
                         return
+                except github.Denied as error:
+                    print(f"Публикация {publication_id}: GitHub отклонил запрос, HTTP {error.status}.", file=sys.stderr)
+                except github.Limited:
+                    print(f"Публикация {publication_id} отложена: лимит запросов GitHub.", file=sys.stderr)
                 except github.Unavailable:
                     print(f"Публикация {publication_id} отложена: GitHub не ответил.", file=sys.stderr)
                 except Exception as error:
@@ -689,10 +693,11 @@ def main():
         repositories = reader.Repositories.from_environment()
         source = reader.source_from_environment()
         publishing = publisher.settings()
+        remote = github.from_environment()
     except (ChangesError, ValueError) as exc:
         parser.error(str(exc))
     transport = mock_transport(load_mock(args.mock_answers)) if args.mock_answers else None
-    context = Context(dsn, repositories, source, transport, publishing)
+    context = Context(dsn, repositories, source, transport, publishing, remote)
 
     async def run():
         stop = asyncio.Event()
