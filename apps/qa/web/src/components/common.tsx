@@ -8,8 +8,13 @@ import { ENVIRONMENT_STATUS, SCENARIO_RESULT } from '@/lib/labels'
 import type { StreamState } from '@/lib/stream'
 import type { useAction } from '@/lib/use-action'
 
-export function ScenarioSignal({ value }: { value?: ScenarioResultValue }) {
+export function ScenarioSignal({ value, state }: { value?: ScenarioResultValue; state?: 'running' | 'waiting' }) {
   const kind = value === 'passed' ? 'good' : value === 'failed' ? 'bad' : value ? 'warn' : 'neutral'
+  if (!value && state) {
+    return state === 'running'
+      ? <span className="signal neutral live"><Icon name="retry" />Выполняется</span>
+      : <span className="signal neutral"><Icon name="pending" />Ожидает</span>
+  }
   return (
     <span className={`signal ${kind}`}>
       <Icon name={kind === 'warn' ? 'alert' : kind === 'neutral' ? 'pending' : kind} />

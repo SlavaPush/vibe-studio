@@ -149,7 +149,7 @@ describe('карточка запуска', () => {
     api.on('GET /api/runs?task_id=tsk_1', [active])
     const user = userEvent.setup()
     render(<App />)
-    const pending = await screen.findByRole('button', { name: /Нет результата/ })
+    const pending = await screen.findByRole('button', { name: /Выполняется/ })
     expect(screen.getByText('Попытка 1 не пройдена')).toBeVisible()
     expect(screen.getByText('Отчёт неполный. Данные обновляются по мере выполнения.')).toBeVisible()
     expect(screen.queryByText(/Второй попытки не было/)).toBeNull()

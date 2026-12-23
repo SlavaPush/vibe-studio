@@ -130,7 +130,11 @@ export function AttemptDetails({ attempt, report, test, onStale }: Details & { a
 function Scenarios({ data, run, ...details }: Details & { data: CardData; run: Run }) {
   const [selected, setSelected] = useState<string>()
   const { report, test } = details
-  const scenarios = new Set([...report.results, ...report.attempts].map((item) => item.scenario_id))
+  const plan = data.plans.find((item) => item.version === run.plan_version)
+  const scenarios = new Set([
+    ...(plan?.checks.filter((item) => item.selection === 'required') ?? []), ...report.results, ...report.attempts,
+  ].map((item) => item.scenario_id))
+  const active = ['queued', 'waiting_environment', 'running'].includes(run.status)
   const name = (id: string) => id === test?.scenario_id
     ? taskTitle(data.task, data.overview)
     : data.overview.saved.find((entry) => entry.scenario_id === id)?.title ?? id
@@ -152,7 +156,8 @@ function Scenarios({ data, run, ...details }: Details & { data: CardData; run: R
           <li key={id}>
             <button onClick={() => setSelected(id)}>
               <span>{name(id)}</span>
-              <ScenarioSignal value={value} />
+              <ScenarioSignal value={value} state={report.attempts.some((item) => item.scenario_id === id && item.status === 'running')
+                ? 'running' : active ? 'waiting' : undefined} />
               <Icon name="next" />
             </button>
           </li>
