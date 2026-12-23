@@ -35,11 +35,12 @@ zones:
     - apps/chat/web/package.json
     - apps/chat/web/package-lock.json
     - apps/chat/web/src/components/chat/ModelSelector.tsx
+    - apps/chat/web/e2e/factory/support/**
   tests:
     - apps/chat/api/tests/**
     - "**/*.test.*"
     - apps/chat/web/src/test/**
-    - apps/chat/web/e2e/factory/support/**
+    - apps/chat/web/e2e/factory/**
 
 read_deny:
   - .git

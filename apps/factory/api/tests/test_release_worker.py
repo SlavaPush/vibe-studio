@@ -26,7 +26,7 @@ from app.schemas import AgentRole, CheckReport, CheckResult, FailureKind, Releas
 from app.service_check import SERVICE_TIMEOUT
 from app.tasks import HALT_REASON_LIMIT
 from app.workspace import PushResult, Workspace
-from conftest import PRODUCT, CI_JOBS, MODEL_TITLE, UI_TASK, FakeGitHub, FakeSuite, ScriptedGateway, git
+from conftest import PRODUCT, CI_JOBS, MODEL_TITLE, QA_TEST, UI_TASK, FakeGitHub, FakeSuite, ScriptedGateway, git
 
 SPEC = {
     "version": 1,
@@ -1101,6 +1101,47 @@ def test_failed_critical_e2e_reason_names_failed_tests(setup):
     ]
     critical, long = worker._verdict(sha, candidate.e2e, [check.command for check in candidate.e2e.checks])
     assert critical and len(long) == HALT_REASON_LIMIT
+
+
+KNOWN_TEST = "apps/chat/web/e2e/factory/tsk_known.pw.ts"
+
+
+@pytest.fixture
+def known_test(origin):
+    origin.push(KNOWN_TEST, QA_TEST)
+
+
+@pytest.mark.parametrize("case", ["known", "passed_before", "crashed"])
+def test_final_suite_ignores_only_test_failing_on_previous_version(known_test, setup, case):
+    worker = merged(setup)
+    sha = setup.task().merge_sha
+    setup.fake.add_push_runs(sha)
+    setup.suite.exits = lambda task_id, app, qa, e2e: {"e2e": 1}
+    setup.suite.tests_only = case != "crashed"
+    failure = {"file": KNOWN_TEST, "title": "старый", "message": "Error: expect(locator).toBeVisible() failed"}
+    setup.suite.others = lambda task_id, app_sha, test_file: (
+        [] if app_sha != sha and case == "passed_before" else [failure]
+    )
+    drive(worker, setup.task_id)
+    if case != "known":
+        assert setup.task().status == TaskStatus.failed
+        blocked_by_checks(setup)
+        return
+    assert setup.task().status == TaskStatus.awaiting_release
+    [event] = [item for item in setup.events(TaskEventType.role_finished) if item.payload["step"] == "known_failures"]
+    assert KNOWN_TEST in event.payload["summary"]
+    assert setup.store.latest_check_report(setup.task()).commit_sha == sha
+
+
+def test_notes_are_shown_in_pr_and_to_reviewer(setup):
+    note = "Изменены существующие тесты: apps/chat/web/src/App.test.tsx."
+    setup.store.set_notes(setup.task_id, [note])
+    worker = opened(setup)
+    assert f"- {note}" in setup.fake.prs[1]["body"]
+    setup.fake.add_pr_runs(setup.head, 1)
+    drive(worker, setup.task_id)
+    [call] = setup.gateway.role_calls("pr_reviewer")
+    assert f"Пометки фабрики\n- {note}" in call.user
 
 
 def test_interrupted_suite_is_repeated_and_complete_report_is_reused(setup, monkeypatch):

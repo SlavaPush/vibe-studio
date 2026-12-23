@@ -90,7 +90,7 @@ class PathPolicy:
         self.max_list_entries: int = data["max_list_entries"]
         self.deny = tuple(glob_regex(item, re.IGNORECASE) for item in data["deny"])
         self.tests = tuple(glob_regex(item, re.IGNORECASE) for item in data["zones"]["tests"])
-        self.server = tuple(glob_regex(item, re.IGNORECASE) for item in data["zones"]["server"]) + self.tests
+        self.server = tuple(glob_regex(item, re.IGNORECASE) for item in data["zones"]["server"])
         self.read_deny = tuple(glob_regex(item, re.IGNORECASE) for item in data["read_deny"])
         self.classes = {
             ChangeClass(name): {AgentRole(role): role_rule(rule) for role, rule in roles.items()}

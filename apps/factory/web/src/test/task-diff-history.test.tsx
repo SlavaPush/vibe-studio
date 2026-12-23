@@ -108,6 +108,13 @@ describe('Diff задачи', () => {
     expect(screen.getByRole('list', { name: 'Изменённые файлы' })).toHaveTextContent('ModelHint.tsx')
   })
 
+  it('показывает пометки фабрики об изменённых тестах', () => {
+    fakeApi()
+    const note = 'Изменены существующие тесты: apps/chat/web/src/App.test.tsx.'
+    renderCard({ ...tsk105, notes: [note] })
+    expect(screen.getByRole('list', { name: 'Обратите внимание' })).toHaveTextContent(note)
+  })
+
   it('пустой diff без изменённых файлов назван пустым без пояснения о расхождении', async () => {
     const api = fakeApi()
     api.on(`GET ${DIFF}`, () => new Response(''))

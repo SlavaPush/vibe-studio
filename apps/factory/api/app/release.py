@@ -132,6 +132,10 @@ class Carrier:
         )
 
 
+def bullets(items: list[str]) -> str:
+    return "\n".join(f"- {item}" for item in items)
+
+
 def public_title(task: Task) -> str:
     rework = f", доработка {task.rework_count}" if task.rework_count else ""
     return f"Задача фабрики {task.id}{rework}"
@@ -191,6 +195,7 @@ class ReleaseWorker:
         self.ops = OperationLog(store.db)
         self.merges = MergeQueue(store)
         self._probed: dict[str, tuple[str | None, str]] = {}
+        self._known_failures: dict[tuple[str, str], bool] = {}
         self._wake = threading.Condition()
         self._pending = False
         self._stopping = False
@@ -867,7 +872,7 @@ class ReleaseWorker:
             )
         return True
 
-    def _owner_facts(self, c: Carrier) -> str:
+    def _owner_facts(self, c: Carrier) -> list[str]:
         changed = self.workspace.changed_names(c.tree, c.base_sha, c.head_sha)
         facts = []
         files = [path for path in DEPENDENCY_FILES if path in changed]
@@ -884,17 +889,7 @@ class ReleaseWorker:
                 f"Изменена схема БД ({SCHEMA_SQL}). Откат Render не возвращает состояние общей БД: "
                 "добавленные таблицы и колонки останутся после отката."
             )
-        tests = [
-            path for path in changed
-            if self.workspace.paths.is_test(path) and self.workspace.file_at(c.base_sha, path) is not None
-        ]
-        deleted = [path for path in tests if self.workspace.file_at(c.head_sha, path) is None]
-        modified = [path for path in tests if path not in deleted]
-        if modified:
-            facts.append(f"Изменены защитные тесты: {', '.join(modified)}.")
-        if deleted:
-            facts.append(f"Удалены тесты: {', '.join(deleted)}.")
-        return "\n".join(f"- {fact}" for fact in facts)
+        return facts + self.workspace.changed_tests(c.tree, c.base_sha, c.head_sha)
 
     def _changed_packages(self, base: str, head: str) -> list[str]:
         def python_deps(sha: str) -> list[str]:
@@ -945,7 +940,7 @@ class ReleaseWorker:
             )
             if contour == Contour.server and reply.verdict == "approve" and not reply.owner_summary.strip():
                 reason = "Агент ревью PR не подготовил сводку для владельца по PR серверного контура; решение не принято, PR открыт."
-            facts = self._owner_facts(c) if contour == Contour.server else ""
+            facts = bullets(self._owner_facts(c)) if contour == Contour.server else ""
         except OutcomeUnknown:
             self._unknown(c, operation, REVIEW_UNKNOWN)
             return False
@@ -1076,6 +1071,7 @@ class ReleaseWorker:
                 checks_entry,
                 Entry("Итог QA последнего цикла", summaries[AgentRole.qa], required=True),
                 Entry("Итог критика последнего цикла", summaries[AgentRole.critic], required=True),
+                *([Entry("Пометки фабрики", bullets(task.notes), required=True)] if task.notes else []),
                 checklist,
                 Entry("Изменённые файлы", "\n".join(task.changed_files), required=True),
                 diff_entry,
@@ -1371,7 +1367,7 @@ class ReleaseWorker:
                 )
             except (SandboxError, SandboxCancelled, WorkspaceError, OSError) as error:
                 return self._halt(c, f"Набор проверок обновлённой ветки {head[:7]} не выполнен: {error}", step=MERGE_QUEUE)
-        critical, reason = self._verdict(head, report, commands, "обновлённой ветки")
+        critical, reason = self._verdict(head, report, commands, "обновлённой ветки", base)
         if critical:
             return self._return(c, reason)
         if reason:
@@ -1603,12 +1599,48 @@ class ReleaseWorker:
             for item in self.suite.other_failures(report.task_id, report, "")
         ]
 
+    def _failed_before(self, sha: str, report: CheckReport, base: str) -> bool:
+        e2e = self.commands.steps["e2e"].command
+        failures = self.suite.other_failures(report.task_id, report, "")
+        if (
+            not failures
+            or any(check.exit_code != 0 and check.command != e2e for check in report.checks)
+            or not self.suite.only_test_failures(report.task_id, report)
+            or not all(self.workspace.same_file(base, sha, item["file"]) for item in failures)
+        ):
+            return False
+        self.suite.reset_task(report.task_id)
+        before = self.suite.run_suite(report.task_id, base, base, require_e2e=True, diff_base=base, record=False)
+        known = {(item["file"], item["title"]) for item in self.suite.other_failures(report.task_id, before, "")}
+        if any((item["file"], item["title"]) not in known for item in failures):
+            return False
+        names = "; ".join(f"«{item['title']}» ({item['file']})" for item in failures)
+        self.store.add_event(
+            report.task_id, TaskEventType.role_finished,
+            {
+                "step": "known_failures", "outcome": "ok",
+                "summary": f"Тесты прежних задач не проходят и на исходной версии, слияние и выпуск не блокируют: {names}."[
+                    :HALT_REASON_LIMIT
+                ],
+            },
+        )
+        return True
+
     def _verdict(
-        self, sha: str, report: CheckReport, commands: list[str], subject: str = "итогового commit"
+        self, sha: str, report: CheckReport, commands: list[str], subject: str = "итогового commit",
+        base: str | None = None,
     ) -> tuple[bool, str | None]:
-        sha = sha[:7]
+        full, sha = sha, sha[:7]
         failed = [f"{check.command} (exit {check.exit_code})" for check in report.checks if check.exit_code != 0]
-        if any(check.exit_code != 0 and check.command in commands for check in report.checks):
+        if failed and base is not None:
+            if (full, base) not in self._known_failures:
+                try:
+                    self._known_failures[full, base] = self._failed_before(full, report, base)
+                except (SandboxError, SandboxCancelled, WorkspaceError, OSError) as error:
+                    return False, f"Набор проверок {subject} {sha} не сравнён с исходной версией: {error}"
+            if self._known_failures[full, base]:
+                failed = []
+        if failed and any(check.exit_code != 0 and check.command in commands for check in report.checks):
             e2e = self.commands.steps["e2e"].command
             tests = self._failed_tests(report)
             failed = tests + [
@@ -1625,7 +1657,8 @@ class ReleaseWorker:
         return False, None
 
     def _judge(self, c: Carrier, report: CheckReport, commands: list[str]) -> CheckReport | None:
-        critical, reason = self._verdict(c.merge_sha, report, commands)
+        base = f"{c.merge_sha}^" if c.release_id is None else None
+        critical, reason = self._verdict(c.merge_sha, report, commands, base=base)
         if critical:
             self._fail_final(c, reason, revert=True, report=report)
             return None
@@ -1670,7 +1703,7 @@ class ReleaseWorker:
             )
         except (SandboxError, SandboxCancelled, WorkspaceError, OSError) as error:
             return self.queue._halt(candidate, f"Проверки итогового commit {sha[:7]} не выполнены: {error}")
-        critical, reason = self._verdict(sha, report, commands)
+        critical, reason = self._verdict(sha, report, commands, base=f"{sha}^" if own else None)
         if critical:
             return self._recheck_failed(candidate, reason, True, run_ids, report)
         if reason:
@@ -2092,15 +2125,18 @@ class ReleaseWorker:
                 "Commit владельца не отменяются.\n\n"
                 f"Задача фабрики: `{c.task_id}`. Причина отката хранится в фабрике.\n"
             )
-        return (
+        body = (
             f"Задача фабрики: `{c.task_id}`. Изменения подготовлены агентами фабрики от `main` {str(c.base_sha)[:7]}.\n\n"
             "Текст задачи, требования, отчёты ролей и журналы хранятся в фабрике.\n"
         )
+        notes = self.store.get_task(c.task_id).notes
+        return f"{body}\nОбратите внимание:\n{bullets(notes)}\n" if notes else body
 
     def _owner_body(self, c: Carrier) -> str:
-        facts = self._owner_facts(c)
+        body = self._body(c)
+        facts = bullets([fact for fact in self._owner_facts(c) if fact not in body])
         body = (
-            f"{self._body(c)}\n## Запрос владельцу\n\n"
+            f"{body}\n## Запрос владельцу\n\n"
             f"PR серверного контура сливается после одобрения владельца для head `{c.head_sha[:7]}`. "
             "Сводка агента ревью хранится в фабрике.\n"
         )

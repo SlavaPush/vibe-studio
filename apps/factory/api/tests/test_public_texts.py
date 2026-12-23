@@ -249,7 +249,7 @@ def test_secret_in_pr_text_stops_creation_until_text_is_safe(setup, monkeypatch,
 
 def test_secret_in_owner_request_keeps_pr_description(setup, monkeypatch):
     marked(setup)
-    monkeypatch.setattr(ReleaseWorker, "_owner_facts", lambda self, c: f"- Факт {MARK}")
+    monkeypatch.setattr(ReleaseWorker, "_owner_facts", lambda self, c: [f"Факт {MARK}"])
     worker = server_task(setup)
     body = setup.fake.prs[1]["body"]
     drive(worker, setup.task_id)

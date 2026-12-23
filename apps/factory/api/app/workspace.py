@@ -677,6 +677,24 @@ class Workspace:
         output = run_git("diff", "--name-only", "-z", "--no-renames", base, head, cwd=self.task_worktree(tree))
         return [name for name in output.decode("utf-8").split("\0") if name]
 
+    def same_file(self, first: str, second: str, rel: str) -> bool:
+        content = self.file_at(first, rel)
+        return content is not None and content == self.file_at(second, rel)
+
+    def changed_tests(self, tree: str, base: str, head: str) -> list[str]:
+        tests = [
+            path for path in self.changed_names(tree, base, head)
+            if self.paths.is_test(path) and self.file_at(base, path) is not None
+        ]
+        deleted = [path for path in tests if self.file_at(head, path) is None]
+        modified = [path for path in tests if path not in deleted]
+        found = []
+        if modified:
+            found.append(f"Изменены существующие тесты: {', '.join(modified)}.")
+        if deleted:
+            found.append(f"Удалены тесты: {', '.join(deleted)}.")
+        return found
+
     def head(self, task_id: str) -> str:
         return self.git("rev-parse", "HEAD", cwd=self.task_worktree(task_id))
 

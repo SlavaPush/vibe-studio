@@ -13,6 +13,11 @@ export function ChangesSummary({ task, onOpen }: { task: Task; onOpen: () => voi
         <button id="open-diff" type="button" className="textlink" onClick={onOpen}>Открыть diff<Icon name="arrow" /></button>
       </div>
       <p>{summary || task.text}</p>
+      {task.notes.length > 0 && (
+        <ul className="files" aria-label="Обратите внимание">
+          {task.notes.map((note) => <li key={note}><span className="signal warn"><Icon name="alert" /></span><span>{note}</span></li>)}
+        </ul>
+      )}
       {task.changed_files.length > 0 ? (
         <ul className="files" aria-label="Изменённые файлы">
           {task.changed_files.map((file) => <li key={file}><Icon name="file" /><code>{file}</code></li>)}

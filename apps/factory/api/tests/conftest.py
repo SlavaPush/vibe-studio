@@ -387,6 +387,7 @@ class FakeSuite:
         self.on_suite: Callable[[str, str, str, bool], None] | None = None
         self.cancelled: set[str] = set()
         self.stale_removed = 0
+        self.tests_only = True
         self.lock = threading.Lock()
 
     def remove_stale(self) -> None:
@@ -403,7 +404,7 @@ class FakeSuite:
 
     def run_suite(
         self, task_id: str, app_sha: str, qa_sha: str, *, require_e2e: bool = False, diff_base: str | None = None,
-        change_class: Any = None, reuse: bool = True,
+        change_class: Any = None, reuse: bool = True, record: bool = True,
     ) -> CheckReport:
         self.check_cancelled(task_id)
         with self.lock:
@@ -429,8 +430,12 @@ class FakeSuite:
                 for command in ([SUITE_COMMANDS[step]] if step in SUITE_COMMANDS else COMPAT_COMMANDS)
             ],
         )
-        self.store.add_check_report(report)
+        if record:
+            self.store.add_check_report(report)
         return report
+
+    def only_test_failures(self, task_id: str, report: CheckReport) -> bool:
+        return self.tests_only
 
     def e2e_result(self, task_id: str, report: CheckReport, test_file: str) -> E2EResult:
         return self.e2e(task_id, report.commit_sha, test_file)

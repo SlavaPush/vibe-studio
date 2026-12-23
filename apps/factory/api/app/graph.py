@@ -73,6 +73,10 @@ PYTEST_ERROR_HINT = (
     "проверяйте поведение через assert. На исходной версии тест должен падать утверждением assert, а не ошибкой "
     "импорта, фикстуры или кода теста."
 )
+UNCONFIRMED = (
+    "Новое поведение тестом не подтверждено: тест QA проходит на версии задачи, но после трёх попыток не отличает её "
+    "от исходной."
+)
 SERVER_DIRS = (f"{APP_DIR}/api/app/", f"{APP_DIR}/contracts/")
 LOCK_COMMIT = "Обновление lock-файлов зависимостей"
 LOCK_FILES = {PACKAGE_JSON: f"{APP_DIR}/web/package-lock.json", PYPROJECT: f"{APP_DIR}/api/uv.lock"}
@@ -98,6 +102,7 @@ class State(TypedDict, total=False):
     findings: list[dict[str, Any]]
     qa_findings: list[dict[str, Any]]
     qa_regressions: list[dict[str, str]]
+    qa_notes: list[str]
     critic_findings: list[dict[str, Any]]
     fix: bool
     lock_check: dict[str, Any] | None
@@ -713,6 +718,13 @@ class TaskGraph:
             return head
         return qa_state["head_before"]
 
+    def failed_before(self, base_sha: str, qa_sha: str, report: Any, test_file: str) -> set[tuple[str, str]]:
+        failed = self.sandbox.other_failures(self.task_id, report, test_file)
+        return {
+            (item["file"], item["title"]) for item in failed
+            if self.workspace.same_file(base_sha, qa_sha, item["file"])
+        }
+
     def qa_check(
         self, task: Task, qa_state: dict[str, Any], test_file: str
     ) -> tuple[str | None, str, dict[str, Any] | None]:
@@ -723,20 +735,26 @@ class TaskGraph:
         if pending and not qa_state["changed"]:
             return None, "", pending
         qa_sha = qa_state["qa_sha"]
-        base, _ = self.evidence(task.base_sha, qa_sha, test_file)
-        if base.status == "passed":
-            passed = PASSED_ON_BASE_API if backend(task) else PASSED_ON_BASE
-            return (
-                passed,
-                f"Тест QA не отличает новую версию от исходной {QA_EXHAUSTED}: "
-                "повтор без изменения формулировки задачи не поможет.",
-                None,
-            )
-        if base.status in ("invalid", "test_error"):
+        base, before = self.evidence(task.base_sha, qa_sha, test_file)
+        weak = base.status in ("passed", "test_error")
+        last = qa_state["qa_try"] >= QA_ATTEMPTS
+        if base.status == "passed" and not last:
+            return PASSED_ON_BASE_API if backend(task) else PASSED_ON_BASE, "", None
+        if base.status == "invalid" or (weak and not last):
             after = base
         else:
             after, report = self.evidence(qa_sha, qa_sha, test_file)
-            qa_state["others"] = self.sandbox.other_failures(self.task_id, report, test_file)
+            others = self.sandbox.other_failures(self.task_id, report, test_file)
+            known = self.failed_before(task.base_sha, qa_sha, before, test_file) if others else set()
+            qa_state["others"] = [item for item in others if (item["file"], item["title"]) not in known]
+            qa_state["notes"] = [
+                f"Тест прежней задачи «{item['title']}» ({item['file']}) не проходит и на исходной версии: "
+                "задачу не блокирует."
+                for item in others if (item["file"], item["title"]) in known
+            ]
+            if weak:
+                qa_state["notes"].append(UNCONFIRMED)
+            qa_state["unconfirmed"] = weak
         if after.status == "invalid":
             return after.reason, f"Тест QA обращается к API vibe-chat без подмены {QA_EXHAUSTED}.", None
         if after.status == "test_error":
@@ -766,7 +784,10 @@ class TaskGraph:
             "others": state.get("qa_regressions") or [],
         }
         if qa_state["phase"] == "done":
-            return {"qa_findings": qa_state["findings"], "qa_regressions": qa_state.get("others") or []}
+            return {
+                "qa_findings": qa_state["findings"], "qa_regressions": qa_state.get("others") or [],
+                "qa_notes": qa_state.get("notes") or [],
+            }
         self.started(AgentRole.qa, "qa")
         while True:
             if qa_state["phase"] == "checked":
@@ -835,12 +856,14 @@ class TaskGraph:
             summary = "Тест QA не проходит на версии задачи."
         elif others:
             summary = f"Тест QA проходит на версии задачи, но изменение ломает тесты прежних задач: {len(others)}."
+        elif qa_state.get("unconfirmed"):
+            summary = UNCONFIRMED
         else:
             summary = "Тест QA проходит на версии задачи и не проходит на исходной."
         self.finished(AgentRole.qa, "qa", "blocked" if blocking else "ok", summary)
         qa_state.update(phase="done", findings=data)
         self.save_qa_state(path, qa_state)
-        return {"qa_findings": data, "qa_regressions": others}
+        return {"qa_findings": data, "qa_regressions": others, "qa_notes": qa_state.get("notes") or []}
 
     def critic(self, state: State) -> State:
         task = self.guard(S.reviewing)
@@ -887,6 +910,8 @@ class TaskGraph:
         if not any(item["blocking"] for item in findings):
             if task.status == S.reviewing:
                 self.verify_branch()
+                changed = self.workspace.changed_tests(self.task_id, task.base_sha, self.workspace.head(self.task_id))
+                self.store.set_notes(self.task_id, changed + (state.get("qa_notes") or []))
             if not self.store.ensure_status(self.task_id, S.reviewing, S.awaiting_integration):
                 raise Stopped("cannot enter awaiting_integration")
             return {"fix": False, "findings": findings}

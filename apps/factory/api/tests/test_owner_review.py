@@ -46,7 +46,7 @@ def test_server_pr_waits_for_owner_approval_of_current_head(setup):
     body = setup.fake.prs[1]["body"]
     assert "## Запрос владельцу" in body and setup.head[:7] in body and "Откат Render не возвращает" in body
     assert SUMMARY not in body and "Сводка для владельца" not in body
-    assert "Изменены защитные тесты" not in body and "Удалены тесты" not in body
+    assert "Изменены существующие тесты" not in body and "Удалены тесты" not in body
     assert [event.payload["head_sha"] for event in setup.events(TaskEventType.owner_review_requested)] == [setup.head]
     [call] = setup.gateway.role_calls("pr_reviewer")
     assert "backend_api" in call.user and "server" in call.user
@@ -93,7 +93,7 @@ def test_owner_summary_lists_changed_and_deleted_tests(setup):
     drive(worker, setup.task_id)
     assert setup.task().status == TaskStatus.awaiting_integration
     body = setup.fake.prs[1]["body"]
-    assert "- Изменены защитные тесты: apps/chat/api/tests/conftest.py." in body
+    assert "- Изменены существующие тесты: apps/chat/api/tests/conftest.py." in body
     assert "- Удалены тесты: apps/chat/web/src/App.test.tsx, apps/chat/web/src/test/setup.ts." in body
     assert "test_new.py" not in body and "setup-moved.ts" not in body
 

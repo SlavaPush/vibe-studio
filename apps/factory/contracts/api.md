@@ -290,6 +290,7 @@
 | `merge_pending` | boolean | Слияние PR выполняется или его исход не установлен (операция `merge_pr` в статусе `started` или `unknown`); `cancel` недоступен |
 | `integration_started` | boolean | Задача на этапе интеграции: есть операции журнала выпуска или заполнены `head_sha`, `pr_number`, `merge_sha`. `retry` такой задачи из `needs_attention` возвращает её в `awaiting_integration` без проверки бюджета графа |
 | `changed_files` | string[] | Изменённые файлы относительно `base_sha`. Пересчитываются при каждом commit и при обновлении ветки до `main` |
+| `notes` | string[] | Пометки фабрики, на которые стоит обратить внимание: изменённые и удалённые существующие тесты, неподтверждённое тестом QA поведение, не прошедшие тесты прежних задач, которые не проходят и на исходной версии. Записываются перед переходом в `awaiting_integration`, попадают в описание PR. При доработке очищаются |
 | `fix_cycles` | integer | Выполненные циклы исправления, 0–2 |
 | `usage` | `Usage` | Расход задачи |
 | `rework_count` | integer | Номер доработки после отката: 0 — первый проход, 1 — первая доработка |
@@ -737,6 +738,7 @@ Revert изменения со схемой БД: после `git revert` фаб
     "merge_pending": false,
     "integration_started": false,
     "changed_files": [],
+    "notes": [],
     "fix_cycles": 0,
     "usage": {
       "model_calls": 1,
@@ -801,6 +803,7 @@ Revert изменения со схемой БД: после `git revert` фаб
       "web/src/components/chat/MessageActions.tsx",
       "web/src/components/chat/AssistantMessage.tsx"
     ],
+    "notes": [],
     "fix_cycles": 0,
     "usage": {
       "model_calls": 9,
@@ -884,6 +887,7 @@ Revert изменения со схемой БД: после `git revert` фаб
       "web/src/components/settings/ThemeSwitch.tsx",
       "web/src/components/settings/SettingsDialog.tsx"
     ],
+    "notes": ["Изменены существующие тесты: apps/chat/web/src/components/settings/SettingsDialog.test.tsx."],
     "fix_cycles": 1,
     "usage": {
       "model_calls": 21,
@@ -926,7 +930,7 @@ Revert изменения со схемой БД: после `git revert` фаб
 
 Модели выбираются по роли из одной таблицы `policies/models.yaml`. Поле `profile` удалено в `P5.7`: запрос с ним, как и с любым другим неизвестным полем, получает `422 validation_error`.
 
-Ответ `201`: модель `Task` в статусе `queued`, поля `spec`, `branch`, `base_sha`, `pr_url`, `pr_number`, `head_sha`, `failure_kind`, `checks`, `pr_review`, `merge_sha` равны `null`, `merge_pending` и `integration_started` равны `false`, `changed_files` пуст. Пример отклонённой задачи — первая задача в ответе `GET /api/tasks`.
+Ответ `201`: модель `Task` в статусе `queued`, поля `spec`, `branch`, `base_sha`, `pr_url`, `pr_number`, `head_sha`, `failure_kind`, `checks`, `pr_review`, `merge_sha` равны `null`, `merge_pending` и `integration_started` равны `false`, `changed_files` и `notes` пусты. Пример отклонённой задачи — первая задача в ответе `GET /api/tasks`.
 
 Ошибки: `401 unauthorized`, в том числе если свежий статус в реестре перед обращением фильтра показал закрытую запись или другой номер приостановки; `422 validation_error`, если `text` короче 20 или длиннее 4000 символов или тело содержит другие поля; `429 rate_limited`, если у участника уже пять задач за последний час; `503 paid_operations_stopped`, если владелец остановил новые платные операции; `503 access_unavailable`, если реестр не ответил при проверке перед обращением фильтра. При этих ошибках задача не создаётся и место в лимите не занимается.
 

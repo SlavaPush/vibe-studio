@@ -295,6 +295,7 @@ class Task(ContractModel):
     merge_pending: bool
     integration_started: bool
     changed_files: list[str]
+    notes: list[str] = Field(default_factory=list)
     fix_cycles: int = Field(ge=0, le=2)
     usage: Usage
     rework_count: int = Field(ge=0)

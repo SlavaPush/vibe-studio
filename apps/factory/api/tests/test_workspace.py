@@ -347,13 +347,13 @@ def test_commit_rejects_policy_violation(factory, app, owner, change):
     if change == "forbidden_path":
         write(path, "apps/chat/api/main.py", "app = 1\n")
     elif change == "existing_test":
-        write(path, "apps/chat/web/src/App.test.tsx", "// weakened\n")
+        write(path, "apps/chat/api/tests/conftest.py", "# weakened\n")
     elif change == "symlink":
         os.symlink("App.tsx", path / "apps/chat/web/src" / "Link.tsx")
     elif change == "executable":
         write(path, "apps/chat/web/src/run.ts").chmod(0o755)
     elif change == "deleted_test":
-        (path / "apps/chat/web/src" / "test" / "setup.ts").unlink()
+        (path / "apps/chat/api/tests/conftest.py").unlink()
     elif change == "root_file":
         write(path, "README.md", "# changed\n")
     else:
@@ -390,13 +390,11 @@ def test_backend_task_commits_changed_and_deleted_chat_tests(factory, app, owner
     assert sorted(item.split(":")[0] for item in found) == [
         "apps/chat/api/tests/conftest.py",
         "apps/chat/web/e2e/factory/support/mock-api.ts",
-        "apps/chat/web/src/App.test.tsx",
     ]
 
 
-def test_renamed_chat_test_keeps_server_contour(factory, app, owner):
+def test_renamed_interface_test_is_listed_as_deleted(factory, app, owner):
     [task_id] = factory.start_tasks(app, owner)
-    factory.set_task(task_id, change_class="backend_api")
     workspace = app.state.workspace
     path = workspace.worktree_path(task_id)
     test_file = path / "apps/chat/web/src/App.test.tsx"
@@ -404,7 +402,8 @@ def test_renamed_chat_test_keeps_server_contour(factory, app, owner):
     test_file.unlink()
     sha = workspace.commit(task_id, "rename")
     task = app.state.store.get_task(task_id)
-    assert task.contour == Contour.server
+    assert task.contour == Contour.ui
+    assert workspace.changed_tests(task_id, task.base_sha, sha) == ["Удалены тесты: apps/chat/web/src/App.test.tsx."]
     assert sorted(workspace.changed_names(task_id, task.base_sha, sha)) == [
         "apps/chat/web/src/App.disabled.tsx",
         "apps/chat/web/src/App.test.tsx",
@@ -508,7 +507,7 @@ def test_restart_keeps_worktree_with_files_outside_app(factory, app, origin, own
         ("apps/chat/web/vite.config.ts", b"export default {}\n", ["запрещена политикой"]),
         (".github/workflows/ci.yml", b"name: changed\n", ["запрещена политикой"]),
         ("apps/factory/api/app/paths.py", b"x = 1\n", ["запрещена политикой"]),
-        ("apps/chat/web/src/App.test.tsx", None, ["серверной зоны"]),
+        ("apps/chat/api/tests/conftest.py", None, ["серверной зоны"]),
         ("apps/chat/web/src/Quiet.tsx", b"/* eslint-disable */\nexport {}\n", ["eslint-disable"]),
         ("apps/chat/web/src/Lint.tsx", b"export {} // oxlint-disable-line\n", ["oxlint-disable"]),
         ("apps/chat/web/src/Types.ts", b"// @ts-ignore\nexport {}\n", ["@ts-ignore"]),
