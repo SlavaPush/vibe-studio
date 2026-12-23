@@ -173,7 +173,6 @@
   .listing { grid-area: listing }
   .side { grid-area: side; align-self: start }
   .attention { padding-block: 1rem; background: var(--attention); border-color: var(--amber-edge) }
-  .attention.quiet { background: var(--paper); border-color: var(--line) }
   .flag { font-size: .9rem; gap: .48rem; color: var(--amber); letter-spacing: 0; font-weight: 640 }
   .flag .icon { stroke-width: 1.85 }
   .flagrow { flex-wrap: wrap }
@@ -181,7 +180,6 @@
   .attention h3 { font-size: 1.09rem; line-height: 1.32; letter-spacing: -.026em; margin: .5rem 0 .18rem }
   .attention p { color: var(--amber-ink); font-size: .94rem }
   .attention .textlink,.attention .btn { margin-top: .28rem }
-  .attention.quiet p,.quiet .flag { color: var(--body) }
   .tally { font-size: .8125rem; line-height: 1.2; border-radius: 1rem; background: var(--amber-bg); justify-content: center; padding: .18rem .43rem }
   .signal { display: inline-flex; width: fit-content; max-width: 100%; gap: .34rem; font-size: .8rem; font-weight: 575; border-radius: .44rem; line-height: 1.4; padding: .24rem .5rem; text-align: left }
   .signal .icon { width: .94rem; height: .94rem; stroke-width: 1.8 }
@@ -364,6 +362,7 @@
   .environment-run .textlink { grid-area: link }
   @media (min-width: 67.001rem) {
     .board:has(.environment-run) { grid-template-areas: "readiness context" "focus context" "listing side" }
+    .board:not(.detail,:has(.focus)) { grid-template-areas: "readiness context" "listing side" }
   }
   @container (max-width: 44rem) {
     .environment-run { grid-template-columns: 11rem auto 1fr; grid-template-areas: "title result when" "sha why why" "sha link link"; gap: .4rem .65rem }
@@ -466,6 +465,7 @@
   }
   @media(max-width: 67rem) {
     .board:not(.detail) { grid-template-columns: minmax(0,1fr); grid-template-areas: "readiness" "context" "focus" "listing" "side" }
+    .board:not(.detail,:has(.focus)) { grid-template-areas: "readiness" "context" "listing" "side" }
     .context:has(.sample) { grid-template-columns: repeat(2,minmax(0,1fr)) }
     .toolbar { grid-template-columns: minmax(0,1fr) auto }
     .filterbar { grid-template-columns: repeat(3,minmax(0,1fr)) }

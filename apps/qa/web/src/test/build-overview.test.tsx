@@ -8,7 +8,7 @@ import { apiError, example, examples, fakeApi, json, signedIn } from '@/test/fak
 import { emptyReport, sampleReport } from '../../scripts/mock-reports'
 
 const pair = { left_run_id: 'run_1', right_run_id: 'run_2' }
-const card = () => within(screen.getByRole('region', { name: 'Что известно о готовности сборки' }))
+const card = () => within(screen.getByRole('region', { name: 'Сборки' }))
 const history = () => within(screen.getByRole('region', { name: 'Последние запуски' }))
 const row = (name: string) => within(card().getByRole('article', { name }))
 const record = () => document.getElementById('build-record')
@@ -80,7 +80,7 @@ describe('все среды', () => {
     expect(card().queryByText('Обязательный набор')).toBeNull()
     expect(api.count('GET /api/tasks/tsk_1/plans')).toBe(1)
     expect(api.count('GET /api/runs/run_old/report')).toBe(0)
-    const region = screen.getByRole('region', { name: 'Что известно о готовности сборки' })
+    const region = screen.getByRole('region', { name: 'Сборки' })
     row('stage').getByRole('button', { name: 'Подробнее о проверке в stage' }).focus()
     await user.keyboard('{Enter}')
     expect(region).toHaveFocus()
@@ -208,7 +208,7 @@ describe('готовность сборки', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Новая проверка' }))
     window.location.hash = buildPath(a.target.commit_sha.slice(0, 7))
     await screen.findByRole('heading', { name: 'Некорректная ссылка на сборку' })
-    expect(screen.queryByRole('region', { name: 'Что известно о готовности сборки' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Сборки' })).toBeNull()
     expect(screen.queryByRole('region', { name: 'Последние запуски' })).toBeNull()
     window.location.hash = '#/'
     expect(await screen.findByLabelText('Наблюдавшаяся сборка')).toHaveValue('')
@@ -324,7 +324,7 @@ describe('готовность сборки', () => {
       type: queued ? 'run_created' : 'run_changed', object_id: run.id, status: run.status, actor: null, detail: '' })
     if (queued) await card().findByRole('button', { name: 'Ещё не проверены, 2' })
     else await card().findByText(/экземпляр среды изменились/)
-    expect(screen.getByRole('region', { name: 'Что известно о готовности сборки' })).toHaveFocus()
+    expect(screen.getByRole('region', { name: 'Сборки' })).toHaveFocus()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(api.streams('/api/events')).toHaveLength(1)
   })
@@ -417,7 +417,7 @@ describe('переходы обзора', () => {
     expect(focus.mock.contexts.at(-1)).toBe(record())
     window.location.hash = '#/'
     await user.click(await card().findByRole('button', { name: 'Подробнее о проверке в stage' }))
-    const readiness = screen.getByRole('region', { name: 'Что известно о готовности сборки' })
+    const readiness = screen.getByRole('region', { name: 'Сборки' })
     expect(readiness).toHaveFocus()
     expect(focus.mock.contexts.at(-1)).toBe(readiness)
     expect(focus.mock.calls.at(-1)?.[0]).toMatchObject({ focusVisible: true })

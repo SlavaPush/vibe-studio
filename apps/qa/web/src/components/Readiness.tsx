@@ -169,7 +169,7 @@ function explanation(run: Run, summary: PlanSummary, report: Report, compact = f
   return run.reasons.map(reasonText).join(' · ') || 'Нет достоверного результата.'
 }
 
-const heading = <h2 id="readiness-title">Что известно о готовности сборки</h2>
+const heading = <h2 id="readiness-title">Сборки</h2>
 
 interface RowProps {
   id: EnvironmentName

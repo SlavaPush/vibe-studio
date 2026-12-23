@@ -47,13 +47,7 @@ export function Attention({ data, name }: OverviewProps) {
     if (!task.cancel && ['needs_input', 'awaiting_approval', 'failed'].includes(task.status)) issues.push(taskIssue(task, overview))
   }
   const [first, ...more] = issues.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-  if (!first) return (
-    <section className="panel attention quiet focus">
-      <h2 className="flag"><Icon name="inbox" />Требует внимания</h2>
-      <h3>{tasks.length || runs.length ? 'Нет проверок для разбора' : 'Пока нет проверок'}</h3>
-      <p>{tasks.length || runs.length ? 'Среди загруженных задач нет вопросов и ошибок подготовки. В последних запусках по сборкам нет проблемных результатов.' : 'Создайте задачу по тексту или запустите сохранённый сценарий.'}</p>
-    </section>
-  )
+  if (!first) return null
   return (
     <section className="panel attention focus">
       <div className="flagrow">
