@@ -1,7 +1,8 @@
 from datetime import timedelta
 
+import pytest
 from conftest import FakeSuite, pr_review_answer
-from test_release_worker import drive, setup  # noqa: F401
+from test_release_worker import KNOWN_TEST, drive, known_test, setup  # noqa: F401
 
 from app.models_gateway import ProviderReply
 from app.schemas import Contour, FailureKind, TaskEventType, TaskStatus
@@ -46,7 +47,7 @@ def test_server_pr_waits_for_owner_approval_of_current_head(setup):
     body = setup.fake.prs[1]["body"]
     assert "## Запрос владельцу" in body and setup.head[:7] in body and "Откат Render не возвращает" in body
     assert SUMMARY not in body and "Сводка для владельца" not in body
-    assert "Изменены защитные тесты" not in body and "Удалены тесты" not in body
+    assert "Изменены существующие тесты" not in body and "Удалены тесты" not in body
     assert [event.payload["head_sha"] for event in setup.events(TaskEventType.owner_review_requested)] == [setup.head]
     [call] = setup.gateway.role_calls("pr_reviewer")
     assert "backend_api" in call.user and "server" in call.user
@@ -93,7 +94,7 @@ def test_owner_summary_lists_changed_and_deleted_tests(setup):
     drive(worker, setup.task_id)
     assert setup.task().status == TaskStatus.awaiting_integration
     body = setup.fake.prs[1]["body"]
-    assert "- Изменены защитные тесты: apps/chat/api/tests/conftest.py." in body
+    assert "- Изменены существующие тесты: apps/chat/api/tests/conftest.py." in body
     assert "- Удалены тесты: apps/chat/web/src/App.test.tsx, apps/chat/web/src/test/setup.ts." in body
     assert "test_new.py" not in body and "setup-moved.ts" not in body
 
@@ -152,6 +153,7 @@ def test_server_review_without_owner_summary_needs_attention(setup):
 
 
 def test_agent_reject_closes_server_pr_without_owner(setup):
+    setup.store.rework_limit = 0
     worker = server_task(setup)
     setup.gateway.handlers["pr_reviewer"] = lambda call: pr_review_answer("reject", summary=SUMMARY)
     drive(worker, setup.task_id)
@@ -171,6 +173,38 @@ def test_ui_pr_merges_without_owner_review(setup):
     assert task.contour == Contour.ui and task.owner_review is None
     assert task.pr_review.owner_summary is None
     assert not any(request.url.path.endswith("/reviews") for request in setup.fake.requests)
+
+
+@pytest.mark.parametrize("case", ["edited", "added", "deleted", "deleted_qa", "renamed", "setup"])
+def test_interface_pr_needs_owner_only_for_deleted_test_and_setup(known_test, setup, case):  # noqa: F811
+    tree = setup.workspace.worktree_path(setup.task_id)
+    source = tree / "apps/chat/web/src"
+    test_file = source / "App.test.tsx"
+    if case == "renamed":
+        test_file.rename(source / "Main.test.tsx")
+    elif case == "deleted":
+        test_file.unlink()
+    elif case == "deleted_qa":
+        (tree / KNOWN_TEST).unlink()
+    else:
+        target = {"edited": "App.test.tsx", "added": "New.test.tsx", "setup": "test/setup.ts"}[case]
+        (source / target).write_text("export const changed = true\n", encoding="utf-8")
+    setup.head = setup.workspace.commit(setup.task_id, "Тесты")
+    setup.gateway.handlers["pr_reviewer"] = lambda call: pr_review_answer(
+        summary=SUMMARY if "server — серверный контур" in call.user else ""
+    )
+    worker = setup.worker()
+    drive(worker, setup.task_id)
+    setup.fake.add_pr_runs(setup.head, 1)
+    drive(worker, setup.task_id)
+    task = setup.task()
+    if case in ("edited", "added"):
+        assert (task.contour, task.owner_review, setup.fake.merges()) == (Contour.ui, None, 1)
+        return
+    assert (task.contour, task.owner_review.state, setup.fake.merges()) == (Contour.server, "requested", 0)
+    setup.fake.review(1, "SlavaPush", "APPROVED", setup.head)
+    drive(worker, setup.task_id)
+    assert setup.fake.merges() == 1
 
 
 def test_invalid_owner_summary_reply_keeps_pr_open(setup):

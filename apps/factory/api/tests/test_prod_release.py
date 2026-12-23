@@ -8,6 +8,7 @@ from conftest import BASE_URL, FakeRender, FakeService, split_full
 from fastapi.testclient import TestClient
 from test_release_queue import Crash, published, q  # noqa: F401
 
+from app.config import Settings
 from app.errors import FactoryError
 from app.prod_release import ProdReleases
 from app.registry import access_unavailable
@@ -116,6 +117,23 @@ def test_broken_version_returns_prod_to_previous_sha(p):
     assert [(row["commit_sha"], row["change"]) for row in p.registry.prod[1:]] == [(p.base, "rollback")]
     assert stage_view(p, stage) == before
     assert on_stage(p, "B").is_published
+
+
+def test_slow_start_within_default_window_is_released(p):
+    stage = on_stage(p)
+    current = worker(p)
+    current.prod.settings = replace(current.prod.settings, verify_seconds=Settings.verify_seconds)
+    confirm(p, current, stage.commit_sha)
+    ready = p.clock() + timedelta(seconds=200)
+
+    def starting(request):
+        p.clock.offset += timedelta(seconds=20)
+        p.prod_service.down = p.clock() < ready
+
+    p.prod_service.on_request = starting
+    release = finish(p, current)
+    assert (release.status, release.verify.ok, release.rollback) == ("released", True, None)
+    assert release.verify.attempts > 1
 
 
 def test_repeated_request_returns_same_release(p):

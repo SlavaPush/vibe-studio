@@ -690,7 +690,26 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
               done="Ответ отправлен. План составляется заново."
             />
           )}
-          {task.status === 'failed' && !task.cancel && (
+          {task.status === 'failed' && !task.cancel && task.reason === 'outcome_unknown' && (
+            <>
+              <p className="text-sm">
+                Ответ модели не получен, обращение могло быть оплачено. Сверка доступна через три минуты после его начала.
+                Она закроет прежнее обращение с полным резервом токенов и не отправит новое.
+              </p>
+              <SimpleDecision
+                {...decisions}
+                key="reconcile"
+                body={{ action: 'reconcile', expected_version: task.version }}
+                label="Сверить обращение"
+                sending="Сверяем…"
+                done="Сверка завершена. Шаг можно повторить."
+              />
+            </>
+          )}
+          {task.status === 'failed' && !task.cancel && task.reason === 'outcome_reconciled' && (
+            <p className="text-sm">Повтор шага отправит новое платное обращение. Прежнее могло быть оплачено.</p>
+          )}
+          {task.status === 'failed' && !task.cancel && task.reason !== 'outcome_unknown' && (
             <SimpleDecision
               {...decisions}
               body={{ action: 'retry', expected_version: task.version }}

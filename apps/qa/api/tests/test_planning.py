@@ -476,7 +476,7 @@ def stop(process, sig=signal.SIGTERM):
     return output
 
 
-def test_process_restart_crash_and_unknown_outcome(user, db, repos, stand, tmp_path):
+def test_process_restart_crash_and_unknown_outcome(user, clients, db, repos, stand, tmp_path):
     rules = [
         {"match": "долго", "answers": [{"answer": plan(), "delay": 30}]},
         {"match": "той же вкладки", "answers": [{"answer": plan()}]},
@@ -507,10 +507,44 @@ def test_process_restart_crash_and_unknown_outcome(user, db, repos, stand, tmp_p
     assert len(user.request("GET", f"/api/tasks/{waiting['id']}")["history"]) == 1
     assert len(user.request("GET", f"/api/tasks/{waiting['id']}/plans")) == 1
     decide(user, failed, "retry", 409, "outcome_unknown")
-    with registry.connect("postgres") as owner:
-        owner.execute("SET ROLE qa_owner")
-        owner.execute("UPDATE qa.model_calls SET reconciled_at = now() WHERE task_id = %s", (slow["id"],))
-    assert decide(user, failed, "retry")["status"] == "planning"
+    path = f"/api/tasks/{slow['id']}/decisions"
+    body = {"action": "reconcile", "expected_version": failed["version"], "idempotency_key": "reconcile-early"}
+    with user.connect("POST", path, body) as early:
+        assert (early.status, json.loads(early.read())["code"]) == (409, "call_in_progress")
+        assert 0 < int(early.headers["Retry-After"]) <= 180
+    decide(user, failed, "retry", 409, "outcome_unknown")
+    db.execute("SET session_replication_role = replica")
+    age = "UPDATE qa.model_calls SET created_at = clock_timestamp() - make_interval(secs => %s) WHERE task_id = %s"
+    db.execute(age, (165, slow["id"]))
+    decide(user, failed, "reconcile", 409, "call_in_progress")
+    db.execute(age, (181, slow["id"]))
+    db.execute("RESET session_replication_role")
+    decide(clients().login(), failed, "reconcile", 403, "forbidden_not_owner")
+    decide(user, failed, "retry", 409, "outcome_unknown")
+    checked = user.request("POST", path, body)
+    assert (checked["status"], checked["reason"]) == ("failed", "outcome_reconciled")
+    assert user.request("POST", path, body) == checked
+    decide(user, checked, "reconcile", 409, "decision_not_allowed")
+    assert db.execute("""
+        SELECT state, reconciled_at IS NOT NULL, input_tokens, output_tokens FROM qa.model_calls WHERE task_id = %s
+    """, (slow["id"],)).fetchall() == [("unknown", True, None, None)]
+    assert decide(user, checked, "retry")["status"] == "planning"
+
+
+def test_internal_error_during_call_allows_reconciliation(user, db, repos, stand, monkeypatch):
+    def broken(*_):
+        raise RuntimeError("сбой")
+
+    monkeypatch.setattr(providers, "parse", broken)
+    with planning(repos, [{"match": "Однозначный", "answers": [{"answer": plan()}]}]):
+        task = create(user, "Однозначный план", stand["version"])
+        failed = wait_for(task_of(user, task["id"]), lambda item: item["reason"] == "outcome_unknown")
+    assert failed["status"] == "failed" and calls(db, task["id"]) == [("unknown", "outcome_unknown")]
+    assert [row[0] for row in db.execute("""
+        SELECT detail FROM qa.events WHERE task_id = %s AND status = 'failed' ORDER BY seq
+    """, (task["id"],))] == ["internal_error", "outcome_unknown"]
+    decide(user, failed, "retry", 409, "outcome_unknown")
+    decide(user, failed, "reconcile", 409, "call_in_progress")
 
 
 def test_cancel_and_suspension_during_call(user, db, repos, stand):
@@ -612,18 +646,19 @@ def test_migration_from_research_with_data(postgres):
                                       "SELECT count(*) FROM qa.explanations; "
                                       "SELECT count(*) FROM qa.previews; SELECT count(*) FROM qa.publications; "
                                       "SELECT count(*) FROM qa.publication_operations").split()
-        assert rows == ["{smoke,login}|t", "0014_prod_rename", "1", "verified|[]|t|t", "0", "0", "0", "0",
+        assert rows == ["{smoke,login}|t", "0015_reconcile_call", "1", "verified|[]|t|t", "0", "0", "0", "0",
                         "0", "0", "0"]
     finally:
         with registry.connect("postgres") as admin:
             admin.execute(f"DROP DATABASE {database} WITH (FORCE)")
 
 
-def waiting_on_lock(db):
+def waiting_on_lock(table):
     with registry.connect("postgres") as conn:
         return conn.execute("""
-            SELECT count(*) FROM pg_stat_activity WHERE usename = 'qa_runner' AND wait_event_type = 'Lock'
-        """).fetchone()[0] > 0
+            SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+            WHERE a.usename = 'qa_runner' AND NOT l.granted AND l.relation = %s::regclass
+        """, (table,)).fetchone()[0] > 0
 
 
 @pytest.mark.parametrize("text,table", [("Однозначный план после обновления вкладки", "qa.plans"),
@@ -635,7 +670,7 @@ def test_crash_after_answer_does_not_resend(user, db, repos, stand, tmp_path, te
         db.execute(f"LOCK TABLE {table} IN SHARE MODE")
         process = run_planner(repos, rules, tmp_path)
         try:
-            wait_for(lambda: waiting_on_lock(db), bool, 15)
+            wait_for(lambda: waiting_on_lock(table), bool, 15)
         finally:
             output = stop(process, signal.SIGKILL)
         assert calls(db, task["id"]) == [("sent", None)], output
@@ -656,7 +691,7 @@ def test_timeout_after_answer_records_call_once(user, db, repos, stand):
     with db.transaction():
         db.execute("LOCK TABLE qa.plans IN SHARE MODE")
         with planning(repos, rules):
-            wait_for(lambda: waiting_on_lock(db), bool, 15)
+            wait_for(lambda: waiting_on_lock("qa.plans"), bool, 15)
             time.sleep(3)
     with planning(repos, rules):
         failed = wait_for(task_of(user, planned["id"]), settled)
@@ -665,7 +700,7 @@ def test_timeout_after_answer_records_call_once(user, db, repos, stand):
     with db.transaction():
         db.execute("LOCK TABLE qa.events IN SHARE MODE")
         with planning(repos, rules):
-            wait_for(lambda: waiting_on_lock(db), bool, 15)
+            wait_for(lambda: waiting_on_lock("qa.events"), bool, 15)
             time.sleep(6)
         assert calls(db, asked["id"]) == [("sent", None)]
     with planning(repos, rules):

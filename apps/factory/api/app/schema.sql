@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     suspension_seq INTEGER,
     rework_wait TEXT,
     merge_ready_at TEXT,
-    merge_check TEXT
+    merge_check TEXT,
+    notes TEXT
 );
 
 CREATE INDEX IF NOT EXISTS tasks_status_created ON tasks (status, created_at);

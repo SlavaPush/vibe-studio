@@ -1,7 +1,6 @@
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -44,10 +43,8 @@ MESSAGE_FIELD = ("textbox", "Сообщение")
 RENAME_FIELD = ("textbox", protocol.PRESS_FIELD)
 DEFAULTS = {("text", MODEL_FIELD): "Авто", ("value", MESSAGE_FIELD): ""}
 NEW_DIALOG = "Новый диалог"
-PERSIST_WORDS = re.compile(r"\b(?:обновлен|обновит|обновля|перезагруз|reload)", re.I)
-REPLY_WORDS = re.compile(r"\b(?:ответ(?!ствен)|отвеча)", re.I)
-SEND_WORDS = re.compile(r"\b(?:отправ|сообщени)", re.I)
 TOGGLES = ("checkbox", "radio", "switch")
+SETTERS = {"text": "select", "value": "fill", "checked": "click"}
 AUTO = "Авто"
 CHAT_REPLY = "chat-reply"
 SCENARIO_KINDS = {"model-reload": "persist", "model-catalog": "catalog", CHAT_REPLY: "reply"}
@@ -251,22 +248,16 @@ def same(left: dict, right: dict) -> bool:
     return canonical_target(left["target"]) == canonical_target(right["target"])
 
 
-def criterion_text(plan: dict) -> str:
-    return " ".join(" ".join(str(item.get(field, "")) for field in ("requirement", "action", "expected"))
-                    for item in plan["criteria"]).casefold()
-
-
-def kinds(steps: list[dict], plan: dict, scenario: str) -> set[str]:
-    text = criterion_text(plan)
+def kinds(steps: list[dict], scenario: str) -> set[str]:
     found = set()
     if SCENARIO_KINDS.get(scenario):
         found.add(SCENARIO_KINDS[scenario])
     actions = {op["action"] for op in steps}
-    if "reload" in actions or PERSIST_WORDS.search(text):
+    if "reload" in actions:
         found.add("persist")
-    if "optionsEqualCatalog" in actions or "/api/models" in text or ("совпада" in text and "каталог" in text):
+    if "optionsEqualCatalog" in actions:
         found.add("catalog")
-    if actions & {"send", "replyReceived"} or (REPLY_WORDS.search(text) and SEND_WORDS.search(text)):
+    if actions & {"send", "replyReceived"}:
         found.add("reply")
     return found
 
@@ -293,11 +284,13 @@ def check_data(steps, plan):
             raise Rejected("expected_not_in_plan", f"шаг {index}: ожидание не взято из данных плана")
 
 
-def check_after_action(steps, plan):
-    actions = [index for index, op in enumerate(steps) if op["action"] in (*ACTIONS, "reload", "send")]
-    last = actions[-1] if actions else 0
+def check_after_action(steps, plan, strict):
+    actions = [index for index, op in enumerate(steps) if op["action"] in (*ACTIONS, "reload", "send")] or [0]
+    if not any(op["action"] in ASSERTIONS for op in steps[actions[-1] + 1:]):
+        raise Rejected("no_assertion_after_action", "после последнего действия нет утверждения")
+    start = actions[-1] if strict else actions[0]
     for item in plan["criteria"]:
-        if not any(op["action"] in ASSERTIONS and op["criterion"] == item["id"] for op in steps[last + 1:]):
+        if not any(op["action"] in ASSERTIONS and op["criterion"] == item["id"] for op in steps[start + 1:]):
             raise Rejected("no_assertion_after_action", f"для критерия {item['id']} нет утверждения после ключевого действия")
 
 
@@ -361,21 +354,61 @@ def initial_value(steps, op, first_change, change, observed):
     return False, None
 
 
-def check_persist(steps, plan, observed):
+def changes_value(item, op):
+    if op["action"] == "visible":
+        return key(item) == RENAME_FIELD
+    return item["action"] == SETTERS[op["action"]] and same(item, op)
+
+
+def returned_to_initial(steps, op, changes, reload_at, observed):
+    if op["action"] == "visible" or not changes:
+        return False
+    known, initial = initial_value(steps, op, changes[0], changes[-1], observed)
+    return known and initial == op["expected"] and any(
+        item["action"] == op["action"] and same(item, op) and item["expected"] != op["expected"]
+        for item in steps[changes[-1] + 1:reload_at])
+
+
+def rechecked(steps, reload_at):
+    before = [op for op in steps[:reload_at] if op["action"] in ASSERTIONS and "target" in op]
+    return any(op["action"] in ASSERTIONS and "target" in op and any(same(op, item) for item in before)
+               for op in steps[reload_at + 1:])
+
+
+def check_persist(steps, plan, observed, strict):
     reloads = [index for index, op in enumerate(steps) if op["action"] == "reload"]
     if not reloads:
         raise Rejected("reload_missing", "для сохранения состояния нужен reload после установки значения")
     first = reloads[0]
-    if any(op["action"] in ACTIONS for op in steps[first:]):
+    before = changes_before(steps, first)
+    if strict and any(op["action"] in ACTIONS for op in steps[first:]):
         raise Rejected("value_set_after_reload", "после reload значение устанавливается заново")
+    if not strict and not before:
+        return
     values = set(plan["data"].values())
     persisted = [index for index in range(first + 1, len(steps)) if steps[index]["action"] in ("text", "value", "checked")
                  or (steps[index]["action"] == "visible" and steps[index]["target"]["name"] in values)]
     if not persisted:
+        if not strict and rechecked(steps, first):
+            return
         raise Rejected("persisted_value_unchecked", "после reload не проверено установленное значение")
     for index in persisted:
         op = steps[index]
-        change = set_value(steps, index, first)
+        own = [i for i in before if changes_value(steps[i], op)]
+        if any(steps[i]["action"] in ACTIONS and changes_value(steps[i], op) for i in range(first, index)):
+            if own:
+                raise Rejected("value_set_after_reload", "после reload значение устанавливается заново")
+            continue
+        if not strict and returned_to_initial(steps, op, own, first, observed):
+            continue
+        indirect = not strict and not own
+        if indirect:
+            checked = next((i for i in range(before[0] + 1, first) if steps[i] == op), None)
+            if checked is None:
+                raise Rejected("not_checked_before_reload", f"шаг {index + 1}: значение не проверено до reload")
+            change = changes_before(steps, checked)[-1]
+        else:
+            change = set_value(steps, index, first)
         if change is None:
             raise Rejected("value_not_set", f"шаг {index + 1}: ожидание после reload не равно значению, установленному до него")
         if not any(steps[i] == op for i in range(change + 1, first)):
@@ -383,6 +416,8 @@ def check_persist(steps, plan, observed):
         if op["action"] == "text" and key(op) == MODEL_FIELD and op["expected"] == AUTO:
             raise Rejected("auto_selected", f"шаг {index + 1}: «{AUTO}» не является выбранной текстовой моделью")
         known, initial = initial_value(steps, op, first_change(steps, op, change, first), change, observed)
+        if not known and indirect:
+            continue
         if not known:
             raise Rejected("initial_unknown", f"шаг {index + 1}: исходное значение не проверено до изменения")
         if initial == op.get("expected", "present"):
@@ -438,14 +473,16 @@ def violations(steps: list[dict], plan: dict, stored: list[dict], scenario: str,
     if not any(op["action"] in ASSERTIONS for op in steps):
         yield Rejected("no_assertions", "в тесте нет утверждений")
         return
-    found = kinds(steps, plan, scenario)
-    checks = [(check_links, steps, plan, stored), (check_data, steps, plan), (check_after_action, steps, plan)]
+    found = kinds(steps, scenario)
+    strict = SCENARIO_KINDS.get(scenario) == "persist"
+    checks = [(check_links, steps, plan, stored), (check_data, steps, plan),
+              (check_after_action, steps, plan, strict)]
     if "reply" in found:
         checks.append((check_reply, steps, scenario))
     if "catalog" in found:
         checks.append((check_catalog, steps))
     if "persist" in found:
-        checks.append((check_persist, steps, plan, observed))
+        checks.append((check_persist, steps, plan, observed, strict))
     for check, *args in checks:
         try:
             check(*args)

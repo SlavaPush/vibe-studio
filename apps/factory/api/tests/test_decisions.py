@@ -93,14 +93,14 @@ def test_decision_not_allowed_in_status(factory, owner):
     assert response.json()["code"] == "decision_not_allowed"
 
 
-def test_retry_keeps_usage_and_fix_cycles(factory, owner):
+def test_retry_keeps_usage_and_resets_fix_cycles(factory, owner):
     client, _, task_id = owner
     factory.set_task(task_id, status="needs_attention", model_calls=12, fix_cycles=2, input_tokens=500)
     response = decide(client, task_id, "retry", version_of(factory, task_id), "retry-needs")
     assert response.status_code == 200
     task = factory.store.get_task(task_id)
     assert task.status == TaskStatus.awaiting_spec_approval
-    assert (task.usage.model_calls, task.fix_cycles, task.usage.input_tokens) == (12, 2, 500)
+    assert (task.usage.model_calls, task.fix_cycles, task.usage.input_tokens) == (12, 0, 500)
 
 
 def test_retry_with_exhausted_budget_is_not_allowed(factory, owner):

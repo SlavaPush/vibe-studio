@@ -8,7 +8,7 @@ from conftest import QA_TEST, SPEC_ANSWER, UI_TASK, FakeSuite, ScriptedGateway, 
 from langgraph.types import Command
 
 from app.db import utcnow
-from app.graph import TaskGraph, qa_writable, spec_hash
+from app.graph import UNCONFIRMED, TaskGraph, qa_writable, spec_hash
 from app.models_gateway import ProviderReply
 from app.roles import Finding, SpecDraft
 from app.sandbox import E2EResult, SandboxCancelled
@@ -287,7 +287,10 @@ def test_crash_after_transition_does_not_repeat_it(factory, origin, tmp_path, gr
     original = store.ensure_status
     if target == "developing":
         reviews = iter([{"verdict": "changes_requested", "findings": [
-            {"blocking": True, "criterion": 1, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Кнопки нет."}
+            {
+                "blocking": True, "criterion": 1, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Кнопки нет.",
+                "reproduction": None,
+            }
         ]}])
         app.state.gateway.handlers["critic"] = lambda call: next(reviews, {"verdict": "pass", "findings": []})
 
@@ -438,7 +441,8 @@ def test_crash_after_unchanged_recheck_answer_sends_finding_without_new_qa_call(
     assert len([call for call in second.state.suite.calls if call[3]]) == 2
 
 
-def test_restart_after_second_qa_attempt_continues_with_last_attempt(factory, origin, tmp_path, graph, monkeypatch):
+@pytest.mark.parametrize(("phase", "attempt"), [("checked", 2), ("done", 3)])
+def test_restart_keeps_qa_attempts_and_notes(factory, origin, tmp_path, graph, monkeypatch, phase, attempt):
     app, client, me = graph
     app.state.suite.e2e = lambda task_id, app_sha, test_file: E2EResult("passed")
     original = TaskGraph.save_qa_state
@@ -446,7 +450,7 @@ def test_restart_after_second_qa_attempt_continues_with_last_attempt(factory, or
 
     def failing_save(self, path, data):
         original(self, path, data)
-        if data["phase"] == "checked" and data["qa_try"] == 2 and not crashed.is_set():
+        if data["phase"] == phase and data["qa_try"] == attempt and not crashed.is_set():
             crashed.set()
             crash(app)
 
@@ -456,20 +460,22 @@ def test_restart_after_second_qa_attempt_continues_with_last_attempt(factory, or
     assert crashed.wait(30)
     wait_for(lambda: not app.state.runner.active(task_id), 30, "crashed run")
     factory.stop_app(app)
-    assert len(app.state.gateway.role_calls("qa")) == 2
+    assert len(app.state.gateway.role_calls("qa")) == attempt
 
     fresh = ScriptedGateway(app.state.settings)
     suite = FakeSuite(app.state.store)
     suite.e2e = lambda task_id, app_sha, test_file: E2EResult("passed")
     second = factory.graph_app(origin, tmp_path, gateway=fresh, suite=suite)
     wait_status(second, task_id, TaskStatus.needs_attention, TaskStatus.awaiting_integration)
+    assert status(second, task_id) == TaskStatus.awaiting_integration
+    assert second.state.store.get_task(task_id).notes == [UNCONFIRMED]
+    if phase == "done":
+        assert fresh.role_calls("qa") == []
+        return
     [qa_call] = fresh.role_calls("qa")
     assert "Тест прошёл на исходной версии" in qa_call.user
     finished = [event for event in events(second, task_id, "role_finished") if event.role == "qa"]
-    assert finished[-1].payload["summary"] == (
-        "Тест QA не отличает новую версию от исходной после трёх попыток: повтор без изменения формулировки задачи "
-        "не поможет. QA: Тест кнопки копирования"
-    )
+    assert finished[-1].payload["summary"] == UNCONFIRMED
 
 
 def test_immediate_approval_after_retry_continues_new_attempt(graph):
@@ -485,7 +491,7 @@ def test_immediate_approval_after_retry_continues_new_attempt(graph):
         return {"verdict": "pass", "findings": []}
 
     gateway.handlers["critic"] = critic
-    app.state.suite.e2e = lambda task_id, app_sha, test_file: E2EResult("passed")
+    app.state.suite.e2e = lambda task_id, app_sha, test_file: E2EResult("test_error", message="boom")
     task_id = create(app, me["id"])
     approve(client, app, task_id)
     assert entered.wait(30)
@@ -681,10 +687,30 @@ def test_three_graphs_run_and_fourth_waits(graph):
     assert app.state.store.get_task(ids[0]).spec is None
 
 
+@pytest.mark.parametrize("criterion", [None, 8])
+def test_ungrounded_critic_finding_does_not_stop_task(graph, criterion):
+    app, client, me = graph
+    finding = {
+        "blocking": True, "criterion": criterion, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Имя неудачное.",
+        "reproduction": None,
+    }
+    app.state.gateway.handlers["critic"] = lambda call: {"verdict": "changes_requested", "findings": [finding]}
+    task_id = create(app, me["id"])
+    approve(client, app, task_id)
+    wait_status(app, task_id, TaskStatus.awaiting_integration, TaskStatus.failed, TaskStatus.needs_attention)
+    task = app.state.store.get_task(task_id)
+    assert (task.status, task.fix_cycles) == (TaskStatus.awaiting_integration, 0)
+    [finished] = [event for event in events(app, task_id, "role_finished") if event.role == "critic"]
+    assert finished.payload["outcome"] == "ok"
+    assert finished.payload["summary"].endswith("Не блокируют, потому что нет критерия и способа воспроизведения: 1.")
+
+
 def test_blocking_critic_finding_returns_to_developer_until_limit(graph):
     app, client, me = graph
     finding = {"blocking": True, "criterion": None, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Кнопка не подписана."}
-    app.state.gateway.handlers["critic"] = lambda call: {"verdict": "changes_requested", "findings": [finding]}
+    app.state.gateway.handlers["critic"] = lambda call: {
+        "verdict": "changes_requested", "findings": [finding | {"reproduction": "Открыть чат."}]
+    }
     task_id = create(app, me["id"])
     approve(client, app, task_id)
     wait_status(app, task_id, TaskStatus.needs_attention)
@@ -697,7 +723,9 @@ def test_blocking_critic_finding_returns_to_developer_until_limit(graph):
     artifact = json.loads((app.state.settings.artifacts_dir / task_id / "review-0-critic.json").read_text())
     [saved] = artifact["findings"]
     assert Finding.model_validate(saved).model_dump() == saved
-    assert saved | {} == {"id": "critic-0-1", "source": "critic"} | finding
+    assert saved == {"id": "critic-0-1", "source": "critic"} | finding | {
+        "text": "Кнопка не подписана. Как воспроизвести: Открыть чат."
+    }
     assert len(factory_commits(app, task_id, "developer")) == 3
     assert (app.state.settings.artifacts_dir / task_id / "review-2-critic.json").is_file()
     assert events(app, task_id, "role_finished")[-1].payload["outcome"] == "blocked"
@@ -795,7 +823,10 @@ def test_retry_without_changes_from_base_needs_attention(graph):
 def test_fix_cycle_without_new_changes_rechecks_same_version(graph):
     app, client, me = graph
     gateway = app.state.gateway
-    finding = {"blocking": True, "criterion": None, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Кнопка не подписана."}
+    finding = {
+        "blocking": True, "criterion": 1, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Кнопка не подписана.",
+        "reproduction": None,
+    }
     gateway.handlers["critic"] = lambda call: {"verdict": "changes_requested", "findings": [finding]}
     answers = iter([developer_answer("export function App() {\n  return 'ok'\n}\n")])
     gateway.handlers["developer"] = lambda call: next(answers, NO_CHANGE)
@@ -864,28 +895,96 @@ def test_qa_failure_on_task_version_becomes_blocking_finding(graph):
     assert json.loads((app.state.settings.artifacts_dir / task_id / "review-1-qa.json").read_text())["findings"] == []
 
 
-def test_qa_test_passing_on_base_is_rejected(graph):
+@pytest.mark.parametrize("on_base", ["passed", "test_error"])
+def test_indistinct_qa_test_continues_with_note_after_three_attempts(graph, on_base):
     app, client, me = graph
-    app.state.suite.e2e = lambda task_id, app_sha, test_file: E2EResult("passed")
-    explanations = iter(["Первая попытка.", "Вторая попытка.", "Критерий не отличает новую версию от исходной."])
-    app.state.gateway.handlers["qa"] = lambda call: qa_answer(call) | {"summary": next(explanations)}
+    store = app.state.store
+
+    def e2e(task_id, app_sha, test_file):
+        return E2EResult(on_base, message="boom") if app_sha == store.get_task(task_id).base_sha else E2EResult("passed")
+
+    app.state.suite.e2e = e2e
     task_id = create(app, me["id"])
     approve(client, app, task_id)
-    wait_status(app, task_id, TaskStatus.needs_attention)
-    qa_calls = app.state.gateway.role_calls("qa")
-    assert len(qa_calls) == 3
-    assert all("Тест прошёл на исходной версии" in call.user for call in qa_calls[1:])
-    reason = (
-        "Тест QA не отличает новую версию от исходной после трёх попыток: повтор без изменения формулировки задачи "
-        "не поможет. QA: Критерий не отличает новую версию от исходной."
-    )
-    assert app.state.store.get_task(task_id).halt_reason == reason
+    wait_status(app, task_id, TaskStatus.awaiting_integration, TaskStatus.needs_attention, TaskStatus.failed)
+    task = store.get_task(task_id)
+    assert (task.status, task.fix_cycles) == (TaskStatus.awaiting_integration, 0)
+    assert len(app.state.gateway.role_calls("qa")) == 3
+    assert task.notes == [UNCONFIRMED]
+    assert client.get(f"/api/tasks/{task_id}").json()["notes"] == [UNCONFIRMED]
     finished = [event for event in events(app, task_id, "role_finished") if event.role == "qa"]
-    assert finished[-1].payload["summary"] == reason
-    assert not (app.state.settings.artifacts_dir / task_id / "review-0-qa.json").exists()
+    assert finished[-1].payload["summary"] == UNCONFIRMED
+
+
+def test_indistinct_qa_test_failing_on_task_version_goes_to_developer(graph):
+    app, client, me = graph
+    store = app.state.store
+    seen = {"after": 0}
+
+    def e2e(task_id, app_sha, test_file):
+        if app_sha == store.get_task(task_id).base_sha:
+            return E2EResult("failed", line=3, message="no button") if seen["after"] else E2EResult("passed")
+        seen["after"] += 1
+        return E2EResult("failed", line=5, message="broken button") if seen["after"] == 1 else E2EResult("passed")
+
+    app.state.suite.e2e = e2e
+    task_id = create(app, me["id"])
+    approve(client, app, task_id)
+    wait_status(app, task_id, TaskStatus.awaiting_integration, TaskStatus.needs_attention, TaskStatus.failed)
+    task = store.get_task(task_id)
+    assert (task.status, task.fix_cycles, task.notes) == (TaskStatus.awaiting_integration, 1, [])
+    assert "broken button" in app.state.gateway.role_calls("developer")[1].user
 
 
 OLD_TEST = "apps/chat/web/e2e/factory/tsk_old.pw.ts"
+
+
+@pytest.mark.parametrize("rewritten", [False, True], ids=["unchanged", "rewritten"])
+def test_previous_test_failing_on_base_does_not_block_unless_rewritten(factory, origin, tmp_path, rewritten):
+    origin.push(OLD_TEST, QA_TEST)
+    app = factory.graph_app(origin, tmp_path)
+    client, me = factory.login(app=app)
+    broken = {"file": OLD_TEST, "title": "старый", "message": "Error: expect(locator).toBeVisible() failed"}
+    app.state.suite.others = lambda task_id, app_sha, test_file: [broken]
+
+    def qa(call):
+        answer = qa_answer(call)
+        if rewritten:
+            changed = {"kind": "write_file", "path": OLD_TEST, "content": QA_TEST + "\n\n", "step": None}
+            answer["actions"].append(changed)
+        return answer
+
+    app.state.gateway.handlers["qa"] = qa
+    task_id = create(app, me["id"])
+    approve(client, app, task_id)
+    wait_status(app, task_id, TaskStatus.awaiting_integration, TaskStatus.needs_attention, TaskStatus.failed)
+    task = app.state.store.get_task(task_id)
+    if rewritten:
+        assert (task.status, task.fix_cycles) == (TaskStatus.needs_attention, 2)
+        return
+    assert (task.status, task.fix_cycles) == (TaskStatus.awaiting_integration, 0)
+    assert task.notes == [
+        f"Тест прежней задачи «старый» ({OLD_TEST}) не проходит и на исходной версии: задачу не блокирует."
+    ]
+
+
+def test_interface_developer_changes_related_test_in_ui_contour(factory, origin, tmp_path):
+    path = "apps/chat/web/src/App.test.tsx"
+    app = factory.graph_app(origin, tmp_path)
+    client, me = factory.login(app=app)
+
+    def developer(call):
+        answer = developer_answer("export function App() {\n  return 'new'\n}\n")
+        answer["actions"].append({"kind": "write_file", "path": path, "content": "export {}\n\n", "step": None})
+        return answer
+
+    app.state.gateway.handlers["developer"] = developer
+    task_id = create(app, me["id"])
+    approve(client, app, task_id)
+    wait_status(app, task_id, TaskStatus.awaiting_integration, TaskStatus.needs_attention, TaskStatus.failed)
+    task = app.state.store.get_task(task_id)
+    assert (task.status, task.contour) == (TaskStatus.awaiting_integration, "ui")
+    assert task.notes == [f"Изменены существующие тесты: {path}."]
 
 
 def test_failing_test_of_previous_task_returns_task_to_developer(graph):
@@ -894,7 +993,8 @@ def test_failing_test_of_previous_task_returns_task_to_developer(graph):
     broken = {"file": OLD_TEST, "title": "кошка появляется раз в минуту", "message": "Error: expect(locator).toBeVisible() failed"}
 
     def others(task_id, app_sha, test_file):
-        assert app_sha != app.state.store.get_task(task_id).base_sha
+        if app_sha == app.state.store.get_task(task_id).base_sha:
+            return []
         runs["after"] += 1
         return [broken] if runs["after"] == 1 else []
 
@@ -1085,7 +1185,7 @@ def test_test_error_three_times_needs_attention(graph):
     wait_status(app, task_id, TaskStatus.needs_attention)
     qa_calls = app.state.gateway.role_calls("qa")
     assert len(qa_calls) == 3 and all(STRICT.message in call.user for call in qa_calls[1:])
-    assert len([call for call in app.state.suite.calls if call[3]]) == 3
+    assert len([call for call in app.state.suite.calls if call[3]]) == 4
     assert len(app.state.gateway.role_calls("developer")) == 1
     finished = [event for event in events(app, task_id, "role_finished") if event.role == "qa"]
     assert finished[-1].payload["summary"].startswith(
@@ -1356,7 +1456,7 @@ def test_retry_waits_for_running_branch_and_keeps_usage(graph):
         return {"verdict": "pass", "findings": []}
 
     gateway.handlers["critic"] = critic
-    app.state.suite.e2e = lambda task_id, app_sha, test_file: E2EResult("passed")
+    app.state.suite.e2e = lambda task_id, app_sha, test_file: E2EResult("test_error", message="boom")
     task_id = create(app, me["id"])
     approve(client, app, task_id)
     assert entered.wait(30)

@@ -337,7 +337,7 @@ export function describeEvent(event: TaskEvent): Phrase {
     case 'external_publish':
       return { text: 'Опубликована версия вне фабрики ', code: short(String(payload.published_sha ?? '')) }
     case 'rework_started':
-      return { text: `Доработка после отката: попытка ${String(payload.attempt)} из ${String(payload.limit)}` }
+      return { text: `Доработка: попытка ${String(payload.attempt)} из ${String(payload.limit)}` }
     default:
       return { text: 'Событие ', code: event.type }
   }
@@ -443,6 +443,9 @@ const REWORK_SOURCE_LABELS: Record<string, string> = {
   verify_failed: 'проверка после деплоя не пройдена',
   rolled_back: 'выпуск откатан администратором',
   checks_failed: 'проверки итогового commit не пройдены',
+  merge_queue: 'ветка не прошла обновление до текущего main',
+  pr_checks: 'обязательные проверки PR не пройдены',
+  pr_rejected: 'агент ревью отклонил PR',
 }
 const MATERIAL_LABELS: Record<string, string> = {
   reason: 'причина',

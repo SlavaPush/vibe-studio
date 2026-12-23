@@ -21,7 +21,7 @@ export function json(status: number, body: unknown, headers: Record<string, stri
 }
 
 export function apiError(status: number, code: string, message: string, headers: Record<string, string> = {}): Response {
-  const retryable = status === 429 || code === 'access_unavailable'
+  const retryable = status === 429 || code === 'access_unavailable' || code === 'call_in_progress'
   return json(status, { code, message, retryable, operation_id: `op_${'0'.repeat(32)}` }, headers)
 }
 

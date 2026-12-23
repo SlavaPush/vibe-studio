@@ -1,0 +1,34 @@
+{
+	admin off
+	persist_config off
+	acme_ca {$ACME_CA:https://acme-v02.api.letsencrypt.org/directory}
+	servers {
+		protocols h1 h2
+		strict_sni_host on
+	}
+}
+
+https://{$VIBE_DOMAIN} {
+	tls {
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
+	}
+	redir /qa /qa/
+	redir /factory /factory/
+	handle_path /qa/* {
+		handle /api/* {
+			reverse_proxy 127.0.0.1:8003
+		}
+		handle {
+			root * /opt/vibe/vibe-studio/apps/qa/web/dist
+			file_server
+		}
+	}
+	handle_path /factory/* {
+		reverse_proxy 127.0.0.1:8001
+	}
+	handle {
+		respond 404
+	}
+}

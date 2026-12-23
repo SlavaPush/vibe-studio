@@ -827,7 +827,7 @@ class Sandbox:
 
     def run_suite(
         self, task_id: str, app_sha: str, qa_sha: str, *, require_e2e: bool = False, diff_base: str | None = None,
-        change_class: ChangeClass | None = None, reuse: bool = True,
+        change_class: ChangeClass | None = None, reuse: bool = True, record: bool = True,
     ) -> CheckReport:
         self.check_cancelled(task_id)
         self.require_image()
@@ -888,7 +888,8 @@ class Sandbox:
             suite_hash=suite_hash,
             checks=checks,
         )
-        self.store.add_check_report(report)
+        if record:
+            self.store.add_check_report(report)
         return report
 
     def e2e_result(self, task_id: str, report: CheckReport, test_file: str) -> E2EResult:
@@ -909,6 +910,13 @@ class Sandbox:
     def other_failures(self, task_id: str, report: CheckReport, test_file: str) -> list[dict[str, str]]:
         check = None if test_file.endswith(".py") else self.e2e_check(report)
         return failed_tests(self.playwright_report(task_id, check), test_file) if check else []
+
+    def only_test_failures(self, task_id: str, report: CheckReport) -> bool:
+        check = self.e2e_check(report)
+        data = self.playwright_report(task_id, check) if check and check.exit_code == 1 else None
+        if not isinstance(data, dict) or data.get("errors"):
+            return False
+        return (data.get("stats") or {}).get("unexpected") == len(failed_tests(data))
 
     def e2e_check(self, report: CheckReport) -> CheckResult | None:
         command = self.policy.steps["e2e"].command

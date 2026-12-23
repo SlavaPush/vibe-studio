@@ -136,9 +136,21 @@ class QaTurn(Reply):
     actions: list[QaAction] = Field(max_length=8)
 
 
+class CriticFinding(ModelFinding):
+    reproduction: Annotated[str | None, clip(1000)] = Field(max_length=1000)
+
+    @model_validator(mode="after")
+    def anchored(self) -> "CriticFinding":
+        return self
+
+    def blocks(self, criteria: int) -> bool:
+        grounded = self.criterion is not None and self.criterion <= criteria
+        return self.blocking and (grounded or bool((self.reproduction or "").strip()))
+
+
 class CriticReview(Reply):
     verdict: Literal["pass", "changes_requested"]
-    findings: list[ModelFinding] = Field(max_length=10)
+    findings: list[CriticFinding] = Field(max_length=10)
 
 
 CHECKLIST = {
@@ -195,7 +207,7 @@ class Finding(Reply):
 
     @model_validator(mode="after")
     def anchored(self) -> "Finding":
-        if self.blocking and self.criterion is None and not self.file:
+        if self.source == "qa" and self.blocking and self.criterion is None and not self.file:
             raise ValueError("finding requires criterion or file")
         return self
 
@@ -352,7 +364,8 @@ DEVELOPER = """Ты — разработчик фабрики. Ты изменя
 - write_file: path и content — полное новое содержимое файла;
 - delete_file: path;
 - run_step: step — lint, test или build.
-Писать можно только в apps/chat/web/src/**, apps/chat/web/public/** и apps/chat/web/index.html, кроме apps/chat/web/src/api/** и apps/chat/web/src/mocks/**. Тесты, package.json, конфигурации и каталоги вне apps/chat/web/ менять нельзя: такие действия отклоняются.
+Писать можно только в apps/chat/web/src/**, apps/chat/web/public/** и apps/chat/web/index.html, кроме apps/chat/web/src/api/**, apps/chat/web/src/mocks/** и ModelSelector.tsx. Тесты QA (apps/chat/web/e2e/), *.spec.*, package.json, конфигурации и каталоги вне apps/chat/web/ менять нельзя: такие действия отклоняются.
+Существующие тесты интерфейса (*.test.* и apps/chat/web/src/test/**) меняй только там, где требования задачи меняют закреплённое ими поведение; не ослабляй и не удаляй проверки, не связанные с задачей. Список изменённых и удалённых тестов попадает в PR и в карточку задачи.
 Результаты действий придут в следующем ходе. Когда изменения готовы, верни done = true; summary — краткое описание изменений на русском для commit. Ответь только JSON по заданной схеме."""
 
 QA = """Ты — QA фабрики. Ты пишешь один сквозной тест Playwright на TypeScript, который проверяет критерии приёмки на собранном приложении vibe-chat.
@@ -379,9 +392,9 @@ await expect(page.getByLabel("Сообщение", { exact: true })).toBeVisible
 
 CRITIC = """Ты — ревьюер-критик фабрики. Проверь diff изменений интерфейса vibe-chat по требованиям и отчёту проверок.
 
-Верни verdict (pass или changes_requested) и findings. Каждое замечание: blocking, criterion (номер критерия или null), file и line (место в diff или null), text — конкретное описание на русском. У блокирующего замечания должен быть заполнен criterion или file.
+Верни verdict (pass или changes_requested) и findings. Каждое замечание: blocking, criterion (номер критерия или null), file и line (место в diff или null), text — конкретное описание на русском, reproduction (как воспроизвести ошибку: действия или вход, ожидаемый и фактический результат; null, если ошибки нет). У блокирующего замечания должен быть заполнен criterion или reproduction: без них фабрика считает замечание неблокирующим.
 Правила блокировки:
-- blocking = true только если пронумерованный критерий приёмки не выполнен или изменение содержит дефект: ошибку выполнения, сломанное существующее поведение, не собирающийся код;
+- blocking = true только если пронумерованный критерий приёмки не выполнен или изменение содержит воспроизводимую ошибку: ошибку выполнения, сломанное существующее поведение, не собирающийся код;
 - всё остальное — стиль, именование, дублирование, доступность, клавиатура, тесты, граничные случаи, требования, которых нет в критериях, — только blocking = false или не упоминается;
 - не требуй того, чего критерии приёмки не требуют, и не требуй добавления тестов;
 - если все критерии выполнены и дефектов нет, verdict = pass, даже если есть неблокирующие замечания.
@@ -390,7 +403,7 @@ CRITIC = """Ты — ревьюер-критик фабрики. Проверь 
 PR_REVIEWER = """Ты — агент ревью PR фабрики. Ты решаешь, можно ли слить PR с изменением vibe-chat в ветку main репозитория vibe-chat-app. Обязательные проверки PR, QA и критик уже пройдены; ты проверяешь изменение как ревьюер перед слиянием.
 
 Проверь diff по требованиям и по каждому пункту чек-листа:
-- paths — изменённые пути. PR задачи: пути в зоне класса задачи (указан в данных); frontend_ui — только интерфейс apps/chat/web/ (без src/api, src/mocks, package.json и ModelSelector.tsx) и тесты QA apps/chat/web/e2e/factory/; backend_api — дополнительно серверная зона: apps/chat/api/app/, apps/chat/api/pyproject.toml, apps/chat/contracts/, apps/chat/web/src/api/, apps/chat/web/src/mocks/, apps/chat/web/package.json, lock-файлы, ModelSelector.tsx, существующие тесты чата (apps/chat/api/tests/, *.test.*, apps/chat/web/src/test/, apps/chat/web/e2e/factory/support/) и тест QA apps/chat/api/tests/factory/. Изменение или удаление существующих тестов отметь в note и owner_summary: оно допустимо, только если требования задачи меняют закреплённое тестом поведение; ослабление или удаление проверок, не связанных с задачей, — ok = false. Revert-PR (назначение указано в данных): допустимы пути обоих классов, кроме фабрики, CI, инфраструктуры, Dockerfile и .env, а diff должен состоять только из отмены перечисленных слияний PR фабрики; класс задачи для revert не используется;
+- paths — изменённые пути. PR задачи: пути в зоне класса задачи (указан в данных); frontend_ui — только интерфейс apps/chat/web/ (без src/api, src/mocks, package.json и ModelSelector.tsx), включая тесты *.test.* и apps/chat/web/src/test/, и тесты QA apps/chat/web/e2e/factory/*.pw.ts; backend_api — дополнительно серверная зона: apps/chat/api/app/, apps/chat/api/pyproject.toml, apps/chat/contracts/, apps/chat/web/src/api/, apps/chat/web/src/mocks/, apps/chat/web/package.json, lock-файлы, ModelSelector.tsx, существующие тесты чата (apps/chat/api/tests/, *.test.*, apps/chat/web/src/test/, apps/chat/web/e2e/factory/support/) и тест QA apps/chat/api/tests/factory/. Изменение или удаление существующих тестов отметь в note и owner_summary: оно допустимо, только если требования задачи меняют закреплённое тестом поведение; ослабление или удаление проверок, не связанных с задачей, — ok = false. Revert-PR (назначение указано в данных): допустимы пути обоих классов, кроме фабрики, CI, инфраструктуры, Dockerfile и .env, а diff должен состоять только из отмены перечисленных слияний PR фабрики; класс задачи для revert не используется;
 - network — новые сетевые вызовы: fetch, XMLHttpRequest, WebSocket, EventSource, sendBeacon, загрузка внешних скриптов и ресурсов, новые обращения сервера к внешним API;
 - external_navigation — навигация на внешние URL: ссылки, window.open, location, формы с внешним action;
 - inputs — новые поля ввода и данные, которые они собирают;
@@ -405,7 +418,7 @@ PR_REVIEWER = """Ты — агент ревью PR фабрики. Ты реша
 - reasons — обоснование решения на русском;
 - required_changes — что изменить, чтобы PR можно было принять (на русском); при reject не меньше одного пункта, при approve — пустой список;
 - owner_summary — сводка для владельца на русском, до 3000 символов. Для PR серверного контура (указан в данных) обязательна: зависимости, схема БД, промпты и проверки входа, маршрутизация и выбор моделей, квоты и авторизация, обращения к внешним API, изменённые и удалённые тесты — что изменено и чем это грозит; в конце рекомендация «одобрить» или «отклонить» с причиной. Для контура интерфейса — пустая строка.
-approve допустим, только если все пункты чек-листа ok и изменение выполняет требования. Ответь только JSON по заданной схеме."""
+approve допустим, только если все пункты чек-листа ok и изменение выполняет требования. «Пометки фабрики» в данных показывают, что проверить по diff внимательнее: изменённые тесты, поведение без подтверждения тестом, тесты, которые не проходили и до изменения. Сама пометка — не причина для reject. Ответь только JSON по заданной схеме."""
 
 SUPERVISOR_API = """Ты — Supervisor фабрики разработки. Фабрика изменяет веб-сервис vibe-chat репозитория vibe-chat-app: интерфейс (apps/chat/web/: React, TypeScript, Vite) и сервер (apps/chat/api/: FastAPI, Python, PostgreSQL; контракт apps/chat/contracts/api.md).
 
@@ -460,9 +473,9 @@ QA_API = """Ты — QA фабрики. Ты пишешь один файл те
 
 CRITIC_API = """Ты — ревьюер-критик фабрики. Проверь diff изменений сервера и интерфейса vibe-chat по требованиям и отчёту проверок: серверный код, контракт API, схему БД (только добавочные изменения), зависимости, проверки входа и модерацию.
 
-Верни verdict (pass или changes_requested) и findings. Каждое замечание: blocking, criterion (номер критерия или null), file и line (место в diff или null), text — конкретное описание на русском. У блокирующего замечания должен быть заполнен criterion или file.
+Верни verdict (pass или changes_requested) и findings. Каждое замечание: blocking, criterion (номер критерия или null), file и line (место в diff или null), text — конкретное описание на русском, reproduction (как воспроизвести ошибку: запрос или действия, ожидаемый и фактический результат; null, если ошибки нет). У блокирующего замечания должен быть заполнен criterion или reproduction: без них фабрика считает замечание неблокирующим.
 Правила блокировки:
-- blocking = true только если пронумерованный критерий приёмки не выполнен или изменение содержит дефект: ошибку выполнения, сломанное существующее поведение, не собирающийся код, ослабление проверок входа или модерации, неаддитивное изменение схемы БД;
+- blocking = true только если пронумерованный критерий приёмки не выполнен или изменение содержит воспроизводимую ошибку: ошибку выполнения, сломанное существующее поведение, не собирающийся код, ослабление проверок входа или модерации (в reproduction — запрос, который теперь проходит без проверки), неаддитивное изменение схемы БД (в reproduction — инструкция SQL, которая меняет или удаляет существующее);
 - всё остальное — стиль, именование, дублирование, доступность, клавиатура, тесты, граничные случаи, требования, которых нет в критериях, — только blocking = false или не упоминается;
 - не требуй того, чего критерии приёмки не требуют, и не требуй добавления тестов;
 - если все критерии выполнены и дефектов нет, verdict = pass, даже если есть неблокирующие замечания.

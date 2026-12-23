@@ -106,7 +106,8 @@ class Structure(unittest.TestCase):
         self.rejected("auto_selected", [*model[:2], dict(model[2], option="Авто"), dict(model[3], expected="Авто"),
                                           model[4], dict(model[5], expected="Авто")])
         self.rejected("value_set_after_reload", [*model[:5], model[2], model[5]])
-        self.rejected("value_not_set", [*model[:5], dict(model[5], expected="Авто")])
+        self.rejected("value_not_set", [*model[:5], dict(model[5], expected="Авто")], scenario="model-reload")
+        self.rejected("value_not_set", [*model[:5], dict(model[5], expected="Другая модель")])
         self.rejected("not_checked_before_reload", [model[0], model[1], model[2], model[4], model[5]])
         self.rejected("persisted_value_unchecked", [*model[:5], {"action": "hidden", "target": {"role": "heading",
                       "name": "Вход в vibe-chat"}, "criterion": "c1"}])
@@ -116,8 +117,44 @@ class Structure(unittest.TestCase):
             {"action": "open"}, {"action": "select", "target": language, "option": "English"},
             {"action": "text", "target": language, "expected": "English", "criterion": "c1"}, {"action": "reload"},
             {"action": "text", "target": language, "expected": "English", "criterion": "c1"}])
-        self.rejected("reload_missing", model[:4], plan_for(model[:4], requirement="Сохраняется после обновления страницы"))
+        self.rejected("reload_missing", model[:4], scenario="model-reload")
         self.rejected("no_assertion_after_action", [*model[:4], model[4]])
+
+    def test_persistence_rules_follow_plan(self):
+        dialog = {"role": "button", "name": "Новый диалог"}
+        listed = {"action": "visible", "target": dict(dialog, scope=[{"role": "list"}]), "criterion": "c1"}
+        create, reload = {"action": "click", "target": dialog}, {"action": "reload"}
+        created = [{"action": "open"}, create, listed, reload, listed]
+        plan = dict(plan_for(created), data={"name": "Новый диалог"})
+        self.check(created, plan)
+        self.rejected("value_not_set", created, plan, "model-reload")
+        self.rejected("not_checked_before_reload", [*created[:2], *created[3:]], plan)
+        self.rejected("value_unchanged", [created[0], listed, *created[1:]], plan)
+        self.rejected("no_assertion_after_action", created[:4], plan)
+
+        model = EXAMPLES[0]["steps"][:6]
+        reset = [model[0], *model[2:5], dict(model[5], expected="Авто")]
+        self.check(reset)
+        self.rejected("value_not_set", reset, scenario="model-reload")
+        self.rejected("value_not_set", [*reset[:2], *reset[3:]])
+
+        about = {"role": "heading", "name": "О приложении"}
+        window = [{"action": "open"}, {"action": "click", "target": {"role": "button", "name": "О приложении"}},
+                  {"action": "visible", "target": about, "criterion": "c1"}, reload,
+                  {"action": "hidden", "target": about, "criterion": "c1"}]
+        self.check(window)
+        self.rejected("persisted_value_unchecked", [*window[:2], *window[3:]])
+
+    def test_each_criterion_is_checked_after_its_action(self):
+        about = {"role": "heading", "name": "О приложении"}
+        steps = [{"action": "open"}, {"action": "click", "target": {"role": "button", "name": "О приложении"}},
+                 {"action": "visible", "target": about, "criterion": "c1"},
+                 {"action": "click", "target": {"role": "button", "name": "Закрыть"}},
+                 {"action": "hidden", "target": about, "criterion": "c2"}]
+        self.check(steps)
+        self.rejected("no_assertion_after_action", [steps[0], steps[2], steps[1], *steps[3:]])
+        self.rejected("no_assertion_after_action", steps[:4], plan_for(steps, criteria=["c1"]))
+        self.rejected("criterion_unchecked", [*steps[:2], *steps[3:]], plan_for(steps))
 
     def test_initial_value_is_trusted_only_when_observed(self):
         model = EXAMPLES[0]["steps"][:6]
@@ -134,15 +171,21 @@ class Structure(unittest.TestCase):
         theme = EXAMPLES[3]["steps"]
         self.rejected("value_unchanged", theme, observations=[{"step": 2, "observed": True}])
 
-    def test_answer_word_inside_other_words(self):
-        steps = EXAMPLES[1]["steps"]
-        for requirement in ("Значение поля «Сообщение» соответствует введённому тексту после обновления",
-                            "Неотправленный текст остаётся в поле «Сообщение»", "Ответственный текст сообщения"):
+    def test_kind_follows_operations_and_scenario(self):
+        create = [{"action": "open"}, {"action": "click", "target": {"role": "button", "name": "Новый диалог"}}]
+        empty = [*create, {"action": "value", "target": MESSAGE, "expected": "", "criterion": "c1"}]
+        listed = [*create, {"action": "visible", "target": {"role": "button", "name": "Переименовать диалог «Новый диалог»"},
+                            "criterion": "c1"}]
+        for steps, requirement in (
+            (empty, "В новом диалоге поле «Сообщение» пустое, ответа ассистента нет"),
+            (listed, "После обновления списка диалогов виден новый диалог"),
+            (listed, "Подпись диалога совпадает с каталогом названий, GET /api/models не меняется"),
+            (EXAMPLES[1]["steps"], "Текст в поле «Сообщение» сохраняется после обновления, ответ не запрашивается"),
+        ):
             with self.subTest(requirement):
-                self.assertNotIn("reply", generate.kinds(steps, plan_for(steps, requirement=requirement), "tsk_1"))
                 self.check(steps, plan_for(steps, requirement=requirement))
-        self.assertIn("reply", generate.kinds(steps, plan_for(steps, requirement="Чат отвечает на сообщение «Привет»"), "tsk_1"))
-        self.assertIn("reply", generate.kinds(steps, plan_for(steps, requirement="Получен ответ на отправленное сообщение"), "tsk_1"))
+        self.rejected("reply_scenario", [*create, FILL, VALUE, SEND, RECEIVED])
+        self.rejected("send_count", empty, scenario="chat-reply")
 
     def test_catalog_rules(self):
         steps = EXAMPLES[4]["steps"]
@@ -171,7 +214,6 @@ class Structure(unittest.TestCase):
         other = dict(FILL, value="Пока")
         self.check(reply(FILL, VALUE, SEND, RECEIVED), plan, "chat-reply")
         self.rejected("reply_scenario", reply(FILL, VALUE, SEND, RECEIVED), plan)
-        self.rejected("send_count", reply(FILL, VALUE), plan)
         for code, steps in (
             ("send_count", (FILL, VALUE)), ("send_count", (FILL, SEND, FILL, SEND, RECEIVED)),
             ("reply_count", (FILL, SEND, VALUE)), ("reply_not_last", (FILL, SEND, RECEIVED, VALUE)),

@@ -75,11 +75,11 @@ describe('TaskCard: PR задачи', () => {
     expect(FakeEventSource.all('/api/tasks/tsk_101/events')).toHaveLength(1)
   })
 
-  it('показывает доработку после отката с номером попытки и причиной', () => {
+  it('показывает доработку с номером попытки и причиной', () => {
     fakeApi()
     const reason = 'Ручной откат администратора: Кнопка «Выйти» не завершает сеанс. Опубликована прежняя версия 8beae56.'
     renderCard(maria, { ...developing, branch: 'factory/tsk_101-r1', rework_count: 1, rework_limit: 1, rework_reason: reason })
-    expect(screen.getByRole('region', { name: 'Доработка после отката: попытка 1 из 1' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Доработка: попытка 1 из 1' })).toBeInTheDocument()
     expect(screen.getByText(`Причина: ${reason}`)).toBeInTheDocument()
   })
 
@@ -95,7 +95,7 @@ describe('TaskCard: PR задачи', () => {
   it('без доработки плашки нет', () => {
     fakeApi()
     renderCard(maria)
-    expect(screen.queryByRole('region', { name: /Доработка после отката/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /Доработка/ })).not.toBeInTheDocument()
   })
 
   const halted: Task = {

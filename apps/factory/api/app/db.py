@@ -34,6 +34,7 @@ ADDED_COLUMNS = (
     ("tasks", "rework_wait", "TEXT"),
     ("tasks", "merge_ready_at", "TEXT"),
     ("tasks", "merge_check", "TEXT"),
+    ("tasks", "notes", "TEXT"),
     ("pr_reviews", "owner_summary", "TEXT"),
     ("release_candidates", "pr_review_id", "TEXT"),
     ("release_candidates", "e2e", "TEXT"),
