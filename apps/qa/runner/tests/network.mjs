@@ -13,6 +13,9 @@ assert.equal(Object.keys(process.env).some(key => /PASSWORD|TOKEN|SECRET|API_KEY
 const results = statfsSync('/e2e/results')
 assert.equal(results.bsize * results.blocks, 64 * 1024 * 1024)
 assert.equal(results.type, 0x01021994)
+const artifacts = statfsSync('/e2e/results/artifacts')
+assert.equal(artifacts.bsize * artifacts.blocks, 256 * 1024 * 1024)
+assert.equal(artifacts.type, 0x01021994)
 assert.equal(statfsSync('/tmp').type, 0x01021994)
 const origin = process.env.BASE_URL
 const other = origin === 'https://stage.test' ? 'prod.test' : 'stage.test'

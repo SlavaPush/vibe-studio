@@ -91,7 +91,7 @@ class Generated(unittest.TestCase):
             "-c", "playwright.users.config.ts", re.escape(f"tests/{TASK}.generated.users.ts") + "$"])
         self.assertTrue({"--read-only", "--cap-drop"} <= set(args))
         canned = sandbox.test_args("id", IMAGE, sandbox.ENVIRONMENTS["stage"], catalog.SCENARIOS["model-catalog"])
-        self.assertEqual(len([arg for arg in canned if arg == "--mount"]), 2)
+        self.assertEqual(len([arg for arg in canned if arg == "--mount"]), 3)
         self.assertNotEqual(canned[-1], args[-1])
 
 

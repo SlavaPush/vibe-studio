@@ -3,13 +3,15 @@ import json
 import os
 import re
 import subprocess
+import sys
+import tarfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from .catalog import Scenario, manifest
-from .checks import Blocked, HERE, RESULTS_MB, clean, unpack_results
+from .checks import ARTIFACTS_MB, Blocked, HERE, RESULTS_MB, clean, unpack_artifacts, unpack_results
 
 EGRESS_NETWORK = os.environ.get("QA_EGRESS_NETWORK") or "qa-stand_default"
 IMAGE_REPOSITORY = "vibe-chat-e2e"
@@ -103,6 +105,7 @@ def proxy_args(attempt_id: str, image_id: str, environment: Environment) -> list
         *limits(attempt_id, "256m", "1", 64),
         "--log-driver", "local", "--log-opt", "max-size=1m", "--log-opt", "max-file=2",
         "--mount", f"type=volume,source=qa-{attempt_id},target=/results,volume-nocopy,readonly",
+        "--mount", f"type=volume,source=qa-{attempt_id}-artifacts,target=/artifacts,volume-nocopy,readonly",
         "--network", f"qa-{attempt_id}",
         "--network-alias", "proxy",
         "--sysctl", "net.ipv4.ip_forward=0",
@@ -132,6 +135,7 @@ def test_args(attempt_id: str, image_id: str, environment: Environment, scenario
         "--env", f"PROXY_SERVER=http://proxy:{PROXY_PORT}",
         *root_ca_args(),
         "--mount", f"type=volume,source=qa-{attempt_id},target=/e2e/results,volume-nocopy",
+        "--mount", f"type=volume,source=qa-{attempt_id}-artifacts,target=/e2e/results/artifacts,volume-nocopy",
         *mount,
         image_id,
         *(["-c", "playwright.users.config.ts"] if scenario.users != (0,) else []),
@@ -170,12 +174,13 @@ def start_proxy(attempt_id: str, image_id: str, environment: Environment) -> Non
         "--label", f"{LABEL}={attempt_id}",
         f"qa-{attempt_id}",
     )
-    docker(
-        "volume", "create", "--label", f"{LABEL}={attempt_id}",
-        "--opt", "type=tmpfs", "--opt", "device=tmpfs",
-        "--opt", f"o=size={RESULTS_MB}m,nr_inodes=1024,uid=1001,gid=1001,mode=0700,noexec,nosuid,nodev",
-        f"qa-{attempt_id}",
-    )
+    for volume, size, inodes in ((f"qa-{attempt_id}", RESULTS_MB, 1024), (f"qa-{attempt_id}-artifacts", ARTIFACTS_MB, 4096)):
+        docker(
+            "volume", "create", "--label", f"{LABEL}={attempt_id}",
+            "--opt", "type=tmpfs", "--opt", "device=tmpfs",
+            "--opt", f"o=size={size}m,nr_inodes={inodes},uid=1001,gid=1001,mode=0700,noexec,nosuid,nodev",
+            volume,
+        )
     docker(*proxy_args(attempt_id, image_id, environment))
     docker("network", "connect", EGRESS_NETWORK, name)
     docker("start", name)
@@ -249,15 +254,15 @@ def run_test(name: str, output: Path, watch, users: list[dict]) -> int:
     return state["ExitCode"]
 
 
-def collect_results(attempt_id: str, results: Path, users: list[dict]) -> None:
+def copy_volume(attempt_id: str, source: str, unpack) -> None:
     with subprocess.Popen(
-        ["docker", "cp", f"qa-{attempt_id}-proxy:/results/.", "-"],
+        ["docker", "cp", f"qa-{attempt_id}-proxy:{source}/.", "-"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
     ) as process:
         timer = threading.Timer(30, process.kill)
         timer.start()
         try:
-            unpack_results(process.stdout, results, users)
+            unpack(process.stdout)
             while process.stdout.read(65536):
                 pass
             if process.wait() != 0:
@@ -266,6 +271,14 @@ def collect_results(attempt_id: str, results: Path, users: list[dict]) -> None:
             timer.cancel()
             if process.poll() is None:
                 process.kill()
+
+
+def collect_results(attempt_id: str, results: Path, users: list[dict]) -> None:
+    copy_volume(attempt_id, "/results", lambda source: unpack_results(source, results, users))
+    try:
+        copy_volume(attempt_id, "/artifacts", lambda source: unpack_artifacts(source, results / "artifacts"))
+    except (Blocked, tarfile.TarError, OSError) as error:
+        print(f"Записи попытки {attempt_id} скопированы не полностью: {type(error).__name__}", file=sys.stderr)
 
 
 def cleanup(attempt_id: str | None = None) -> list[str]:

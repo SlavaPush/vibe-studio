@@ -312,6 +312,16 @@ class Containers(DockerCase):
         self.assertEqual(self.conn.execute("""
             SELECT version_no, commit_sha, instance FROM qa.measurements WHERE environment = 'stage'
         """).fetchone(), (1, CHAT_SHA, "stage"))
+        self.assertTrue(list(path.glob("results/artifacts/*/video.webm")))
+
+    def test_full_recordings_volume(self):
+        def small(*args, **kwargs):
+            return tagged(*(arg.replace(f"size={checks.ARTIFACTS_MB}m", "size=4k") for arg in args), **kwargs)
+
+        with patch.object(sandbox, "docker", small):
+            result, path = self.run_one("login", 1)
+        self.assertTrue(json.loads((path / "results" / "report.json").read_bytes())["suites"])
+        self.assertEqual(result["playwright"], "1.64.1")
 
     def test_users(self):
         for count in (1, 2):
@@ -352,6 +362,8 @@ class Containers(DockerCase):
                     result, path = self.run_one("login", count, "prod")
                 self.assertEqual(result["result"], "passed", result["reasons"])
                 self.assertEqual(sockets, ["tmpfs"])
+                self.assertEqual(sorted(p.name for p in path.glob("results/artifacts/*/*")),
+                                 ["trace.zip", *["video-1.webm"] * (count - 1), "video.webm"])
                 self.assertTrue(seen)
                 self.assertTrue(json.loads((path / "users.json").read_bytes())["revoked_at"])
                 files = [p.read_bytes() for p in path.rglob("*") if p.is_file()]

@@ -80,8 +80,40 @@ class Reports(unittest.TestCase):
                 files.read(directory, Path(kind), limit)
         with (directory / "output.log").open("wb") as handle:
             handle.truncate(16 * files.MIB)
+        total = files.check_total(self.root, directory.name)
+        for name in ("trace.zip", "video.webm"):
+            with (directory / name).open("wb") as handle:
+                handle.truncate(files.TOTAL_LIMIT)
+        self.assertEqual(files.check_total(self.root, directory.name), total)
+        with (directory / "output.log").open("wb") as handle:
+            handle.truncate(files.TOTAL_LIMIT)
         with self.assertRaisesRegex(files.Refused, "too_large"):
             files.check_total(self.root, directory.name)
+
+    def test_recorded_attachments(self):
+        def attached(status, *names):
+            test = playwright_test(status)
+            test["results"][0]["attachments"] = [
+                {"name": name, "contentType": files.TYPES.get(name, "text/plain"), "path": f"/e2e/results/artifacts/test/{name}"}
+                for name in names
+            ]
+            return checks.parse_report(playwright_report(test))["attachments"]
+
+        names = ("trace", "video", "screenshot", "error-context")
+        self.assertEqual([(item["name"], item["title"]) for item in attached("passed", *names)],
+                         [("trace", "тест 1"), ("video", "тест 1")])
+        for status in ("failed", "timedOut"):
+            self.assertEqual([item["name"] for item in attached(status, *names)], ["trace", "video", "screenshot"])
+
+    def test_artifact_names(self):
+        for path in ("Чат-«Привет».v2-chromium/trace.zip", "test/video.webm", "test/video-12.webm", "test/test-failed-1.png"):
+            with self.subTest(path):
+                self.assertTrue(files.is_artifact(path))
+        for path in ("trace.zip", "../trace.zip", "./video.webm", ".hidden/video.webm", "a/b/video.webm", "a\\b/video.webm",
+                     "a\n/video.webm", "test/video.webm.exe", "test/other.webm", "test/error-context.md",
+                     "a" * 300 + "/video.webm"):
+            with self.subTest(path):
+                self.assertFalse(files.is_artifact(path))
 
     def test_exact_credentials(self):
         code = b"addEventListener identifierPrefix"
@@ -99,6 +131,20 @@ class Reports(unittest.TestCase):
                 archive.writestr(name, data)
             with self.subTest(name), self.assertRaisesRegex(files.Refused, reason):
                 files.check_trace(stream.getvalue())
+        for value, allowed in ((b"__Host-vc_session=abc", True), (b"test-" + b"0" * 16, False),
+                               (b"__Host-vc_session=abc; sk-" + b"a" * 32, False), (b"secret-password", False)):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("test.trace", b'{"type":"context-options"}')
+                archive.writestr("test.network", value)
+            with self.subTest(value):
+                if allowed:
+                    files.check_trace(stream.getvalue(), [{"password": "secret-password"}])
+                    with self.assertRaisesRegex(files.Refused, "unsafe"):
+                        files.scan(value)
+                else:
+                    with self.assertRaisesRegex(files.Refused, "unsafe"):
+                        files.check_trace(stream.getvalue(), [{"password": "secret-password"}])
         with self.assertRaisesRegex(files.Refused, "corrupt"):
             files.check_trace(b"not a zip")
         with self.assertRaisesRegex(files.Refused, "corrupt"):
