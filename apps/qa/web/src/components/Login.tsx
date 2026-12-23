@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { asApiError, login, me } from '@/api/client'
 import type { Participant } from '@/api/types'
+import { Brand } from '@/components/Icon'
 import { Button, fieldClass } from '@/components/ui'
 
 export const COOKIE_MISSING =
@@ -9,9 +10,10 @@ export const COOKIE_MISSING =
 interface LoginProps {
   notice: string | null
   onLogin: (participant: Participant) => void
+  theme: ReactNode
 }
 
-export function Login({ notice, onLogin }: LoginProps) {
+export function Login({ notice, onLogin, theme }: LoginProps) {
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -56,8 +58,12 @@ export function Login({ notice, onLogin }: LoginProps) {
   return (
     <main className="flex min-h-svh items-center justify-center p-4">
       <div className="w-full max-w-sm rounded-xl border bg-card p-6 shadow-sm">
-        <h1 className="mb-2 text-xl font-semibold">Вход в QA Studio</h1>
-        <p className="mb-4 text-sm text-muted-foreground">Введите логин и пароль, которые выдал владелец.</p>
+        <div className="mb-5 flex items-center justify-between">
+          <Brand />
+          {theme}
+        </div>
+        <h1 className="mb-2 text-base font-semibold">Вход в Vibe Studio</h1>
+        <p className="mb-4 text-sm text-muted-foreground">Логин и пароль выдаёт владелец.</p>
         <form className="grid gap-4" onSubmit={submit} aria-busy={pending} noValidate>
           <div className="grid gap-1">
             <label htmlFor="login" className="text-sm font-medium">

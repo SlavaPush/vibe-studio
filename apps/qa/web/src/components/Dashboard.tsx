@@ -295,10 +295,8 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
             Обновлено · {updatedAt(data.now)}
           </div>}
         </div>
-        {data && comparison ? (
+        {data && comparison && (
           <button className="btn" onClick={choose}><Icon name="compare" />Выбрать другую пару</button>
-        ) : data && writable && (
-          <button className="btn solid" onClick={() => setCreating(true)}><Icon name="plus" />Новая проверка</button>
         )}
       </div>
       <LoadProblem error={live.error} hasData={data !== null} onRetry={live.refresh} />
@@ -308,7 +306,8 @@ export function Dashboard({ memory, stream, onState, checkSession, onOpenTask, f
         <RunComparison data={data} comparison={comparison} name={name} navigation={navigation} />
       ) : selection && (
         <>
-          <OverviewFilters data={data} filters={filters} setFilters={setFilters} choose={choose} />
+          <OverviewFilters data={data} filters={filters} setFilters={setFilters} choose={choose}
+            create={writable ? () => setCreating(true) : undefined} />
           {build && <BuildRecord data={data} sha={build} outdated={outdated} />}
           <div className="board">
             <Readiness data={data} selected={selection.selected} filters={filters} setFilters={setFilters} name={name}

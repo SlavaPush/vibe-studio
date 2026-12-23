@@ -285,7 +285,7 @@ describe('очередь слияний в панели', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Профиль,/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Выйти' }))
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Выйти' }))
-    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Vibe Studio' })).toBeInTheDocument()
     expect(screen.queryByText('Место слияния занято задачей tsk_102.')).not.toBeInTheDocument()
     expect(FakeEventSource.instances.every((source) => source.closed)).toBe(true)
 

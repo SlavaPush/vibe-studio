@@ -200,7 +200,7 @@ describe('периодическое перечитывание выпусков
     fireEvent.click(screen.getByRole('button', { name: /^Профиль,/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Выйти' }))
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Выйти' }))
-    await screen.findByRole('heading', { name: 'Вход в Factory' })
+    await screen.findByRole('heading', { name: 'Вход в Vibe Studio' })
     const before = api.count('GET /api/releases')
     await tick()
     await tick()

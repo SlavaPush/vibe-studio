@@ -324,9 +324,10 @@
   .copyline code { overflow-wrap: anywhere }
   .copyline + .copyline { margin-top: .4rem }
   .toolbar { display: grid; grid-template-columns: minmax(0, 2.22fr) minmax(21.5rem,1fr); align-items: center; gap: var(--gap); margin-bottom: var(--gap) }
-  .filterbar { display: grid; grid-template-columns: .83fr 1.18fr 1fr auto; align-items: end; gap: .8rem; padding: .8rem var(--pad) .9rem }
+  .filterbar { display: grid; grid-template-columns: .83fr 1.18fr 1fr auto; align-items: end; gap: .8rem; padding: .8rem var(--pad) }
   .toolbar .textlink { min-height: 2.25rem }
-  .toolbar .btn { min-height: 2.5rem; padding-block: .45rem; justify-self: end }
+  .actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: .6rem }
+  .toolbar .btn { min-height: 2.5rem; padding: .45rem .6rem; font-size: .9rem; white-space: nowrap }
   @supports (appearance: base-select) {
     select,.select select,::picker(select) { appearance: base-select }
     select { align-items: center; white-space: nowrap; overflow: hidden }

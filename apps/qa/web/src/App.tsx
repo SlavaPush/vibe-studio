@@ -195,7 +195,7 @@ export default function App() {
     )
   }
 
-  if (!participant) return <Login notice={notice} onLogin={changeSession} />
+  if (!participant) return <Login notice={notice} onLogin={changeSession} theme={theme} />
 
   return <Workspace key={sessionKey(participant)} theme={theme} participant={participant} changeSession={changeSession} />
 }

@@ -88,7 +88,6 @@ interface FilterControlProps extends FilterProps {
 function Filter({ filters, setFilters, field, icon, label, options }: FilterControlProps) {
   return (
     <label className="control">
-      <span className="caption">{label}{field === 'period' && ', UTC'}</span>
       <span className="select">
         <Icon name={icon} />
         <select aria-label={label} name={field} value={filters[field]} onChange={(event) => {
@@ -116,7 +115,7 @@ interface Controls extends FilterProps {
   choose: () => void
 }
 
-export function OverviewFilters({ data, choose, ...props }: Controls) {
+export function OverviewFilters({ data, choose, create, ...props }: Controls & { create?: () => void }) {
   const { env, sha } = props.filters
   const shas = new Set(data.runs.filter((run) => !env || run.target.environment === env).flatMap(observedShas))
   if (sha) shas.add(sha)
@@ -130,7 +129,10 @@ export function OverviewFilters({ data, choose, ...props }: Controls) {
         <Filter {...props} field="period" icon="calendar" label="Период" options={periods} />
         <Reset {...props} focus="period" />
       </div>
-      <button className="btn" onClick={choose}><Icon name="compare" />Сравнить запуски</button>
+      <div className="actions">
+        <button className="btn" onClick={choose}><Icon name="compare" />Сравнить запуски</button>
+        {create && <button className="btn solid" onClick={create}><Icon name="plus" />Новая проверка</button>}
+      </div>
     </div>
   )
 }
@@ -189,8 +191,8 @@ export function RunHistory({ data, name, choose, selection, ...props }: RunsProp
       </div>
       {lost && <p className="hint" role="status">Запуска, который вы открывали, нет в списке: он не подходит под фильтры или больше не загружен.</p>}
       <div className="filters" role="group" aria-label="Фильтры истории">
-        <Filter {...props} field="status" icon="filter" label="Состояние запуска" options={{ '': 'Все', ...statuses }} />
-        <Filter {...props} field="result" icon="report" label="Результат" options={{ '': 'Все', ...outcomes }} />
+        <Filter {...props} field="status" icon="filter" label="Состояние запуска" options={{ '': 'Все состояния', ...statuses }} />
+        <Filter {...props} field="result" icon="report" label="Результат" options={{ '': 'Все результаты', ...outcomes }} />
         <Reset {...props} focus="status" />
       </div>
       {loaded && (

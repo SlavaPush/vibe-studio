@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 
 export type ThemeChoice = 'system' | 'light' | 'dark'
 
-export const THEME_KEY = 'vibe-factory-theme'
+export const THEME_KEY = 'vibe-theme'
 const CHOICES: ThemeChoice[] = ['system', 'light', 'dark']
 
 let current: ThemeChoice = 'system'
@@ -38,6 +38,10 @@ function selectChoice(choice: ThemeChoice) {
 export function initTheme() {
   selectChoice(readTheme())
 }
+
+window.addEventListener('storage', (event) => {
+  if (event.key === THEME_KEY) initTheme()
+})
 
 export function setTheme(choice: ThemeChoice) {
   selectChoice(choice)

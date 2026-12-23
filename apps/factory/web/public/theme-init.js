@@ -1,7 +1,7 @@
 ;(function () {
   var choice = 'system'
   try {
-    choice = window.localStorage.getItem('vibe-factory-theme') || 'system'
+    choice = window.localStorage.getItem('vibe-theme') || 'system'
   } catch {
     choice = 'system'
   }

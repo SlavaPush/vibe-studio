@@ -115,7 +115,7 @@ export function AccessGate({ notice, onLogin }: AccessGateProps) {
   }
 
   return (
-    <AccessCard title="Вход в Factory">
+    <AccessCard title="Вход в Vibe Studio">
       <CardDescription>Логин и пароль выдаёт владелец.</CardDescription>
       <form className="grid gap-4" method="post" onSubmit={submit} aria-busy={pending} noValidate>
         <div className="grid gap-2">

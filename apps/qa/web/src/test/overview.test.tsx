@@ -264,7 +264,7 @@ describe('шапка', () => {
     expect(document.documentElement).toHaveClass('dark')
     await user.click(screen.getByRole('button', { name: 'Светлая тема' }))
     expect(document.documentElement).not.toHaveClass('dark')
-    expect(localStorage.getItem('vibe-qa-theme')).toBe('light')
+    expect(localStorage.getItem('vibe-theme')).toBe('light')
     view.unmount()
     const second = render(<App />)
     expect(await screen.findByRole('button', { name: 'Светлая тема' })).toHaveAttribute('aria-pressed', 'true')

@@ -88,7 +88,7 @@ describe('вход', () => {
   it('без сеанса показывает экран входа и не загружает данные', async () => {
     const api = backend(null)
     render(<App />)
-    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Vibe Studio' })).toBeInTheDocument()
     expect(api.count('GET /api/tasks')).toBe(0)
     expect(screen.getByLabelText('Логин')).toHaveFocus()
     expect(screen.getByLabelText('Логин')).toHaveAttribute('autocomplete', 'username')
@@ -188,7 +188,7 @@ describe('вход', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(ACCESS_UNAVAILABLE)
     expect(screen.getByRole('radiogroup', { name: 'Тема оформления' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: CHECK_AGAIN })).toHaveFocus()
-    expect(screen.queryByRole('heading', { name: 'Вход в Factory' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Вход в Vibe Studio' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Пароль')).not.toBeInTheDocument()
     failing = false
     fireEvent.click(screen.getByRole('button', { name: CHECK_AGAIN }))
@@ -208,7 +208,7 @@ describe('вход', () => {
     expect(screen.queryByLabelText('Пароль')).not.toBeInTheDocument()
     api.on('GET /api/me', unauthorized)
     fireEvent.click(screen.getByRole('button', { name: CHECK_AGAIN }))
-    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Vibe Studio' })).toBeInTheDocument()
   })
 
   it('503 от GET /api/me после входа: пароль повторно не отправляется, повтор проверяет только сеанс', async () => {
@@ -324,7 +324,7 @@ describe('вход', () => {
       target: { value: 'Добавить кнопку копирования ответа ассистента.' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Поставить задачу' }))
-    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Vibe Studio' })).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('Сеанс завершён. Войдите снова по логину и паролю.')
     expect(screen.getByLabelText('Логин')).toHaveFocus()
     expect(FakeEventSource.instances.every((item) => item.closed)).toBe(true)
@@ -374,7 +374,7 @@ describe('выход', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(api.count('DELETE /api/factory-session')).toBe(0)
     await confirmLogout()
-    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Vibe Studio' })).toBeInTheDocument()
     expect(api.count('DELETE /api/factory-session')).toBe(1)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(FakeEventSource.instances.every((item) => item.closed)).toBe(true)
@@ -423,7 +423,7 @@ describe('выход', () => {
 
     api.on('DELETE /api/factory-session', noContent)
     await confirmLogout()
-    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Vibe Studio' })).toBeInTheDocument()
     expect(source.closed).toBe(true)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(api.count('DELETE /api/factory-session')).toBe(2)
@@ -440,7 +440,7 @@ describe('поток задачи', () => {
     fireEvent.click(within(stack()).getByRole('link', { name: new RegExp(developing.title) }))
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Ход работы' }), { button: 0 })
     act(() => FakeEventSource.last('/api/tasks/tsk_101/events').fail('closed'))
-    expect(await screen.findByRole('heading', { name: 'Вход в Factory' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Vibe Studio' })).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('Сеанс завершён. Войдите снова по логину и паролю.')
     expect(screen.getByLabelText('Логин')).toHaveFocus()
     expect(FakeEventSource.instances.every((item) => item.closed)).toBe(true)
@@ -556,7 +556,7 @@ describe('проверка сеанса при восстановлении SSE'
     const before = api.count('GET /api/tasks')
     api.on('GET /api/me', unauthorized)
     act(() => source.fail())
-    await screen.findByRole('heading', { name: 'Вход в Factory' }, SLOW)
+    await screen.findByRole('heading', { name: 'Вход в Vibe Studio' }, SLOW)
     expect(screen.getByRole('alert')).toHaveTextContent('Сеанс завершён. Войдите снова по логину и паролю.')
     expect(screen.getByLabelText('Логин')).toHaveFocus()
     expect(api.count('GET /api/tasks')).toBe(before)

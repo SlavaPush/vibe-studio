@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { Icon } from '@/components/Icon'
 
 const themes = [
@@ -6,7 +6,7 @@ const themes = [
   ['light', 'Светлая тема'],
   ['dark', 'Тёмная тема'],
 ] as const
-const themeKey = 'vibe-qa-theme'
+const themeKey = 'vibe-theme'
 
 type Theme = (typeof themes)[number][0]
 
@@ -30,6 +30,14 @@ export function useTheme() {
     system?.addEventListener('change', apply)
     return () => system?.removeEventListener('change', apply)
   }, [theme])
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === themeKey) setTheme(readTheme())
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
 
   return (
     <div className="theme" role="group" aria-label="Тема оформления">

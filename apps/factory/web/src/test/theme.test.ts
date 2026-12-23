@@ -18,8 +18,8 @@ afterEach(() => {
 })
 
 describe('theme', () => {
-  it('хранит выбор панели под собственным ключом', () => {
-    expect(THEME_KEY).toBe('vibe-factory-theme')
+  it('хранит выбор под ключом, общим с QA Studio', () => {
+    expect(THEME_KEY).toBe('vibe-theme')
   })
 
   it('по умолчанию следует системной теме и реагирует на её смену без перезагрузки', () => {
