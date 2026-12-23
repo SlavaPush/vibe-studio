@@ -352,8 +352,8 @@
     .select > .icon:last-child { transition: rotate .14s }
     .select:has(select:open) > .icon:last-child { rotate: 180deg }
     ::picker(select) { margin-block: .3rem; padding: .3rem; max-width: min(34rem, calc(100vw - 1.5rem)); border: 1px solid var(--line); border-radius: .7rem; background: var(--paper); color: var(--body); box-shadow: 0 10px 30px #0b173d24; opacity: 0; transition: opacity .14s, overlay .14s allow-discrete, display .14s allow-discrete }
-    ::picker(select):popover-open { opacity: 1 }
-    @starting-style { ::picker(select):popover-open { opacity: 0 } }
+    select:open::picker(select) { opacity: 1 }
+    @starting-style { select:open::picker(select) { opacity: 0 } }
     option { gap: .6rem; min-height: 2.1rem; padding: .4rem .6rem; border-radius: .45rem; font-size: .86rem; font-weight: 500; white-space: normal; overflow-wrap: anywhere; cursor: pointer }
     option:hover,option:focus-visible { background: var(--shade); outline: none }
     option:checked { background: var(--accent); color: var(--brand); font-weight: 600 }
