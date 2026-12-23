@@ -102,9 +102,51 @@ def test_flow_creates_single_first_run_as_author(user, db, flow_repos):
     assert cancelled["status"] == "cancelled"
 
 
+def test_rejected_decision_returns_to_research_once(user, db, flow_repos):
+    task_id = draft_task(db, user, flow_repos)
+    model = Model(REJECT, PROPOSAL, REJECT)
+    assert advance(flow_repos, task_id, model)[:4] == ("generating", "research", None, None)
+    assert model.requests[1]["data"]["previous"]["reason"].startswith(REJECT["reason"])
+    add_research(db, task_id, [DRAFT[0], op("value", MESSAGE, expected="", criterion="c1"), *DRAFT[1:]], {})
+    failed = advance(flow_repos, task_id, model)
+    assert failed[:3] == ("failed", "verify", "test_rejected")
+    assert [row[0] for row in calls(db, task_id)] == ["verify", "research", "verify"] and runs(db, task_id) == []
+    user.request("POST", f"/api/tasks/{task_id}/decisions", {
+        "action": "retry", "expected_version": failed[4], "idempotency_key": secrets.token_hex(8)})
+    add_research(db, task_id, DRAFT, {})
+    assert advance(flow_repos, task_id, model)[:3] == ("failed", "verify", "test_rejected")
+    assert len(model.requests) == 3
+
+
+def test_returned_test_starts_without_author(user, db, flow_repos):
+    task_id = draft_task(db, user, flow_repos)
+    model = Model(REJECT, PROPOSAL, ACCEPT)
+    advance(flow_repos, task_id, model)
+    add_research(db, task_id, [DRAFT[0], op("value", MESSAGE, expected="", criterion="c1"), *DRAFT[1:]], {})
+    assert advance(flow_repos, task_id, model)[:2] == ("ready", None)
+    assert len(runs(db, task_id)) == 1 and len(model.requests) == 3
+
+
+def test_return_to_research_keeps_call_limit(user, db, flow_repos):
+    task_id = draft_task(db, user, flow_repos)
+    db.execute("""
+        INSERT INTO qa.model_calls (task_id, task_version, participant_id, purpose, provider, model, price_version,
+                                    input_price, cached_price, output_price, reserved_input, reserved_output, state,
+                                    finished_at, reason, input_tokens, cached_tokens, output_tokens)
+        SELECT %s, 1, %s, 'plan', 'anthropic', 'mock', 'x', 1, 1, 1, 1, 1, 'failed', now(), 'overloaded', 0, 0, 0
+        FROM generate_series(1, 7)
+    """, (task_id, user.me["id"]))
+    model = Model(REJECT, PROPOSAL)
+    assert advance(flow_repos, task_id, model)[:3] == ("failed", "research", "model_limit")
+    assert len(model.requests) == 1
+
+
 def test_rejected_decision_never_starts(user, db, flow_repos):
     task_id = draft_task(db, user, flow_repos)
-    assert advance(flow_repos, task_id, Model(REJECT))[:3] == ("failed", "verify", "test_rejected")
+    model = Model(REJECT, PROPOSAL)
+    advance(flow_repos, task_id, model)
+    add_research(db, task_id, DRAFT, {})
+    assert advance(flow_repos, task_id, model)[:3] == ("failed", "verify", "test_rejected")
     db.execute("UPDATE qa.tasks SET status = 'generating', step = 'start', reason = NULL WHERE id = %s", (task_id,))
     assert advance(flow_repos, task_id)[:3] == ("failed", "start", "test_invalid")
     assert runs(db, task_id) == []

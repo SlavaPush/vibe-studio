@@ -340,18 +340,19 @@ def test_structure_rejects_substitution(user, db, e2e):
     assert model.requests == []
 
 
+def created_tests(db, task_id):
+    return [row[0] for row in db.execute("SELECT id FROM qa.tests WHERE task_id = %s ORDER BY created_at", (task_id,))]
+
+
 def test_negative_answer_and_repeat_without_new_call(user, db, e2e):
     task_id = make_task(db, user, "model", test_sha=e2e["sha"])
     model = Model(REJECT)
     task = run(e2e, task_id, model)
-    assert (task.status, task.reason) == ("failed", "test_rejected")
-    status, structure, review, reason, content, sha, *_ = stored(db, task.test_id)
+    assert (task.status, task.step, task.reason, task.test_id) == ("generating", "research", None, None)
+    [first] = created_tests(db, task_id)
+    status, structure, review, reason, content, sha, *_ = stored(db, first)
     assert (status, structure, review) == ("rejected", True, False)
     assert reason.startswith(REJECT["reason"]) and "c1: не проверен" in reason
-    first = task.test_id
-    user.request("POST", f"/api/tasks/{task_id}/decisions", {
-        "action": "retry", "expected_version": task.version, "idempotency_key": secrets.token_hex(8)})
-    assert state(db, task_id)[:4] == ("generating", "research", None, None)
     add_research(db, task_id, CASES["model"]["steps"], CASES["model"]["mismatch"])
     again = run(e2e, task_id, model)
     assert again.test_id != first and (again.status, again.reason) == ("failed", "test_rejected")
@@ -368,7 +369,7 @@ def test_negative_answer_and_repeat_without_new_call(user, db, e2e):
 
 def test_new_plan_version_needs_new_decision(user, db, e2e):
     task_id = make_task(db, user, "model", test_sha=e2e["sha"])
-    assert run(e2e, task_id, Model(REJECT)).reason == "test_rejected"
+    assert run(e2e, task_id, Model(REJECT)).step == "research"
     db.execute("UPDATE qa.plans SET status = 'superseded' WHERE task_id = %s", (task_id,))
     db.execute("""
         INSERT INTO qa.plans (task_id, version, status, approved_at, target, test_sha, rules_sha, diff_known, criteria, checks, data)
@@ -633,10 +634,8 @@ def test_retry_waits_for_new_research(user, db, e2e):
     task_id = make_task(db, user, "model", test_sha=e2e["sha"])
     model = Model(REJECT, ACCEPT)
     task = run(e2e, task_id, model)
-    assert task.reason == "test_rejected" and len(model.requests) == 1
-    first = task.test_id
-    user.request("POST", f"/api/tasks/{task_id}/decisions", {
-        "action": "retry", "expected_version": task.version, "idempotency_key": secrets.token_hex(8)})
+    assert (task.status, task.step, task.test_id) == ("generating", "research", None) and len(model.requests) == 1
+    [first] = created_tests(db, task_id)
     waiting = run(e2e, task_id, model)
     assert (waiting.status, waiting.step, waiting.test_id) == ("generating", "research", None)
     assert db.execute("SELECT count(*) FROM qa.tests WHERE task_id = %s", (task_id,)).fetchone() == (1,)
@@ -782,11 +781,10 @@ def test_retry_does_not_fall_back_to_older_research(user, db, e2e):
     newer = add_research(db, task_id, extended, {})
     model = Model(REJECT, ACCEPT)
     task = run(e2e, task_id, model)
-    assert task.reason == "test_rejected" and len(model.requests) == 1
-    assert db.execute("SELECT research_id FROM qa.tests WHERE id = %s", (task.test_id,)).fetchone() == (newer,)
-    rejected_sha = stored(db, task.test_id)[5]
-    user.request("POST", f"/api/tasks/{task_id}/decisions", {
-        "action": "retry", "expected_version": task.version, "idempotency_key": secrets.token_hex(8)})
+    assert (task.status, task.step, task.test_id) == ("generating", "research", None) and len(model.requests) == 1
+    [first] = created_tests(db, task_id)
+    assert db.execute("SELECT research_id FROM qa.tests WHERE id = %s", (first,)).fetchone() == (newer,)
+    rejected_sha = stored(db, first)[5]
     waiting = run(e2e, task_id, model)
     assert (waiting.status, waiting.step, waiting.test_id) == ("generating", "research", None)
     assert len(model.requests) == 1

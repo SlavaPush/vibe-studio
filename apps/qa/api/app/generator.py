@@ -326,6 +326,12 @@ async def decide(conn, task, test_id, decision, detail):
     if accepted:
         await step_changed(conn, task, "start", "Тест прошёл сверку.")
         return
+    if decision["review_ok"] is False and (await one(conn, """
+        SELECT count(*) AS total FROM qa.tests WHERE task_id = %s AND plan_version = %s AND review_ok = false
+    """, (task.id, task.plan_version)))["total"] == 1:
+        await conn.execute("UPDATE qa.tasks SET test_id = NULL WHERE id = %s", (task.id,))
+        await step_changed(conn, task, "research", "Сверка отклонила тест. Исследование повторяется с причиной отказа.")
+        return
     await conn.execute("""
         UPDATE qa.tasks SET status = 'failed', reason = 'test_rejected', version = version + 1,
                updated_at = clock_timestamp() WHERE id = %s
