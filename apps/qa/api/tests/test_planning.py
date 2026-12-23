@@ -653,11 +653,12 @@ def test_migration_from_research_with_data(postgres):
             admin.execute(f"DROP DATABASE {database} WITH (FORCE)")
 
 
-def waiting_on_lock(db):
+def waiting_on_lock(table):
     with registry.connect("postgres") as conn:
         return conn.execute("""
-            SELECT count(*) FROM pg_stat_activity WHERE usename = 'qa_runner' AND wait_event_type = 'Lock'
-        """).fetchone()[0] > 0
+            SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+            WHERE a.usename = 'qa_runner' AND NOT l.granted AND l.relation = %s::regclass
+        """, (table,)).fetchone()[0] > 0
 
 
 @pytest.mark.parametrize("text,table", [("Однозначный план после обновления вкладки", "qa.plans"),
@@ -669,7 +670,7 @@ def test_crash_after_answer_does_not_resend(user, db, repos, stand, tmp_path, te
         db.execute(f"LOCK TABLE {table} IN SHARE MODE")
         process = run_planner(repos, rules, tmp_path)
         try:
-            wait_for(lambda: waiting_on_lock(db), bool, 15)
+            wait_for(lambda: waiting_on_lock(table), bool, 15)
         finally:
             output = stop(process, signal.SIGKILL)
         assert calls(db, task["id"]) == [("sent", None)], output
@@ -690,7 +691,7 @@ def test_timeout_after_answer_records_call_once(user, db, repos, stand):
     with db.transaction():
         db.execute("LOCK TABLE qa.plans IN SHARE MODE")
         with planning(repos, rules):
-            wait_for(lambda: waiting_on_lock(db), bool, 15)
+            wait_for(lambda: waiting_on_lock("qa.plans"), bool, 15)
             time.sleep(3)
     with planning(repos, rules):
         failed = wait_for(task_of(user, planned["id"]), settled)
@@ -699,7 +700,7 @@ def test_timeout_after_answer_records_call_once(user, db, repos, stand):
     with db.transaction():
         db.execute("LOCK TABLE qa.events IN SHARE MODE")
         with planning(repos, rules):
-            wait_for(lambda: waiting_on_lock(db), bool, 15)
+            wait_for(lambda: waiting_on_lock("qa.events"), bool, 15)
             time.sleep(6)
         assert calls(db, asked["id"]) == [("sent", None)]
     with planning(repos, rules):

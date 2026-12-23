@@ -1,5 +1,6 @@
 import json
 import secrets
+from concurrent.futures import ThreadPoolExecutor, wait
 
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -66,8 +67,12 @@ class Driver(DockerCase):
         self.assertEqual(work.lease.run_id, run)
         details = []
         while work:
-            self.assertTrue(queue.renew(self.queue, work))
-            data = worker.execute(self.conn, work)
+            with ThreadPoolExecutor(1) as pool:
+                future = pool.submit(worker.execute, self.conn, work)
+                while not future.done():
+                    self.assertTrue(queue.renew(self.queue, work))
+                    wait([future], timeout=1)
+            data = future.result()
             details.append((work.scenario, data["result"], [reason["reason"] for reason in data["reasons"]]))
             work = queue.complete(self.queue, work, data)
         for command in (("ps", "-a"), ("volume", "ls"), ("network", "ls")):
