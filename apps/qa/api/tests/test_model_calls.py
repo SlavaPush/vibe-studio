@@ -66,7 +66,7 @@ def first_run(db, user, task_id):
 
 
 PRIMARY_COST = Decimal("0.000262")
-FALLBACK_COST = Decimal("0.001048")
+FALLBACK_COST = Decimal("0.000262")
 THINKING = {"type": "thinking", "thinking": "", "signature": "c2lnbmF0dXJl"}
 REDACTED = {"type": "redacted_thinking", "data": "ZGF0YQ=="}
 REASONING = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "ZW5jcnlwdGVk"}
@@ -138,7 +138,7 @@ def test_success_and_first_report(db, user):
         assert request.headers["anthropic-version"] == "2026-10-21" and "authorization" not in request.headers
         body = json.loads(request.content)
         assert set(body) == {"model", "system", "messages", "max_tokens", "output_config"}
-        assert body["model"] == "claude-sonnet-5-5" and DATA["author"] not in body["system"]
+        assert body["model"] == "claude-sonnet-5-6" and DATA["author"] not in body["system"]
         assert [item["role"] for item in body["messages"]] == ["user"]
         assert json.loads(body["messages"][0]["content"]) == DATA and body["max_tokens"] == 500
         assert body["output_config"] == {"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}}
@@ -147,14 +147,14 @@ def test_success_and_first_report(db, user):
 
     answer, record = call(task, user, send)
     assert answer == {"ok": True}
-    assert record["request_id"] == "req_456" and record["price_version"] == providers.PRICE_VERSION == "2026-12-20"
-    assert (record["provider"], record["model"]) == ("anthropic", "claude-sonnet-5-5")
+    assert record["request_id"] == "req_456" and record["price_version"] == providers.PRICE_VERSION == "2026-12-23"
+    assert (record["provider"], record["model"]) == ("anthropic", "claude-sonnet-5-6")
     assert (record["input_price"], record["cached_price"], record["output_price"]) == (2, Decimal("0.10"), 10)
     assert record["cost_usd"] == PRIMARY_COST and record["cached_tokens"] == 20
     run = first_run(db, user, task)
     assert user.request("GET", run + "/report")["usage"] == {
         "cost_usd": 0.000262, "chat": None, "calls": [{
-            "model": "claude-sonnet-5-5", "input_tokens": 100, "output_tokens": 10,
+            "model": "claude-sonnet-5-6", "input_tokens": 100, "output_tokens": 10,
             "cost_usd": 0.000262, "outcome": "ok",
         }],
     }
@@ -188,6 +188,7 @@ def test_unknown_cost_and_optional_explanation(db, user):
         anthropic('{"ok":1}'), anthropic('{"ok":true,"extra":0}'), anthropic('{"ok":true,"ok":true}'),
         anthropic("не JSON"), anthropic(stop_reason="refusal", content=[]),
         anthropic(stop_reason="max_tokens", content=[THINKING]),
+        anthropic('{"ok":', stop_reason="schema_enforcement_failed"),
     )),
 ])
 def test_invalid_twice(db, user, monkeypatch, provider, response):
@@ -237,7 +238,7 @@ def test_fallback(db, user, response, reason):
             "SELECT client_id::text FROM qa.model_calls WHERE state = 'sent'").fetchone()[0]
         assert set(body) == {"model", "store", "instructions", "input", "max_output_tokens", "reasoning",
                              "prompt_cache_options", "text"}
-        assert body["model"] == "gpt-6.3-astra" and body["store"] is False and body["max_output_tokens"] == 500
+        assert body["model"] == "gpt-6.2-sol" and body["store"] is False and body["max_output_tokens"] == 500
         assert body["reasoning"] == {"effort": "medium"} and body["prompt_cache_options"] == {"mode": "explicit"}
         assert body["text"]["format"] == {"name": "answer", "type": "json_schema", "strict": True, "schema": SCHEMA}
         assert json.loads(body["input"]) == DATA and DATA["author"] not in body["instructions"]
@@ -245,8 +246,8 @@ def test_fallback(db, user, response, reason):
 
     answer, record = call(create(db, user), user, send)
     assert answer == {"ok": True} and record["request_id"] == "req_123"
-    assert (record["provider"], record["model"], record["price_version"]) == ("openai", "gpt-6.3-astra", "2026-12-20")
-    assert (record["input_price"], record["cached_price"], record["output_price"]) == (8, Decimal("0.40"), 40)
+    assert (record["provider"], record["model"], record["price_version"]) == ("openai", "gpt-6.2-sol", "2026-12-23")
+    assert (record["input_price"], record["cached_price"], record["output_price"]) == (2, Decimal("0.10"), 10)
     assert records(db) == [("failed", reason, 0, 0, 0), ("ok", None, 100, 10, FALLBACK_COST)]
 
 

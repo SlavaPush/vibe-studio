@@ -178,7 +178,7 @@ def test_unknown_outcome_is_spent_without_repeat_or_fallback(factory, kind):
     assert len(claude.calls) == 1 and gpt.calls == []
     task = store.get_task(task_id)
     assert (task.usage.model_calls, task.usage.input_tokens, task.usage.cost_usd) == (1, 0, 0)
-    assert calls_of(store, task_id) == [{"role": "developer", "model": "anthropic/claude-sonnet-5-5", "status": "unknown"}]
+    assert calls_of(store, task_id) == [{"role": "developer", "model": "anthropic/claude-sonnet-5-6", "status": "unknown"}]
 
 
 @pytest.mark.parametrize("status", REFUSED_CODES)

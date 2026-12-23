@@ -12,7 +12,7 @@ from referencing import Registry
 from apps.qa.changes.reader import ChangesError
 from app.errors import Error
 
-PRICE_VERSION = "2026-12-20"
+PRICE_VERSION = "2026-12-23"
 TIMEOUT = 180
 EFFORT = "medium"
 ENDPOINTS = {
@@ -44,8 +44,8 @@ class Model:
         return key
 
 
-PRIMARY = Model("anthropic", "claude-sonnet-5-5", Decimal("2"), Decimal("0.10"), Decimal("10"))
-FALLBACK = Model("openai", "gpt-6.3-astra", Decimal("8"), Decimal("0.40"), Decimal("40"))
+PRIMARY = Model("anthropic", "claude-sonnet-5-6", Decimal("2"), Decimal("0.10"), Decimal("10"))
+FALLBACK = Model("openai", "gpt-6.2-sol", Decimal("2"), Decimal("0.10"), Decimal("10"))
 
 
 @dataclass
@@ -164,7 +164,7 @@ def output_text(provider, body):
     if provider == "anthropic":
         if body.get("stop_reason") == "refusal":
             return "refusal", None
-        if body.get("stop_reason") == "max_tokens":
+        if body.get("stop_reason") in ("max_tokens", "schema_enforcement_failed"):
             return "invalid_response", None
         if body.get("stop_reason") != "end_turn":
             return "outcome_unknown", None

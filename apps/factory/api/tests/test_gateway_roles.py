@@ -52,11 +52,11 @@ SPEC = {
 }
 ROUTES = {
     AgentRole.researcher: ("anthropic/claude-haiku-5-5", "openai/gpt-6-luna", "low", 8192),
-    AgentRole.supervisor: ("anthropic/claude-fable-5-1", "openai/gpt-6-astra", "medium", 8192),
-    AgentRole.developer: ("anthropic/claude-sonnet-5-5", "openai/gpt-6.1-sol", "high", 32000),
-    AgentRole.qa: ("anthropic/claude-sonnet-5-5", "openai/gpt-6.1-sol", "medium", 16000),
-    AgentRole.critic: ("anthropic/claude-sonnet-5-5", "openai/gpt-6.1-sol", "medium", 16000),
-    AgentRole.pr_reviewer: ("anthropic/claude-sonnet-5-5", "openai/gpt-6.1-sol", "high", 16000),
+    AgentRole.supervisor: ("anthropic/claude-fable-5-2", "openai/gpt-6.2-sol", "medium", 8192),
+    AgentRole.developer: ("anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "medium", 32000),
+    AgentRole.qa: ("anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "medium", 16000),
+    AgentRole.critic: ("anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "medium", 16000),
+    AgentRole.pr_reviewer: ("anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "medium", 16000),
 }
 SONNET_COST = (120 * 2.00 + 30 * 10.00) / 1_000_000
 SOL_COST = (200 * 2.00 + 40 * 10.00) / 1_000_000
@@ -99,23 +99,23 @@ def test_anthropic_call_uses_effort_schema_and_accounting(setup):
     reply = make().structured(store, task_id, AgentRole.developer, "implement", "SYSTEM", "USER", Turn)
     assert reply.actions[0].path == "web/src/App.tsx"
     [call] = claude.calls
-    assert call["model"] == "claude-sonnet-5-5"
+    assert call["model"] == "claude-sonnet-5-6"
     assert call["max_tokens"] == 32000
     assert call["system"] == "SYSTEM" and call["messages"] == [{"role": "user", "content": "USER"}]
-    assert call["output_config"] == {"effort": "high", "format": {"type": "json_schema", "schema": provider_schema(Turn)}}
+    assert call["output_config"] == {"effort": "medium", "format": {"type": "json_schema", "schema": provider_schema(Turn)}}
     assert call["timeout"] == 300
     task = store.get_task(task_id)
     assert (task.usage.model_calls, task.usage.input_tokens, task.usage.output_tokens) == (1, 120, 30)
     assert raw_cost(store, task_id) == pytest.approx(SONNET_COST)
     assert task.usage.cost_usd == round(SONNET_COST, 4)
-    assert model_events(store, task_id) == ["developer/implement anthropic/claude-sonnet-5-5"]
+    assert model_events(store, task_id) == ["developer/implement anthropic/claude-sonnet-5-6"]
     [event] = [item for item in store.events_after(task_id, 0, 1000) if item.tool == "model"]
     assert event.payload == {
-        "arguments": "developer/implement anthropic/claude-sonnet-5-5",
+        "arguments": "developer/implement anthropic/claude-sonnet-5-6",
         "result": "ok",
         "provider": "anthropic",
-        "model": "claude-sonnet-5-5",
-        "effort": "high",
+        "model": "claude-sonnet-5-6",
+        "effort": "medium",
     }
 
 
@@ -125,7 +125,7 @@ def test_fallback_is_counted_as_separate_call(setup):
     gpt.answer = json.dumps(TURN)
     make().structured(store, task_id, AgentRole.qa, "qa_try", "S", "U", Turn)
     [call] = gpt.calls
-    assert call["model"] == "gpt-6.1-sol"
+    assert call["model"] == "gpt-6.2-sol"
     assert call["reasoning"] == {"effort": "medium"}
     assert call["max_output_tokens"] == 16000
     assert call["text"]["format"]["strict"] is True
@@ -133,11 +133,11 @@ def test_fallback_is_counted_as_separate_call(setup):
     assert store.get_task(task_id).usage.model_calls == 2
     assert raw_cost(store, task_id) == pytest.approx(SOL_COST)
     assert model_events(store, task_id) == [
-        "qa/qa_try anthropic/claude-sonnet-5-5",
-        "qa/qa_try openai/gpt-6.1-sol",
+        "qa/qa_try anthropic/claude-sonnet-5-6",
+        "qa/qa_try openai/gpt-6.2-sol",
     ]
     fallback = [item.payload for item in store.events_after(task_id, 0, 1000) if item.tool == "model"][-1]
-    assert (fallback["provider"], fallback["model"], fallback["effort"]) == ("openai", "gpt-6.1-sol", "medium")
+    assert (fallback["provider"], fallback["model"], fallback["effort"]) == ("openai", "gpt-6.2-sol", "medium")
 
 
 @pytest.mark.parametrize("role", list(ROUTES))
@@ -181,13 +181,12 @@ def test_policy_has_one_role_table_without_profiles_and_ollama():
     prices = {name: capability["price_usd_per_mtok"] for name, capability in models["capabilities"].items()}
     assert prices == {
         "anthropic/claude-haiku-5-5": {"input": 0.10, "output": 0.50},
-        "anthropic/claude-sonnet-5-5": {"input": 2.00, "output": 10.00},
-        "anthropic/claude-fable-5-1": {"input": 10.00, "output": 50.00},
-        "anthropic/claude-opus-5-5": {"input": 4.00, "output": 20.00},
-        "openai/gpt-6-astra": {"input": 10.00, "output": 50.00},
-        "openai/gpt-5.6-sol": {"input": 5.00, "output": 30.00},
+        "anthropic/claude-sonnet-5-6": {"input": 2.00, "output": 10.00},
+        "anthropic/claude-fable-5-2": {"input": 8.00, "output": 40.00},
+        "anthropic/claude-opus-5-6": {"input": 4.00, "output": 20.00},
+        "openai/gpt-6.3-astra": {"input": 8.00, "output": 40.00},
         "openai/gpt-6-luna": {"input": 0.10, "output": 0.50},
-        "openai/gpt-6.1-sol": {"input": 2.00, "output": 10.00},
+        "openai/gpt-6.2-sol": {"input": 2.00, "output": 10.00},
     }
     assert all(capability["price_source"] for capability in models["capabilities"].values())
 
@@ -211,12 +210,12 @@ def test_policy_without_role_or_capability_fails_at_start(tmp_path, factory):
 
 def test_cost_counts_input_and_output_separately(setup, caplog):
     gateway = setup[-1]()
-    assert gateway.cost("anthropic/claude-sonnet-5-5", 1_000_000, 0) == pytest.approx(2.00)
-    assert gateway.cost("anthropic/claude-sonnet-5-5", 0, 1_000_000) == pytest.approx(10.00)
+    assert gateway.cost("anthropic/claude-sonnet-5-6", 1_000_000, 0) == pytest.approx(2.00)
+    assert gateway.cost("anthropic/claude-sonnet-5-6", 0, 1_000_000) == pytest.approx(10.00)
     assert gateway.cost("anthropic/claude-haiku-5-5", 1_000_000, 0) == pytest.approx(0.10)
     assert gateway.cost("anthropic/claude-haiku-5-5", 0, 1_000_000) == pytest.approx(0.50)
     assert gateway.cost("openai/gpt-6-luna", 500_000, 2_000_000) == pytest.approx(0.05 + 1.00)
-    assert gateway.cost("openai/gpt-6.1-sol", 250_000, 100_000) == pytest.approx(0.50 + 1.00)
+    assert gateway.cost("openai/gpt-6.2-sol", 250_000, 100_000) == pytest.approx(0.50 + 1.00)
     with caplog.at_level(logging.WARNING, logger="factory.models"):
         assert gateway.cost("openai/gpt-free", 1000, 1000) == 0.0
     assert "openai/gpt-free has no price" in caplog.text
@@ -225,13 +224,13 @@ def test_cost_counts_input_and_output_separately(setup, caplog):
 def test_model_without_price_adds_tokens_but_not_cost(setup, caplog):
     store, task_id, claude, _, make = setup
     gateway = make()
-    del gateway.models["capabilities"]["anthropic/claude-sonnet-5-5"]["price_usd_per_mtok"]
+    del gateway.models["capabilities"]["anthropic/claude-sonnet-5-6"]["price_usd_per_mtok"]
     claude.answer = json.dumps(TURN)
     with caplog.at_level(logging.WARNING, logger="factory.models"):
         gateway.structured(store, task_id, AgentRole.developer, "implement", "S", "U", Turn)
     task = store.get_task(task_id)
     assert (task.usage.input_tokens, task.usage.output_tokens, raw_cost(store, task_id)) == (120, 30, 0)
-    assert "anthropic/claude-sonnet-5-5 has no price" in caplog.text
+    assert "anthropic/claude-sonnet-5-6 has no price" in caplog.text
 
 
 def test_qa_prompt_requires_mock_module_and_exact_locators():
@@ -367,7 +366,7 @@ def test_valid_second_answer_is_accepted_after_schema_error(setup):
     assert first["system"] == second["system"] == "S"
     assert first["messages"][0]["content"] == "U"
     retry = second["messages"][0]["content"]
-    assert retry.startswith("U\n\nПредыдущий ответ отклонён: anthropic/claude-sonnet-5-5: answer does not match schema")
+    assert retry.startswith("U\n\nПредыдущий ответ отклонён: anthropic/claude-sonnet-5-6: answer does not match schema")
     assert "extra" in retry and retry.endswith("Верни ответ заново строго по схеме.")
     task = store.get_task(task_id)
     assert task.usage.model_calls == 2 and task.usage.output_tokens == 60

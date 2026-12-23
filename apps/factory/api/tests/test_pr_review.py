@@ -26,8 +26,8 @@ def reviews(setup):
 def test_pr_reviewer_routes(setup):
     gateway = setup.gateway
     targets = gateway.targets(AgentRole.pr_reviewer)
-    assert [target.name for target in targets] == ["anthropic/claude-sonnet-5-5", "openai/gpt-6.1-sol"]
-    assert (targets[0].effort, targets[0].max_output_tokens) == ("high", 16000)
+    assert [target.name for target in targets] == ["anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol"]
+    assert (targets[0].effort, targets[0].max_output_tokens) == ("medium", 16000)
 
 
 def test_review_reply_is_checked_by_code():

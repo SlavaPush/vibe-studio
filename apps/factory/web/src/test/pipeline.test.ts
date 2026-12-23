@@ -85,7 +85,7 @@ class Log {
 
   spec(research: boolean): this {
     this.intake().status('queued', 'awaiting_spec_approval').started('supervisor', 'spec')
-    this.model('supervisor', 'spec', 'anthropic/claude-sonnet-5-5').finished('supervisor', 'spec')
+    this.model('supervisor', 'spec', 'anthropic/claude-sonnet-5-6').finished('supervisor', 'spec')
     if (research) {
       this.started('researcher', 'research').model('researcher', 'research_plan', 'anthropic/claude-haiku-5-5', 'low')
       this.tool('researcher', 'fetch_public', 'https://developer.mozilla.org/ru/docs/Web/API/Clipboard')
@@ -98,7 +98,7 @@ class Log {
 
   develop(): this {
     return this.started('developer', 'implement')
-      .model('developer', 'implement', 'anthropic/claude-sonnet-5-5', 'high')
+      .model('developer', 'implement', 'anthropic/claude-sonnet-5-6', 'high')
       .tool('developer', 'read_file', 'apps/chat/web/src/components/chat/ChatThread.tsx')
   }
 
@@ -140,13 +140,13 @@ describe('buildPipeline: агенты', () => {
     const log = new Log().spec(false).develop()
     const { agents, handoffs } = build(log)
     expect(agents.intake).toMatchObject({ state: 'done', model: { provider: 'anthropic', model: 'claude-haiku-5-5', effort: 'low' } })
-    expect(agents.supervisor).toMatchObject({ state: 'done', model: { model: 'claude-sonnet-5-5', effort: 'medium' } })
+    expect(agents.supervisor).toMatchObject({ state: 'done', model: { model: 'claude-sonnet-5-6', effort: 'medium' } })
     expect(agents.researcher.state).toBe('skipped')
     expect(agents.researcher.stateLabel).toBe('не понадобился')
     expect(agents.developer).toMatchObject({
       state: 'working',
       stateLabel: 'работает',
-      model: { provider: 'anthropic', model: 'claude-sonnet-5-5', effort: 'high' },
+      model: { provider: 'anthropic', model: 'claude-sonnet-5-6', effort: 'high' },
       activity: { text: 'читает ', code: 'ChatThread.tsx', title: 'apps/chat/web/src/components/chat/ChatThread.tsx' },
     })
     for (const key of ['qa', 'critic', 'pr_reviewer'] as const) {
@@ -183,19 +183,19 @@ describe('buildPipeline: агенты', () => {
 
   it('QA: несколько обращений к модели и резерв — «пишет тест Playwright», проверка без роли — у QA', () => {
     const log = new Log().spec(false).develop().review()
-    log.model('qa', 'qa_try', 'anthropic/claude-sonnet-5-5').model('qa', 'qa_try', 'anthropic/claude-sonnet-5-5')
-    log.model('qa', 'qa_try', 'openai/gpt-6.1-sol')
+    log.model('qa', 'qa_try', 'anthropic/claude-sonnet-5-6').model('qa', 'qa_try', 'anthropic/claude-sonnet-5-6')
+    log.model('qa', 'qa_try', 'openai/gpt-6.2-sol')
     let pipeline = build(log)
     expect(pipeline.agents.qa).toMatchObject({
       state: 'working',
       activity: { text: 'пишет тест Playwright' },
-      model: { provider: 'openai', model: 'gpt-6.1-sol', effort: 'medium' },
+      model: { provider: 'openai', model: 'gpt-6.2-sol', effort: 'medium' },
     })
     expect(pipeline.agents.critic.activity).toEqual({ text: 'сверяет изменения с требованиями' })
     expect(pipeline.agents.developer.state).toBe('done')
     expect(handoff(pipeline, 'code')?.active).toBe(true)
     log.check(null, 'lint', 0, { commit_sha: HEAD, qa_sha: 'f'.repeat(40) })
-    log.model('critic', 'review', 'anthropic/claude-sonnet-5-5')
+    log.model('critic', 'review', 'anthropic/claude-sonnet-5-6')
     pipeline = build(log)
     expect(pipeline.agents.qa.activity).toEqual({ text: 'проверка ', code: 'lint', tail: ': успешно' })
     expect(pipeline.agents.critic.activity).toEqual({ text: 'обращается к модели' })
@@ -203,9 +203,9 @@ describe('buildPipeline: агенты', () => {
 
   it('старые события модели без новых полей: модель из arguments, без уровня усилий', () => {
     const log = new Log().add('task_created', { title: 'x' }).started('supervisor', 'spec')
-    log.model('supervisor', 'spec', 'anthropic/claude-sonnet-5-5', null)
+    log.model('supervisor', 'spec', 'anthropic/claude-sonnet-5-6', null)
     const { agents } = build(log)
-    expect(agents.supervisor.model).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5-5', effort: null })
+    expect(agents.supervisor.model).toEqual({ provider: 'anthropic', model: 'claude-sonnet-5-6', effort: null })
     expect(agents.intake).toMatchObject({ state: 'done', model: null })
   })
 
@@ -238,12 +238,12 @@ describe('buildPipeline: агенты', () => {
   it('отчёты агенту ревью PR и его вердикт', () => {
     const log = new Log().spec(false).develop().review()
     log.finished('qa', 'qa').finished('critic', 'review').integrate()
-    log.model('pr_reviewer', 'pr_review', 'anthropic/claude-sonnet-5-5', 'high')
+    log.model('pr_reviewer', 'pr_review', 'anthropic/claude-sonnet-5-6', 'high')
     let pipeline = build(log)
     expect(pipeline.agents.pr_reviewer).toMatchObject({
       state: 'working',
       activity: { text: 'проверяет PR' },
-      model: { model: 'claude-sonnet-5-5', effort: 'high' },
+      model: { model: 'claude-sonnet-5-6', effort: 'high' },
     })
     expect(handoff(pipeline, 'reports')?.active).toBe(true)
     expect(stageOf(pipeline.github, 'review').state).toBe('running')
@@ -293,7 +293,7 @@ describe('buildPipeline: агенты', () => {
 describe('buildPipeline: GitHub', () => {
   const approved = () => {
     const log = new Log().spec(false).develop().review().finished('qa', 'qa').finished('critic', 'review').integrate()
-    log.model('pr_reviewer', 'pr_review', 'anthropic/claude-sonnet-5-5', 'high')
+    log.model('pr_reviewer', 'pr_review', 'anthropic/claude-sonnet-5-6', 'high')
     return log.add('pr_review', { review_id: 'prv_1', head_sha: HEAD, verdict: 'approve' }, { role: 'pr_reviewer' })
   }
 
@@ -558,14 +558,14 @@ describe('describeEvent', () => {
       .tool('developer', 'write_file', 'apps/chat/web/src/App.tsx (120 байт)')
       .tool('developer', 'write_file', 'apps/factory/api/app/main.py (5 байт)', 'denied')
       .tool('qa', 'run_check', 'deploy', 'denied')
-      .model('critic', 'review', 'openai/gpt-6.1-sol', 'high')
+      .model('critic', 'review', 'openai/gpt-6.2-sol', 'high')
       .add('checks_status', { head_sha: HEAD, checks: [{ name: 'chat-web', status: 'completed', conclusion: 'success', url: null }] })
       .add('deploy_status', { release_id: 'rel_7', render_status: 'live' })
     expect(log.events.map(describeEvent)).toEqual([
       { text: 'изменяет ', code: 'App.tsx', title: 'apps/chat/web/src/App.tsx' },
       { text: 'изменяет ', code: 'main.py', title: 'apps/factory/api/app/main.py', tail: ' — отказ' },
       { text: 'проверка запрещена политикой' },
-      { text: 'обращается к модели ', code: 'openai/gpt-6.1-sol', tail: ', усилие high' },
+      { text: 'обращается к модели ', code: 'openai/gpt-6.2-sol', tail: ', усилие high' },
       { text: 'Обязательные проверки: 1 из 1 успешно для ', code: HEAD.slice(0, 7) },
       { text: 'Деплой Render: опубликован' },
     ])
@@ -638,14 +638,14 @@ describe('describeEventDetails', () => {
   })
 
   it('обращение к модели: инструмент, аргументы, результат, провайдер, модель, усилие', () => {
-    const log = new Log().model('critic', 'review', 'openai/gpt-6.1-sol', 'high')
+    const log = new Log().model('critic', 'review', 'openai/gpt-6.2-sol', 'high')
     expect(details(log)).toEqual([
       [
         { label: 'Инструмент', value: 'model' },
-        { label: 'Аргументы', value: 'critic/review openai/gpt-6.1-sol' },
+        { label: 'Аргументы', value: 'critic/review openai/gpt-6.2-sol' },
         { label: 'Результат', value: 'успешно' },
         { label: 'Провайдер', value: 'openai' },
-        { label: 'Модель', value: 'gpt-6.1-sol' },
+        { label: 'Модель', value: 'gpt-6.2-sol' },
         { label: 'Усилие', value: 'high' },
       ],
     ])
@@ -753,16 +753,16 @@ describe('currentActivity', () => {
       .model('supervisor', 'spec', 'anthropic/claude-haiku-5-5')
       .finished('supervisor', 'spec')
       .started('developer', 'implement')
-      .model('developer', 'implement', 'anthropic/claude-sonnet-5-5')
-      .model('developer', 'implement', 'anthropic/claude-opus-5-5')
+      .model('developer', 'implement', 'anthropic/claude-sonnet-5-6')
+      .model('developer', 'implement', 'anthropic/claude-opus-5-6')
       .tool('developer', 'read_file', 'src/App.tsx')
-    expect(now(log)?.text).toBe('ждёт ответ anthropic/claude-opus-5-5')
+    expect(now(log)?.text).toBe('ждёт ответ anthropic/claude-opus-5-6')
   })
 
   it('после check_result — идут проверки в Docker, в том числе без активной роли', () => {
-    const qa = new Log().started('qa', 'qa').model('qa', 'qa', 'anthropic/claude-sonnet-5-5').check('qa', 'e2e', 0)
+    const qa = new Log().started('qa', 'qa').model('qa', 'qa', 'anthropic/claude-sonnet-5-6').check('qa', 'e2e', 0)
     expect(now(qa, { ...developing, status: 'reviewing' })).toMatchObject({ title: 'QA: тест QA', text: 'идут проверки в Docker' })
-    const written = new Log().started('qa', 'qa').model('qa', 'qa', 'anthropic/claude-sonnet-5-5')
+    const written = new Log().started('qa', 'qa').model('qa', 'qa', 'anthropic/claude-sonnet-5-6')
     expect(now(written, { ...developing, status: 'reviewing' })?.text).toBe('идут проверки в Docker')
     const verify = new Log().started('developer', 'implement').finished('developer', 'implement')
     expect(now(verify)).toMatchObject({ title: null, text: 'идут проверки в Docker' })
@@ -799,10 +799,10 @@ describe('currentActivity', () => {
     const log = new Log()
       .started('qa', 'qa')
       .started('critic', 'review')
-      .model('critic', 'review', 'openai/gpt-6-astra')
-      .model('qa', 'qa', 'anthropic/claude-sonnet-5-5')
+      .model('critic', 'review', 'openai/gpt-6.3-astra')
+      .model('qa', 'qa', 'anthropic/claude-sonnet-5-6')
       .check(null, 'lint', 0)
-    expect(now(log, reviewing)).toMatchObject({ title: 'Критик: ревью критика', text: 'ждёт ответ openai/gpt-6-astra' })
+    expect(now(log, reviewing)).toMatchObject({ title: 'Критик: ревью критика', text: 'ждёт ответ openai/gpt-6.3-astra' })
     log.finished('critic', 'review')
     expect(now(log, reviewing)).toMatchObject({ title: 'QA: тест QA', text: 'идут проверки в Docker' })
     const pulse = log.events.reduce<TaskPulse | undefined>(nextPulse, undefined)

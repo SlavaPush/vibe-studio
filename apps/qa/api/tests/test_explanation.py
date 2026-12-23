@@ -566,7 +566,7 @@ def test_model_error_keeps_facts_without_retry(user, db, flow_repos, control, mo
     before = report(user, run_id)
     model = Model(answer)
     explain_once(model)
-    assert len(model.requests) == 1 and {request["body"]["model"] for request in model.requests} == {"claude-sonnet-5-5"}
+    assert len(model.requests) == 1 and {request["body"]["model"] for request in model.requests} == {"claude-sonnet-5-6"}
     after = report(user, run_id)
     assert after["explanation"] is None
     assert after["analysis"] == before["analysis"] | {"explanation_state": "failed", "explanation_reason": reason}
@@ -588,7 +588,7 @@ def test_timeout_is_unknown_and_not_repeated(user, db, flow_repos, control, monk
     explain_once(model)
     assert len(model.requests) == 1 and explanation(db, run_id) == ("failed", "outcome_unknown", None)
     usage = report(user, run_id)["usage"]
-    assert usage["calls"][-1] == {"model": "claude-sonnet-5-5", "input_tokens": None, "output_tokens": None,
+    assert usage["calls"][-1] == {"model": "claude-sonnet-5-6", "input_tokens": None, "output_tokens": None,
                                   "cost_usd": None, "outcome": "unknown"}
     assert usage["cost_usd"] is None
     recover()
@@ -610,7 +610,7 @@ def test_disconnect_is_unknown_and_not_repeated(user, db, flow_repos, control, m
         async with await planner.connect(step.dsn) as conn:
             await explain.process(conn, step, await explain.claim(conn, step.mode))
     asyncio.run(main())
-    assert sent == ["claude-sonnet-5-5"] and explanation(db, run_id) == ("failed", "outcome_unknown", None)
+    assert sent == ["claude-sonnet-5-6"] and explanation(db, run_id) == ("failed", "outcome_unknown", None)
     assert calls(db, task_id)[-1] == ("explain", "unknown", "outcome_unknown")
     assert report(user, run_id)["usage"]["cost_usd"] is None
     recover()
