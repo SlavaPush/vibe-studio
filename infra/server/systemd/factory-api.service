@@ -1,0 +1,36 @@
+[Unit]
+Description=Vibe Factory API
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+User=factory
+Group=factory
+WorkingDirectory=/opt/vibe/vibe-studio/apps/factory/api
+Environment=HOME=/var/lib/vibe/factory
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=TRUST_PROXY_HEADERS=true
+Environment=PROXY_HOPS=1
+Environment=FACTORY_DATABASE_URL=sqlite:////var/lib/vibe/factory/factory.sqlite
+Environment=FACTORY_ARTIFACTS_DIR=/var/lib/vibe/factory/artifacts
+Environment=FACTORY_WEB_DIST_DIR=/opt/vibe/vibe-studio/apps/factory/web/dist
+Environment=WORKSPACE_DIR=/var/lib/vibe/factory/workspace
+Environment=GITHUB_APP_PRIVATE_KEY_PATH=/etc/vibe/factory-app.pem
+Environment=FACTORY_SANDBOX_CONTAINERS=1
+Environment=FACTORY_VERIFY_SECONDS=300
+Environment=FACTORY_TASK_TIME_LIMIT_MINUTES=120
+EnvironmentFile=/etc/vibe/factory.env
+ExecStart=/opt/vibe/vibe-studio/apps/factory/api/.venv/bin/python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8001 --no-proxy-headers --timeout-graceful-shutdown 10
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vibe/factory
+
+[Install]
+WantedBy=multi-user.target
