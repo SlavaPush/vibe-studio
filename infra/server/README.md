@@ -114,6 +114,8 @@ sudoedit /etc/vibe/factory.env
 | `factory-app.pem` | Закрытый ключ GitHub App фабрики |
 | `qa-app.pem` | Закрытый ключ GitHub App QA Studio |
 
+В `factory.env` задайте `FACTORY_TRUSTED_GITHUB_LOGINS`: логины GitHub через запятую, чьи слияния PR и прямые push в `main` чата Factory допускает в состав выпуска. При пустом списке Factory останавливает выпуск, если в `main` есть commit, слитый человеком. На сервере с 23.12.2026 задано значение `SlavaPush`. После изменения перезапустите `factory-api` и нажмите «Возобновить выпуск» в панели Factory.
+
 Форма строки подключения:
 
 ```text
