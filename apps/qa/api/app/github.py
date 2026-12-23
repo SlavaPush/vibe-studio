@@ -30,8 +30,9 @@ PASSED = ("success", "neutral", "skipped")
 PERMISSIONS = {"contents": "write", "pull_requests": "write", "checks": "read"}
 SETTINGS = ("QA_GITHUB_APP_ID", "QA_GITHUB_APP_INSTALLATION_ID", "QA_GITHUB_APP_PRIVATE_KEY_PATH")
 REPOSITORY = re.compile(r"https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)(?<!\.git)")
-PUSH_DENIED = re.compile(rb"returned error: 40[134]|Authentication failed|could not read (?:Username|Password)"
-                         rb"|repository '[^']*' not found")
+PUSH_STATUS = re.compile(rb"returned error: ([0-9]{3})")
+PUSH_REFUSED = ((401, re.compile(rb"Authentication failed|could not read (?:Username|Password)")),
+                (404, re.compile(rb"repository '[^']*' not found")))
 
 
 class Rejected(Exception):
@@ -100,27 +101,29 @@ class App:
         self._token = None
         self._expires = 0
         self._paused_until = 0
-        self._pause = PAUSE
+        self._pauses = {}
 
     def _check_pause(self):
         if self._clock() < self._paused_until:
             raise Limited()
+
+    def _limit(self, source, pause=None):
+        if pause is None:
+            pause = self._pauses.get(source, PAUSE)
+            self._pauses[source] = pause * 2
+        self._paused_until = self._clock() + min(max(pause, 1), PAUSE_LIMIT)
+        raise Limited()
 
     def _check_limit(self, response):
         headers = response.headers
         if response.status_code not in (403, 429):
             return
         if headers.get("retry-after", "").isdecimal():
-            pause = int(headers["retry-after"])
-        elif headers.get("x-ratelimit-remaining") == "0" and headers.get("x-ratelimit-reset", "").isdecimal():
-            pause = int(headers["x-ratelimit-reset"]) - self._clock()
-        elif response.status_code == 429 or "rate limit" in response.text.lower():
-            pause = self._pause
-            self._pause *= 2
-        else:
-            return
-        self._paused_until = self._clock() + min(max(pause, 1), PAUSE_LIMIT)
-        raise Limited()
+            self._limit("api", int(headers["retry-after"]))
+        if headers.get("x-ratelimit-remaining") == "0" and headers.get("x-ratelimit-reset", "").isdecimal():
+            self._limit("api", int(headers["x-ratelimit-reset"]) - self._clock())
+        if response.status_code == 429 or "rate limit" in response.text.lower():
+            self._limit("api")
 
     def _request(self, method, path, bearer, params=None, body=None, missing=False):
         self._check_pause()
@@ -139,7 +142,7 @@ class App:
             return None
         if response.status_code >= 300:
             raise Denied(response.status_code)
-        self._pause = PAUSE
+        self._pauses.pop("api", None)
         data = None
         try:
             data = response.json()
@@ -179,7 +182,11 @@ class App:
 
     def on_main(self, sha: str) -> bool:
         data = self._call("GET", f"/compare/{sha}...{MAIN}", {"per_page": 1}, missing=True)
-        return data is not None and data["status"] in ("ahead", "identical")
+        if data is None:
+            if self.branch(MAIN) is None:
+                raise Denied(404)
+            return False
+        return data["status"] in ("ahead", "identical")
 
     def branch(self, name: str) -> str | None:
         data = self._call("GET", f"/git/ref/heads/{name}", missing=True)
@@ -204,11 +211,17 @@ class App:
         if done is None:
             raise Unavailable()
         if done.returncode == 0:
+            self._pauses.pop("git", None)
             return
         if b"rejected]" in done.stdout:
             raise Rejected(422)
-        if PUSH_DENIED.search(done.stderr):
-            raise Denied(403)
+        found = PUSH_STATUS.search(done.stderr)
+        status = int(found[1]) if found else next(
+            (code for code, text in PUSH_REFUSED if text.search(done.stderr)), None)
+        if status == 429:
+            self._limit("git")
+        if status in (401, 403, 404):
+            raise Denied(status)
         raise Unavailable()
 
     def pulls(self, branch: str) -> list[Pull]:

@@ -2,6 +2,7 @@ import asyncio
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -549,6 +550,10 @@ async def step(conn, item, name):
         return await one(conn, PUBLICATION, (current["id"],))
 
 
+def report_refusal(item, action, error):
+    print(f"Публикация {item['id']}: GitHub отклонил {action}, код {error.status}.", file=sys.stderr)
+
+
 async def push(conn, context, item, directory):
     client = context.github
     source = await one(conn, SOURCE, (item["base_sha"], item["run_id"]))
@@ -569,8 +574,8 @@ async def push(conn, context, item, directory):
             return None
         try:
             await write(client.push, Path(directory) / "repository", item["commit_sha"], item["branch"])
-        except github.Rejected:
-            pass
+        except github.Rejected as error:
+            report_refusal(item, "отправку ветки", error)
         if (tip := await tip_of(client, item)) is None:
             await conclude(conn, item, "failed", "github_rejected")
             return None
@@ -607,7 +612,8 @@ async def send(conn, context, item):
         return
     try:
         pull = await write(client.create_pull, item["branch"], github.MAIN, item["pr_title"], item["pr_body"])
-    except github.Rejected:
+    except github.Rejected as error:
+        report_refusal(item, "создание PR", error)
         await refused(conn, context, item)
         return
     except github.Unavailable:
@@ -661,10 +667,7 @@ async def reconcile(conn, context, item):
 async def refresh(conn, context, item):
     if item["pr_status"] not in ("draft", "open") and item["ci_status"] not in (None, "pending"):
         return
-    now = asyncio.get_running_loop().time()
-    if context.refreshed.get(item["id"], 0) > now:
-        return
-    context.refreshed[item["id"]] = now + REFRESH_SECONDS
+    postpone(context, item["id"])
     number = int(item["pr_url"].rsplit("/", 1)[1])
     pull = await read(context.github.pull, number)
     if not isinstance(pull, github.Pull) or pull.number != number or not ours(item, pull):
@@ -688,7 +691,11 @@ async def access_denied(conn, context, publication_id):
     if item["status"] == "requested" and item["step"] != "pull":
         await conclude(conn, item, "failed", "github_rejected")
     else:
-        context.refreshed[publication_id] = asyncio.get_running_loop().time() + REFRESH_SECONDS
+        postpone(context, publication_id)
+
+
+def postpone(context, publication_id):
+    context.refreshed[publication_id] = asyncio.get_running_loop().time() + REFRESH_SECONDS
 
 
 async def process(conn, context, publication_id):
@@ -702,15 +709,19 @@ async def process(conn, context, publication_id):
             item = await check_author(conn, item)
         if context.github is None or context.publishing is None:
             return
+        if context.refreshed.get(publication_id, 0) > asyncio.get_running_loop().time():
+            return
         if item["status"] == "requested":
             await send(conn, context, item)
         elif item["status"] == "unknown":
-            if context.refreshed.get(publication_id, 0) <= asyncio.get_running_loop().time():
-                await reconcile(conn, context, item)
+            await reconcile(conn, context, item)
         elif item["status"] == "opened":
             await refresh(conn, context, item)
     except github.Denied:
         await access_denied(conn, context, publication_id)
+        raise
+    except github.Limited:
+        postpone(context, publication_id)
         raise
     finally:
         if not conn.closed and not conn.broken:

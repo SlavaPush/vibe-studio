@@ -14,7 +14,9 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
-from app import github, publisher
+from apps.qa.changes.reader import CHAT, TESTS
+from app import github, planner, publisher
+from conftest import ORIGIN
 from fake_github import git
 from test_publication_flow import confirmed, context, current, hub, operations, retry, state, work
 from test_publications import TESTS_URL, repos
@@ -64,7 +66,7 @@ class Service:
         if path == TOKEN_PATH:
             claims = jwt.decode(bearer, KEY.public_key(), algorithms=["RS256"], issuer="11",
                                 options={"verify_exp": False, "verify_iat": False})
-            assert claims["iat"] < self.now < claims["exp"] <= self.now + 600
+            assert claims["iat"] == int(self.now) - 60 and self.now < claims["exp"] <= self.now + 600
             self.bodies.append(json.loads(request.content))
             token = f"ghs_secret_{len(self.tokens)}"
             self.tokens.append(token)
@@ -214,7 +216,7 @@ def test_lost_pr_response_gives_no_second_pr(user, db, repos, hub, service, capf
 
 @pytest.mark.parametrize("method,path,status", [
     ("POST", TOKEN_PATH, 401), ("POST", TOKEN_PATH, 403), ("POST", TOKEN_PATH, 404), ("POST", TOKEN_PATH, 422),
-    ("GET", f"{REPO}/pulls", 403), ("POST", f"{REPO}/pulls", 403), ("push", None, 403),
+    ("GET", f"{REPO}/pulls", 403), ("POST", f"{REPO}/pulls", 403), ("push", None, 403), ("push", None, 404),
 ])
 def test_denied_access_ends_attempt_and_allows_retry(user, db, repos, hub, service, capfd, method, path, status):
     task, run_id, preview, publication, _ = confirmed(db, user, repos)
@@ -230,8 +232,9 @@ def test_denied_access_ends_attempt_and_allows_retry(user, db, repos, hub, servi
     work(ctx, 2)
     assert len(service.calls) == sent
     output = "".join(capfd.readouterr())
-    if (method, path) in (("POST", TOKEN_PATH), ("GET", f"{REPO}/pulls")):
-        assert output == f"Публикация {publication['id']}: GitHub отклонил запрос, HTTP {status}.\n"
+    refusal = {"push": f"отправку ветки, код {status}", f"POST {REPO}/pulls": f"создание PR, код {status}"}.get(
+        method if method == "push" else f"{method} {path}", f"запрос, HTTP {status}")
+    assert output == f"Публикация {publication['id']}: GitHub отклонил {refusal}.\n"
     without_secrets(service, output)
     service.push_status = None
     retry(user, publication, version=2)
@@ -254,13 +257,26 @@ def test_denied_reconciliation_keeps_unknown_and_waits(user, db, repos, hub, ser
     assert state(user, publication) == ("opened", None, 3) and len(hub.stored()) == 1
 
 
+def test_refused_pr_with_denied_search_is_reconciled(user, db, repos, hub, service):
+    task, run_id, preview, publication, _ = confirmed(db, user, repos)
+    service.fault("POST", f"{REPO}/pulls", httpx.Response(403, json={"message": "Resource not accessible"}))
+    service.fault("GET", f"{REPO}/pulls", None, httpx.Response(403, json={"message": "Resource not accessible"}))
+    ctx = context(repos, service.app)
+    work(ctx)
+    assert state(user, publication) == ("unknown", None, 2)
+    assert operations(db, publication) == [(1, "pull", None, None, None)]
+    work(ctx)
+    assert state(user, publication) == ("failed", "not_created", 3)
+    assert not hub.stored() and service.count("POST", f"{REPO}/pulls") == 1
+
+
 def test_expired_token_is_replaced(user, db, repos, hub, service):
     task, run_id, preview, publication, _ = confirmed(db, user, repos)
     service.app.branch("main")
     service.valid = set()
     work(context(repos, service.app))
     assert state(user, publication)[0] == "opened" and len(service.tokens) == 2
-    service.now += 3600 - github.TOKEN_MARGIN - 5
+    service.now += 3600 - 300 - 5
     service.app.branch("main")
     assert len(service.tokens) == 2
     service.now += 10
@@ -286,19 +302,30 @@ def limited(kind, now):
     return httpx.Response(403, json={"message": "You have exceeded a secondary rate limit."})
 
 
-@pytest.mark.parametrize("kind,pause", [("retry-after", 90), ("primary", 90), ("secondary", 60)])
-def test_rate_limit_pauses_all_requests(user, db, repos, hub, service, capfd, kind, pause):
+@pytest.mark.parametrize("kind,pause", [("retry-after", 90), ("primary", 90), ("secondary", 60), ("push", 60)])
+def test_rate_limit_pauses_all_requests(user, db, repos, hub, service, monkeypatch, capfd, kind, pause):
     task, run_id, preview, publication, _ = confirmed(db, user, repos)
-    service.fault("GET", f"{REPO}/pulls", limited(kind, service.now))
+    if kind == "push":
+        service.push_status = 429
+    else:
+        service.fault("GET", f"{REPO}/pulls", limited(kind, service.now))
+    builds, build = [], publisher.build
+    monkeypatch.setattr(publisher, "build", lambda *args: builds.append(1) or build(*args))
     ctx = context(repos, service.app)
-    work(ctx)
+    work(ctx, 3)
+    assert len(builds) == 1
+    limit = f"Публикация {publication['id']} отложена: лимит запросов GitHub.\n"
+    assert capfd.readouterr().err == limit
     sent = len(service.calls), len(service.pushes)
     service.now += pause - 5
-    work(ctx, 2)
+    ctx.refreshed.clear()
+    work(ctx)
     assert (len(service.calls), len(service.pushes)) == sent
     assert state(user, publication) == ("requested", None, 1)
-    assert "лимит запросов GitHub" in capfd.readouterr().err
+    assert capfd.readouterr().err == limit
+    service.push_status = None
     service.now += 6
+    ctx.refreshed.clear()
     work(ctx)
     assert state(user, publication) == ("opened", None, 2) and len(hub.stored()) == 1
 
@@ -310,6 +337,7 @@ def test_rate_limit_on_pr_request_is_reconciled(user, db, repos, hub, service):
     work(ctx, 2)
     assert state(user, publication) == ("unknown", None, 2)
     service.now += 91
+    ctx.refreshed.clear()
     work(ctx)
     assert state(user, publication) == ("failed", "not_created", 3)
     assert not hub.stored() and service.count("POST", f"{REPO}/pulls") == 1
@@ -328,6 +356,37 @@ def test_secondary_limit_pause_grows():
             service.app.branch("main")
         service.now += 2
     assert service.app.branch("main") == SHA and service.count("GET", f"{REPO}/git/ref/heads/main") == 3
+
+
+def test_push_limit_pause_grows_despite_api_answers(hub, service, repos):
+    commit = hub.commit("refs/heads/main", "Первый")
+    service.push_status = 429
+    for pause in (60, 120):
+        with pytest.raises(github.Limited):
+            service.app.push(hub.origin, commit, "qa/pub_1")
+        service.now += pause - 1
+        with pytest.raises(github.Limited):
+            service.app.branch("main")
+        service.now += 2
+        assert service.app.branch("main")
+    service.push_status = None
+    service.app.push(hub.origin, commit, "qa/pub_1")
+    assert hub.tip("qa/pub_1") == commit
+
+
+def test_push_passes_token_only_in_environment(hub, service, repos, monkeypatch):
+    calls, run = [], subprocess.run
+
+    def record(args, **options):
+        calls.append((args, options.get("env")))
+        return run(args, **options)
+
+    commit = hub.commit("refs/heads/main", "Первый")
+    monkeypatch.setattr(github.subprocess, "run", record)
+    service.app.push(hub.origin, commit, "qa/pub_1")
+    [(args, env)] = [(args, env) for args, env in calls if "push" in args]
+    without_secrets(service, " ".join(args))
+    assert base64.b64encode(f"x-access-token:{service.tokens[0]}".encode()).decode() in env["GIT_CONFIG_VALUE_0"]
 
 
 def test_push_does_not_overwrite_branch(hub, service, repos):
@@ -359,7 +418,11 @@ def test_ci_with_incomplete_page_is_unavailable():
 
 def test_missing_commit_and_foreign_branches():
     service = Service()
-    service.fault("GET", f"{REPO}/compare/{SHA}...main", httpx.Response(404, json={}))
+    service.fault("GET", f"{REPO}/compare/{SHA}...main", *[httpx.Response(404, json={}) for _ in range(2)])
+    service.fault("GET", f"{REPO}/git/ref/heads/main", httpx.Response(404, json={}))
+    service.answers["/git/ref/heads/main"] = {"object": {"sha": SHA}}
+    with pytest.raises(github.Denied):
+        service.app.on_main(SHA)
     assert service.app.on_main(SHA) is False
     item = {"number": 1, "branch": "qa/pub_1", "base": "main", "head": SHA, "state": "closed", "draft": False,
             "merged": True}
@@ -376,6 +439,30 @@ def test_errors_do_not_contain_secrets(answer):
         service.app.pull(1)
     assert error.value.__cause__ is None and error.value.__context__ is None
     without_secrets(service, "".join(chain(error.value)))
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_planner_passes_client_to_context(tmp_path, repos, monkeypatch, configured):
+    key = tmp_path / "app.pem"
+    key.write_bytes(pem(KEY))
+    paths = repos["repositories"]._paths
+    settings = {"DATABASE_URL": "postgresql://test", "QA_ORIGIN": ORIGIN, "VIBE_CHAT_E2E_URL": TESTS_URL,
+                "VIBE_CHAT_APP_DIR": str(paths[CHAT]), "VIBE_CHAT_E2E_DIR": str(paths[TESTS])}
+    for name in github.SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    if configured:
+        settings |= dict(zip(github.SETTINGS, ("11", "77", str(key))))
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    contexts = []
+
+    async def serve(ctx, stop):
+        contexts.append(ctx)
+
+    monkeypatch.setattr(planner, "serve", serve)
+    monkeypatch.setattr("sys.argv", ["planner"])
+    assert planner.main() == 0
+    assert isinstance(contexts[0].github, github.App) if configured else contexts[0].github is None
 
 
 def test_settings(tmp_path):
