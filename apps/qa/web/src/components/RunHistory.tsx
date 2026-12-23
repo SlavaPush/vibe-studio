@@ -122,12 +122,14 @@ export function OverviewFilters({ data, choose, ...props }: Controls) {
   if (sha) shas.add(sha)
   const versions = Object.fromEntries([...shas].map((value) => [value, shortSha(value)]))
   return (
-    <div className="toolbar" role="group" aria-label="Фильтры обзора и запусков">
-      <Filter {...props} field="env" icon="database" label="Среда"
-        options={{ '': 'Все среды', ...Object.fromEntries(ENVIRONMENTS.map((item) => [item, item])) }} />
-      <Filter {...props} field="sha" icon="branch" label="Наблюдавшаяся сборка" options={{ '': 'Все сборки', ...versions }} />
-      <Filter {...props} field="period" icon="calendar" label="Период" options={periods} />
-      <Reset {...props} focus="period" />
+    <div className="toolbar">
+      <div className="panel filterbar" role="group" aria-label="Фильтры обзора и запусков">
+        <Filter {...props} field="env" icon="database" label="Среда"
+          options={{ '': 'Все среды', ...Object.fromEntries(ENVIRONMENTS.map((item) => [item, item])) }} />
+        <Filter {...props} field="sha" icon="branch" label="Наблюдавшаяся сборка" options={{ '': 'Все сборки', ...versions }} />
+        <Filter {...props} field="period" icon="calendar" label="Период" options={periods} />
+        <Reset {...props} focus="period" />
+      </div>
       <button className="btn" onClick={choose}><Icon name="compare" />Сравнить запуски</button>
     </div>
   )

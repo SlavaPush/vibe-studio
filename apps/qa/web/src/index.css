@@ -82,7 +82,7 @@
 @layer base {
   :root { --pad: 1.5rem; --gap: 1.375rem; --r: .95rem }
   * { @apply border-border; }
-  :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px }
+  :focus-visible { outline: none }
   :disabled { cursor: not-allowed }
   dialog { margin: auto }
   fieldset { min-width: 0 }
@@ -110,11 +110,6 @@
   button { background: none; padding: 0; border: none; text-align: left }
   button,select { cursor: pointer }
   a,button,.rowlink,.select,.records tbody tr { transition: background .14s,color .14s,border-color .14s }
-  a:focus-visible,button:focus-visible,summary:focus-visible,select:focus-visible,pre:focus-visible,textarea:focus-visible {
-    outline: 3px solid var(--focus);
-    outline-offset: 3px;
-    border-radius: .35rem;
-  }
   a:hover { color: var(--brand) }
   .icon { width: 1.125rem; height: 1.125rem; flex-shrink: 0; vertical-align: middle }
   .wrap { width: min(78.5rem, calc(100% - 6rem)); margin-inline: auto }
@@ -328,9 +323,27 @@
   .copyline > div { display: flex; justify-content: space-between; align-items: center; gap: .5rem }
   .copyline code { overflow-wrap: anywhere }
   .copyline + .copyline { margin-top: .4rem }
-  .toolbar { display: grid; grid-template-columns: .83fr 1.18fr 1fr 1fr auto; align-items: end; gap: 1rem; margin-bottom: var(--gap) }
-  .toolbar .textlink,.toolbar .btn,.toolbar select { min-height: 2.5rem }
-  .toolbar .btn { padding-block: .45rem }
+  .toolbar { display: grid; grid-template-columns: minmax(0, 2.22fr) minmax(21.5rem,1fr); align-items: center; gap: var(--gap); margin-bottom: var(--gap) }
+  .filterbar { display: grid; grid-template-columns: .83fr 1.18fr 1fr auto; align-items: end; gap: .8rem; padding: .8rem var(--pad) .9rem }
+  .toolbar .textlink { min-height: 2.25rem }
+  .toolbar .btn { min-height: 2.5rem; padding-block: .45rem; justify-self: end }
+  @supports (appearance: base-select) {
+    select,.select select,::picker(select) { appearance: base-select }
+    select { align-items: center; white-space: nowrap; overflow: hidden }
+    select::picker-icon { content: ""; flex: none; width: .45rem; height: .45rem; margin: 0 .3rem .2rem auto; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; rotate: 45deg }
+    .select select::picker-icon { display: none }
+    select:open { border-color: var(--brand) }
+    .select > .icon:last-child { transition: rotate .14s }
+    .select:has(select:open) > .icon:last-child { rotate: 180deg }
+    ::picker(select) { margin-block: .3rem; padding: .3rem; max-width: min(34rem, calc(100vw - 1.5rem)); border: 1px solid var(--line); border-radius: .7rem; background: var(--paper); color: var(--body); box-shadow: 0 10px 30px #0b173d24; opacity: 0; transition: opacity .14s, overlay .14s allow-discrete, display .14s allow-discrete }
+    ::picker(select):popover-open { opacity: 1 }
+    @starting-style { ::picker(select):popover-open { opacity: 0 } }
+    option { gap: .6rem; min-height: 2.1rem; padding: .4rem .6rem; border-radius: .45rem; font-size: .86rem; font-weight: 500; white-space: normal; overflow-wrap: anywhere; cursor: pointer }
+    option:hover,option:focus-visible { background: var(--shade); outline: none }
+    option:checked { background: var(--accent); color: var(--brand); font-weight: 600 }
+    option:disabled { color: var(--muted); background: none; cursor: not-allowed }
+    option::checkmark { order: 1; margin-left: auto }
+  }
   .readiness { grid-area: readiness; display: flex; flex-direction: column; container-type: inline-size; scroll-margin-block: 1rem }
   .readiness:has(.segments) { justify-content: space-between }
   .readiness > .meta,.readiness .unavailable > .meta { margin-top: .45rem }
@@ -444,7 +457,8 @@
     :root { --pad: 1.22rem; --gap: 1.12rem }
     .wrap { width: calc(100% - 3rem) }
     .board { grid-template-columns: minmax(0,1fr) 20rem }
-    .toolbar { gap: .67rem }
+    .toolbar { grid-template-columns: minmax(0,1fr) 20rem }
+    .filterbar { gap: .67rem }
     .records th,.records td { padding-inline: .4rem }
     .env { gap: .57rem }
     .filters { gap: .4rem }
@@ -452,7 +466,8 @@
   @media(max-width: 67rem) {
     .board:not(.detail) { grid-template-columns: minmax(0,1fr); grid-template-areas: "readiness" "context" "focus" "listing" "side" }
     .context:has(.sample) { grid-template-columns: repeat(2,minmax(0,1fr)) }
-    .toolbar { grid-template-columns: repeat(3,minmax(0,1fr)) auto }
+    .toolbar { grid-template-columns: minmax(0,1fr) auto }
+    .filterbar { grid-template-columns: repeat(3,minmax(0,1fr)) }
     .toolbar .textlink { display: none }
     .side .queue { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1.25rem }
     .side .queue li { padding-bottom: 0 }
@@ -480,7 +495,9 @@
     :root { --pad: 1.05rem; --gap: 1rem; --r: .84rem }
     .context:has(.sample),.pair { grid-template-columns: minmax(0,1fr) }
     .textlink.jump { display: flex; text-align: left; padding: .55rem .75rem; background: var(--accent) }
-    .toolbar { grid-template-columns: .86fr 1.14fr; gap: .47rem .7rem }
+    .toolbar { grid-template-columns: minmax(0,1fr); gap: .6rem }
+    .filterbar { grid-template-columns: .86fr 1.14fr; gap: .47rem .7rem }
+    .filterbar .control:nth-child(3) { grid-column: 1/-1 }
     .toolbar .btn { width: 100%; font-size: .83rem; gap: .4rem; padding-inline: .52rem }
     .toolbar .btn,.toolbar select,.changes button,.segments button { min-height: 2.75rem }
     .toolbar .btn .icon { width: 1rem }
@@ -606,7 +623,7 @@
     .stamp { font-size: .8rem }
     .caption { font-size: .78rem; line-height: 1.32 }
     .runs .filters { gap: .5rem .42rem }
-    .toolbar { grid-template-columns: repeat(2,minmax(0,1fr)) }
+    .filterbar { grid-template-columns: repeat(2,minmax(0,1fr)) }
     .toolbar .btn .icon { display: none }
     .outcomes button { font-size: .795rem; padding: .32rem .38rem }
     .topline .btn { margin-top: .3rem }

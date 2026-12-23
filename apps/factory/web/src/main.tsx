@@ -5,6 +5,9 @@ import App from './App.tsx'
 import { initTheme } from './theme.ts'
 
 initTheme()
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab') event.preventDefault()
+})
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

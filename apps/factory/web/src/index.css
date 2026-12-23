@@ -63,7 +63,7 @@
   --destructive: var(--red);
   --border: var(--line);
   --input: var(--outline);
-  --ring: var(--focus);
+  --ring: var(--outline);
   color-scheme: light;
   --canvas: #f5f7fb;
   --paper: #fff;
@@ -356,12 +356,7 @@ aside .textlink + .textlink { margin-top: .3rem }
 [data-slot="tabs-trigger"][data-state="inactive"] { color: var(--muted-foreground) }
 [data-slot="badge"] { max-width: 100%; height: auto; white-space: normal }
 [data-slot="badge"][data-variant="destructive"] { color: var(--red); background: var(--red-bg) }
-:where(a,button,summary,input,select,textarea,pre,h1[tabindex],h2[tabindex],h3[tabindex],#task-decision,.release-status):focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 3px;
-  border-radius: .35rem;
-}
-:where(#content):focus { outline: none }
+:focus,:focus-visible { outline: none !important; --tw-ring-shadow: 0 0 #0000 !important }
 @media (pointer: coarse) {
   .theme button { width: 2.75rem; height: 2.75rem }
 }
