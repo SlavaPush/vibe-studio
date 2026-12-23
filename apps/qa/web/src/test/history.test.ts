@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Run } from '@/api/types'
-import { buildFromPath, buildPath, comparisonFromPath, comparisonPath, defaultFilters, range, runSelection } from '@/lib/history'
+import type { Overview, Run, Task } from '@/api/types'
+import { buildFromPath, buildPath, comparisonFromPath, comparisonPath, defaultFilters, range, runSelection, taskTitle } from '@/lib/history'
 import { example } from '@/test/fake-api'
 
 describe('границы истории в UTC', () => {
@@ -24,6 +24,18 @@ describe('границы истории в UTC', () => {
     expect(runSelection(entries, defaultFilters, midnight - 1).shown).toEqual(entries.slice(3, 5))
     expect(runSelection(entries, defaultFilters, midnight).shown).toEqual([entries[5]])
     expect(range(midnight - 1, midnight)).toMatch(/2026, 23:59.*2027, 00:00 UTC/)
+  })
+})
+
+describe('название задачи с сохранёнными сценариями', () => {
+  const overview = example<Overview>('Overview')
+
+  it.each([
+    [['smoke'], 'Экран входа, API и версия'], [['login'], 'login'],
+    [['auth-session', 'login'], 'Набор: 2 сценария'],
+    [['auth-session', 'conversation-isolation', 'login', 'model-catalog', 'model-session-boundary'], 'Набор: 5 сценариев'],
+  ])('%s', (scenario_ids, title) => {
+    expect(taskTitle({ ...example<Task>('Task'), scenario_ids }, overview)).toBe(title)
   })
 })
 

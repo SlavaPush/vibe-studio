@@ -36,6 +36,7 @@ import {
   type ConfirmPublication,
   type CreateSavedTask,
   type EnvironmentState,
+  type LatestResult,
   type Overview,
   type Participant,
   type Preview,
@@ -43,6 +44,7 @@ import {
   type QaEvent,
   type RepeatRun,
   type Run,
+  type SavedScenario,
   type StageRequest,
   type Target,
   type Task,
@@ -57,7 +59,7 @@ const PARTICIPANT: Keys<Participant> = { ...ACTOR, expires_at: true }
 const TARGET: Keys<Target> = { environment: true, version_no: true, commit_sha: true, base_sha: true, release_ref: true }
 const TASK: Keys<Task> = {
   id: true, author: true, created_at: true, updated_at: true, version: true, kind: true, text: true,
-  scenario_id: true, target: true, mode: true, status: true, step: true, question: true, reason: true,
+  scenario_ids: true, target: true, mode: true, status: true, step: true, question: true, reason: true,
   plan_version: true, test_id: true, first_run_id: true, cancel: true, history: true,
 }
 const RUN: Keys<Run> = {
@@ -74,6 +76,10 @@ const OVERVIEW: Keys<Overview> = {
   last_event_id: true, environments: true, runner: true, queue: true, stage_holder: true, saved: true, examples: true,
   comparison: true, coverage: true, limits: true,
 }
+const SAVED: Keys<SavedScenario> = {
+  scenario_id: true, title: true, test_sha: true, file_sha256: true, checks: true, latest: true,
+}
+const LATEST: Keys<LatestResult> = { environment: true, task_id: true, run_id: true, finished_at: true, result: true }
 const EVENT: Keys<QaEvent> = {
   event_id: true, seq: true, task_id: true, at: true, type: true, object_id: true, status: true, actor: true, detail: true,
 }
@@ -98,7 +104,7 @@ const REPORT: Keys<Report> = {
 }
 const API_ERROR: Keys<ApiError> = { code: true, message: true, retryable: true, operation_id: true }
 const KEYED = { idempotency_key: true }
-const CREATE_SAVED: Keys<CreateSavedTask> = { kind: true, environment: true, version_no: true, scenario_id: true, test_sha: true }
+const CREATE_SAVED: Keys<CreateSavedTask> = { kind: true, environment: true, version_no: true, scenario_ids: true, test_sha: true }
 const REPEAT: Keys<RepeatRun> = { expected_version: true, environment: true, version_no: true }
 const CANCEL: Keys<CancelRun> = { expected_version: true }
 const PREVIEW: Keys<Preview> = {
@@ -167,6 +173,14 @@ describe('типы панели и примеры contracts/api.md', () => {
         expectKeys(item, REQUEST)
         expect(QUEUE_KINDS).toContain(item.kind)
       }
+      for (const item of overview.saved) expectKeys(item, SAVED)
+    }
+    const latest = all('LatestResult') as LatestResult[]
+    expect(latest.length).toBeGreaterThan(0)
+    for (const item of latest) {
+      expectKeys(item, LATEST)
+      expect(ENVIRONMENTS).toContain(item.environment)
+      expect(SCENARIO_RESULTS).toContain(item.result)
     }
   })
 

@@ -65,7 +65,7 @@ def stored(db, run_id):
 
 
 def endpoint(user, scenario="smoke"):
-    return "/api/runs/" + user.create(scenario_id=scenario)["first_run_id"]
+    return "/api/runs/" + user.create(scenario_ids=[scenario])["first_run_id"]
 
 
 def lookup(user, base, kind):

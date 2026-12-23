@@ -11,7 +11,10 @@ from app.schemas import EnvironmentStatus, Overview, Preview, Publication, Repor
 
 TASKS = """
     SELECT t.id, jsonb_build_object('id', t.author_id, 'display_name', t.author_name) AS author,
-           t.created_at, t.updated_at, t.version, t.kind, t.text, t.scenario_id, t.target,
+           t.created_at, t.updated_at, t.version, t.kind, t.text, t.target,
+           CASE WHEN t.kind = 'saved' THEN ARRAY(
+               SELECT s.scenario_id FROM qa.tests s WHERE s.task_id = t.id ORDER BY s.scenario_id
+           ) END AS scenario_ids,
            t.mode, t.status, t.step, t.question, t.reason, t.plan_version, t.test_id,
            t.first_run_id, t.history, c.actor, c.at, c.reason AS cancel_reason
     FROM qa.tasks t LEFT JOIN qa.cancellations c ON c.task_id = t.id
@@ -141,6 +144,25 @@ COVERAGE = """
                       WHERE t.status = 'verified' AND t.scenario_id = s.id AND p.test_sha = c.catalog_sha)
     )) FROM qa.catalog c LIMIT 1
 """
+LATEST = """
+    SELECT jsonb_build_object(
+        'environment', e.environment, 'task_id', r.task_id, 'run_id', r.id, 'finished_at', r.finished_at,
+        'attempts', ARRAY(
+            SELECT jsonb_build_object('status', a.status, 'number', a.number, 'result', a.result, 'reasons', a.reasons,
+                                      'category', a.category, 'assertion_id', a.assertion_id, 'omission', a.omission)
+            FROM qa.attempts a WHERE a.run_id = r.id AND a.scenario_id = v.scenario_id
+        ))
+    FROM (VALUES ('stage'), ('prod')) AS e(environment) CROSS JOIN LATERAL (
+        SELECT r.id, r.task_id, r.finished_at
+        FROM qa.runs r JOIN qa.plans p ON p.task_id = r.task_id AND p.version = r.plan_version
+        JOIN qa.tests t ON t.id = r.test_id
+        WHERE r.status = 'finished' AND r.finished_at IS NOT NULL AND r.target->>'environment' = e.environment
+          AND p.checks @> jsonb_build_array(jsonb_build_object(
+              'scenario_id', v.scenario_id, 'selection', 'required', 'has_test', true))
+          AND (t.content IS NULL OR t.scenario_id <> v.scenario_id)
+        ORDER BY r.finished_at DESC, r.id DESC LIMIT 1
+    ) r ORDER BY e.environment DESC
+"""
 EXAMPLES = [
     {"text": "Проверь сохранение модели", "environment": "prod"},
     {"text": "После обновления вкладки должна остаться выбранная текстовая модель.", "environment": "prod"},
@@ -163,7 +185,8 @@ async def overview(conn, participant_id):
                 SELECT requested_at, kind, object_id, initiator, 'stage'
                 FROM stage WHERE kind <> 'run' AND state = 'waiting'
             ), saved AS (
-                SELECT scenario_id, title, test_sha, file_sha256, checks FROM qa.saved_scenarios ORDER BY scenario_id
+                SELECT scenario_id, title, test_sha, file_sha256, checks, ARRAY({LATEST}) AS latest
+                FROM qa.saved_scenarios v ORDER BY scenario_id
             )
             SELECT (SELECT coalesce(max(event_id), 0) FROM qa.events) AS last_event_id,
                    ({COVERAGE}) AS coverage,
@@ -185,6 +208,9 @@ async def overview(conn, participant_id):
             FROM qa.runner, qa.task_quota(%s, statement_timestamp()) q, ({CHAT_QUOTA}) c
             LIMIT 1
         """, (os.getenv("QA_COMPARISON_RUN_ID"), participant_id, participant_id))
+    for saved in row["saved"]:
+        for item in saved["latest"]:
+            item["result"] = verdict.scenario_result(saved["scenario_id"], item.pop("attempts"), finished=True)["result"]
     return Overview(
         last_event_id=row["last_event_id"], environments=[environment_status(env) for env in row["environments"]],
         runner=row["runner"], queue=row["queue"], stage_holder=row["stage_holder"], saved=row["saved"],

@@ -37,8 +37,17 @@ class Selection(Action):
 
 class SavedTask(Selection):
     kind: Literal["saved"]
-    scenario_id: Scenario
+    scenario_ids: list[Scenario] = Field(min_length=1)
     test_sha: Sha
+
+    @field_validator("scenario_ids")
+    @classmethod
+    def allowed_set(cls, scenario_ids):
+        if len(set(scenario_ids)) != len(scenario_ids):
+            raise ValueError("Сценарии набора не должны повторяться.")
+        if "chat-reply" in scenario_ids and set(scenario_ids) - {"smoke", "chat-reply"}:
+            raise ValueError("Сценарий chat-reply запускается отдельно от набора.")
+        return scenario_ids
 
 
 class TextTask(Selection):
@@ -127,7 +136,7 @@ class Task(Model):
     version: PositiveInt
     kind: Literal["saved", "text"]
     text: Text | None
-    scenario_id: Scenario | None
+    scenario_ids: list[Scenario] | None
     target: Target
     mode: Literal["none", "live", "mock"]
     status: Literal["planning", "needs_input", "awaiting_approval", "generating", "ready", "failed", "cancelled"]
@@ -273,9 +282,12 @@ class Attempt(Model):
     steps: list[str]
 
 
+ScenarioOutcome = Literal["passed", "failed", "blocked", "stale", "skipped", "missing"]
+
+
 class ScenarioResult(Model):
     scenario_id: Scenario
-    result: Literal["passed", "failed", "blocked", "stale", "skipped", "missing"]
+    result: ScenarioOutcome
     category: Literal["product", "test", "environment", "unknown"] | None
     flaky: bool
     reasons: list[str]
@@ -402,11 +414,20 @@ class Holder(QueueItem):
     waiting_for: None
 
 
+class LatestResult(Model):
+    environment: Environment
+    task_id: TaskId
+    run_id: RunId
+    finished_at: AwareDatetime = Field(strict=False)
+    result: ScenarioOutcome
+
+
 class Saved(Checks):
     scenario_id: Scenario
     title: str
     test_sha: Sha
     file_sha256: Digest
+    latest: list[LatestResult]
 
 
 class Example(Model):

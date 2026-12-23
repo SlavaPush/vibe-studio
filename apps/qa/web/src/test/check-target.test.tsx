@@ -28,18 +28,17 @@ async function open() {
   render(<App />)
   await context.user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
   const text = within(screen.getByRole('region', { name: 'Новая задача по тексту' }))
-  const saved = within(screen.getByRole('region', { name: 'Запустить сохранённый сценарий' }))
-  return { ...context, text, saved }
+  const saved = within(screen.getByRole('region', { name: 'Сценарии' }))
+  const launch = () => saved.getByRole('button', { name: 'Запустить все' })
+  return { ...context, text, saved, launch }
 }
 
 describe('цель проверки', () => {
   it.each(['черновик', 'запрос без ответа'])('сохраняет %s при возврате с неверной ссылки на сборку', async (state) => {
     window.location.hash = buildPath('b'.repeat(40))
-    const { api, overview, user, text, saved } = await open()
+    const { api, overview, user, text } = await open()
     await user.selectOptions(text.getByLabelText('Среда задачи'), 'stage')
     await user.type(text.getByLabelText('Текст задачи'), 'Проверить модель')
-    await user.selectOptions(saved.getByLabelText('Среда сценария'), 'prod')
-    await user.selectOptions(saved.getByLabelText('Сценарий'), 'smoke')
     const sent = state === 'запрос без ответа'
     if (sent) {
       api.on(submit, () => { throw new TypeError('Failed to fetch') })
@@ -59,11 +58,9 @@ describe('цель проверки', () => {
     await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
     expect(screen.getByLabelText('Текст задачи')).toHaveValue('Проверить модель')
     expect(screen.getByLabelText('Среда задачи')).toHaveValue('stage')
-    expect(screen.getByLabelText('Среда сценария')).toHaveValue('prod')
-    expect(screen.getByLabelText('Сценарий')).toHaveValue('smoke')
     expect(text.getByText('Сейчас').parentElement).toHaveTextContent('stage · версия 3')
     expect(screen.getByRole('button', { name: 'Поставить задачу' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Запустить проверку' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Запустить все' })).toBeEnabled()
     if (sent) {
       expect(screen.getByText('В запросе').parentElement).toHaveTextContent('stage · версия 2')
       expect(screen.getByLabelText('Текст задачи')).toBeDisabled()
@@ -83,8 +80,7 @@ describe('цель проверки', () => {
     const button = text.getByRole('button', { name: 'Поставить задачу' })
     const stage = overview.environments[0]
     await user.selectOptions(text.getByLabelText('Среда задачи'), 'stage')
-    await user.selectOptions(saved.getByLabelText('Среда сценария'), 'prod')
-    await user.selectOptions(saved.getByLabelText('Сценарий'), 'smoke')
+    await user.selectOptions(saved.getByLabelText('Среда сценариев'), 'prod')
     await user.type(field, 'Проверить модель')
     stage.target!.version_no++
     await poll()
@@ -117,11 +113,10 @@ describe('цель проверки', () => {
   })
 
   it('смена среды и выбор образца не принимают новую редакцию сохранённого теста', async () => {
-    const { api, overview, user, text, saved } = await open()
-    const field = saved.getByLabelText('Среда сценария')
-    const button = saved.getByRole('button', { name: 'Запустить проверку' })
-    await user.selectOptions(field, 'stage')
-    await user.selectOptions(saved.getByLabelText('Сценарий'), 'smoke')
+    const { api, overview, user, text, saved, launch } = await open()
+    const field = saved.getByLabelText('Среда сценариев')
+    const button = launch()
+    expect(field).toHaveValue('stage')
     const sha = overview.saved[0].test_sha
     overview.saved[0].test_sha = 'c'.repeat(39) + 'b'
     await poll()
@@ -132,63 +127,59 @@ describe('цель проверки', () => {
     expect(saved.getByRole('alert')).toHaveTextContent(overview.saved[0].test_sha)
     await user.selectOptions(field, 'prod')
     expect(button).toBeDisabled()
-    fireEvent.submit(button.closest('form')!)
+    await user.click(button)
     expect(api.count(submit)).toBe(0)
     await user.click(saved.getByRole('button', { name: accept }))
+    expect(saved.getByRole('heading', { name: 'Сценарии' })).toHaveFocus()
     overview.saved[0].test_sha = 'a'.repeat(40)
     await poll()
     expect(button).toBeDisabled()
     await user.click(saved.getByRole('button', { name: accept }))
     await user.click(button)
     expect(api.bodies(submit)).toEqual([expect.objectContaining({
-      kind: 'saved', environment: 'prod', version_no: 1, scenario_id: 'smoke', test_sha: overview.saved[0].test_sha,
+      kind: 'saved', environment: 'prod', version_no: 1, scenario_ids: ['smoke'], test_sha: overview.saved[0].test_sha,
     })])
   })
 
-  it('при потере среды, сценария и связи снимает подтверждение, сохраняет выбор и текст', async () => {
-    const { api, overview, user, text, saved } = await open()
-    const button = saved.getByRole('button', { name: 'Запустить проверку' })
+  it('при потере среды, сценариев и связи снимает подтверждение, сохраняет текст', async () => {
+    const { api, overview, user, text, saved, launch } = await open()
     await user.selectOptions(text.getByLabelText('Среда задачи'), 'stage')
     await user.type(text.getByLabelText('Текст задачи'), 'Черновик')
-    await user.selectOptions(saved.getByLabelText('Среда сценария'), 'stage')
-    await user.selectOptions(saved.getByLabelText('Сценарий'), 'smoke')
     const [stage] = overview.environments.splice(0, 1)
     const [scenario] = overview.saved.splice(0, 1)
     await poll()
     expect(text.getByRole('alert')).toHaveTextContent('сборка недоступна')
-    expect(saved.getByRole('alert')).toHaveTextContent('тест недоступен')
-    expect(saved.queryByRole('button', { name: accept })).toBeNull()
-    expect(button).toBeDisabled()
+    expect(saved.getByRole('alert')).toHaveTextContent('тесты недоступны')
+    expect(saved.getByText('Сохранённых сценариев нет.')).toBeVisible()
+    expect(saved.queryByRole('button')).toBeNull()
     overview.environments.unshift(stage)
     overview.saved.push(scenario)
     await poll()
-    expect(button).toBeDisabled()
+    expect(launch()).toBeDisabled()
     await user.click(saved.getByRole('button', { name: accept }))
-    expect(button).toBeEnabled()
+    expect(launch()).toBeEnabled()
     stage.status = 'unavailable'
     await poll()
-    expect(button).toBeDisabled()
+    expect(launch()).toBeDisabled()
     expect(saved.queryByRole('button', { name: accept })).toBeNull()
     stage.status = 'ready'
     await poll()
     await user.click(saved.getByRole('button', { name: accept }))
     api.on('GET /api/overview', () => apiError(503, 'access_unavailable', 'Нет данных'))
     await poll()
-    expect(button).toBeDisabled()
+    expect(launch()).toBeDisabled()
     api.on('GET /api/overview', overview)
     await poll()
-    expect(button).toBeDisabled()
+    expect(launch()).toBeEnabled()
+    expect(text.getByRole('button', { name: 'Поставить задачу' })).toBeDisabled()
     expect(text.getByLabelText('Текст задачи')).toHaveValue('Черновик')
-    expect(saved.getByLabelText('Сценарий')).toHaveValue('smoke')
     expect(api.count(submit)).toBe(0)
   })
 
   it('при потерянном ответе повторяет исходное тело с тем же ключом после смены теста', async () => {
-    const { api, overview, user, saved } = await open()
+    const { api, overview, user, saved, launch } = await open()
     api.on(submit, () => { throw new TypeError('Failed to fetch') })
-    await user.selectOptions(saved.getByLabelText('Среда сценария'), 'stage')
-    await user.selectOptions(saved.getByLabelText('Сценарий'), 'smoke')
-    await user.click(saved.getByRole('button', { name: 'Запустить проверку' }))
+    await user.click(launch())
     const retry = await saved.findByRole('button', { name: 'Повторить запрос' })
     const [body] = api.bodies(submit)
     overview.saved = []

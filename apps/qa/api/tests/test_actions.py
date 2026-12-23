@@ -3,12 +3,14 @@ import secrets
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
+import pytest
+
 from access.tests import test_registry as registry
 from app import actions
 from conftest import DEMO_SHA, FILE_SHA, STAGE_SHA, TEST_SHA, add_scenario
 
 CREATE = {
-    "kind": "saved", "scenario_id": "smoke", "environment": "stage",
+    "kind": "saved", "scenario_ids": ["smoke"], "environment": "stage",
     "test_sha": TEST_SHA, "version_no": 2, "idempotency_key": "create-smoke",
 }
 CANCEL = {"expected_version": 1, "idempotency_key": "cancel-run"}
@@ -289,7 +291,7 @@ def test_environment_and_catalog(user, db):
     assert environments()["stage"] == "mismatch"
     user.request("POST", "/api/tasks", CREATE, status=409, error="environment_unavailable")
     db.execute("UPDATE qa.measurements SET commit_sha = %s WHERE environment = 'stage'", (STAGE_SHA,))
-    for changes in ({"version_no": 1}, {"test_sha": DEMO_SHA}, {"scenario_id": "missing"}):
+    for changes in ({"version_no": 1}, {"test_sha": DEMO_SHA}, {"scenario_ids": ["missing"]}):
         user.request("POST", "/api/tasks", CREATE | changes, status=409, error="version_mismatch")
     assert user.request("GET", "/api/tasks") == []
     user.request("POST", "/api/tasks", CREATE, status=201)
@@ -297,9 +299,64 @@ def test_environment_and_catalog(user, db):
     assert environments()["stage"] == "unavailable"
 
 
+@pytest.mark.parametrize("requested,stored", [
+    (["login"], ["login"]),
+    (["login", "smoke"], ["login"]),
+    (["model-catalog", "login"], ["login", "model-catalog"]),
+    (["smoke", "model-catalog", "auth-session", "login"], ["auth-session", "login", "model-catalog"]),
+])
+def test_scenario_set_creates_one_run(user, db, requested, stored):
+    for scenario in ("auth-session", "login", "model-catalog"):
+        add_scenario(db, scenario)
+        db.execute("""
+            UPDATE qa.saved_scenarios SET criteria = jsonb_set(criteria, '{0,id}', to_jsonb(scenario_id)),
+                                          file_sha256 = encode(sha256(scenario_id::bytea), 'hex')
+            WHERE scenario_id = %s
+        """, (scenario,))
+    task = user.create(scenario_ids=requested)
+    assert task["scenario_ids"] == stored
+    path = "/api/tasks/" + task["id"]
+    assert user.request("GET", path) == task and user.request("GET", "/api/tasks") == [task]
+    plan, = user.request("GET", path + "/plans")
+    assert sorted(item["scenario_id"] for item in plan["checks"]) == sorted(["smoke", *stored])
+    assert {item["selection"] for item in plan["checks"]} == {"required"}
+    assert sorted(plan["blocks_if_missing"]) == sorted(["smoke", *stored])
+    assert [item["id"] for item in plan["criteria"]] == stored
+    tests = user.request("GET", path + "/tests")
+    assert sorted(item["scenario_id"] for item in tests) == stored
+    files = dict(db.execute("SELECT scenario_id, file_sha256 FROM qa.saved_scenarios").fetchall())
+    assert all(item["status"] == "verified" and item["file_sha256"] == files[item["scenario_id"]] for item in tests)
+    run, = user.request("GET", "/api/runs")
+    first = next(item for item in tests if item["scenario_id"] == stored[0])
+    assert run["id"] == task["first_run_id"] and run["test_id"] == task["test_id"] == first["id"]
+    assert db.execute("SELECT type FROM qa.events ORDER BY event_id").fetchall() == [
+        ("task_created",), ("plan_changed",), *[("test_changed",)] * len(stored), ("run_created",),
+    ]
+    user.request("POST", f"/api/runs/{run['id']}/cancel", CANCEL)
+    repeated = user.request("POST", f"/api/runs/{run['id']}/repeat", REPEAT, status=201)
+    assert repeated["task_id"] == task["id"] and repeated["plan_version"] == run["plan_version"]
+
+
+def test_scenario_set_is_rejected_as_a_whole(user, db):
+    for scenario in ("chat-reply", "login", "model-catalog"):
+        add_scenario(db, scenario)
+    scenario_ids = {"scenario_ids": ["smoke", "login", "model-catalog"]}
+    db.execute("UPDATE qa.saved_scenarios SET test_sha = %s WHERE scenario_id = 'model-catalog'", (DEMO_SHA,))
+    for changes in (scenario_ids, {"scenario_ids": ["login", "missing"]}):
+        user.request("POST", "/api/tasks", CREATE | changes, status=409, error="version_mismatch")
+    db.execute("UPDATE qa.saved_scenarios SET test_sha = %s", (TEST_SHA,))
+    user.request("POST", "/api/tasks", CREATE | scenario_ids | {"version_no": 1}, status=409, error="version_mismatch")
+    user.request("POST", "/api/tasks", CREATE | {"scenario_ids": ["chat-reply", "login"]},
+                 status=422, error="validation_error")
+    db.execute("DELETE FROM qa.measurements WHERE environment = 'stage'")
+    user.request("POST", "/api/tasks", CREATE | scenario_ids, status=409, error="environment_unavailable")
+    for table in ("tasks", "plans", "tests", "runs", "accepted_actions", "events"):
+        assert db.execute(f"SELECT count(*) FROM qa.{table}").fetchone() == (0,)
+
+
 def test_chat_reply_quota_and_stop(user, db):
     add_scenario(db, "chat-reply")
-    body = CREATE | {"scenario_id": "chat-reply"}
+    body = CREATE | {"scenario_ids": ["chat-reply"]}
     db.execute("UPDATE access.settings SET paid_allowed = false")
     user.request("POST", "/api/tasks", body, status=503, error="paid_operations_stopped")
     user.create()
@@ -307,8 +364,8 @@ def test_chat_reply_quota_and_stop(user, db):
     task = user.request("POST", "/api/tasks", body, status=201)
     path = "/api/runs/" + task["first_run_id"]
     user.request("POST", path + "/cancel", CANCEL)
-    for _ in range(3):
-        user.create(scenario_id="chat-reply")
+    for scenario_ids in (["chat-reply"], ["chat-reply"], ["smoke", "chat-reply"]):
+        user.create(scenario_ids=scenario_ids)
 
     def repeat(index):
         with user.connect("POST", path + "/repeat", REPEAT | {"idempotency_key": f"repeat-{index}"}) as response:
@@ -325,7 +382,9 @@ def test_request_shape(user):
     path = "/api/tasks"
     for changes in (
         {"version_no": True}, {"version_no": 2.0}, {"version_no": "2"}, {"kind": "other"},
-        {"environment": "local"}, {"scenario_id": "../path"}, {"idempotency_key": " " * 8},
+        {"environment": "local"}, {"scenario_ids": ["../path"]}, {"idempotency_key": " " * 8},
+        {"scenario_ids": []}, {"scenario_ids": "smoke"}, {"scenario_ids": None}, {"scenario_id": "smoke"},
+        {"scenario_ids": ["login", "login"]}, {"scenario_ids": ["chat-reply", "login"]},
         {"idempotency_key": "short"}, {"test_sha": "A" * 40}, {"url": "https://stage.test"},
         {"text": "лишнее"}, {"command": "run"}, {"path": "tests/file.ts"}, {"actor": {}},
     ):

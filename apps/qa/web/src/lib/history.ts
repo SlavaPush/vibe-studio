@@ -1,4 +1,5 @@
 import type { Comparison, Conclusion, EnvironmentName, Overview, Run, RunStatus, Task } from '@/api/types'
+import { scenarioCount } from '@/lib/describe'
 import { shortSha } from '@/lib/labels'
 import { observedShas } from '@/lib/readiness'
 
@@ -23,7 +24,7 @@ export interface Filters {
 export const defaultFilters: Filters = { period: 'day', env: '', sha: '', status: '', result: '' }
 export const outcome = (run: Run) => run.conclusion ?? (run.status === 'cancelled' ? 'none' : 'pending')
 export const taskPath = (id: string) => `#/tasks/${encodeURIComponent(id)}`
-export const runPath = (run: Run) => `${taskPath(run.task_id)}/runs/${encodeURIComponent(run.id)}`
+export const runPath = (run: Pick<Run, 'id' | 'task_id'>) => `${taskPath(run.task_id)}/runs/${encodeURIComponent(run.id)}`
 export const buildPath = (sha: string) => `#/?sha=${encodeURIComponent(sha)}`
 
 export function buildFromPath(hash: string) {
@@ -40,9 +41,9 @@ export function comparisonFromPath(hash: string): Comparison | null {
 }
 
 export function taskTitle(task: Task, overview: Overview) {
-  const title = task.kind === 'saved'
-    ? overview.saved.find((item) => item.scenario_id === task.scenario_id)?.title || task.scenario_id
-    : task.text?.trim()
+  const [scenario, ...others] = task.scenario_ids ?? []
+  const title = others.length ? `Набор: ${scenarioCount(others.length + 1)}`
+    : overview.saved.find((item) => item.scenario_id === scenario)?.title || scenario || task.text?.trim()
   if (!title) return `Проверка в ${task.target.environment} · ${shortSha(task.target.commit_sha)}`
   return title.length > 100 ? `${title.slice(0, 99)}…` : title
 }

@@ -25,6 +25,12 @@ function card(api: FakeApi, runs: Run[], task = example<Task>('Task', 4)) {
   api.on('GET /api/overview', example<Overview>('Overview'))
 }
 
+async function launchButton() {
+  const button = await screen.findByRole('button', { name: 'Запустить все' })
+  await waitFor(() => expect(button).toBeEnabled())
+  return button
+}
+
 async function tabTo(user: ReturnType<typeof userEvent.setup>, element: HTMLElement) {
   for (let step = 0; step < 50 && document.activeElement !== element; step += 1) await user.tab()
   expect(element).toHaveFocus()
@@ -159,10 +165,7 @@ describe('смена сеанса при восстановлении событ
     })
     const user = userEvent.setup()
     render(<App />)
-    await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
-    await user.selectOptions(screen.getByLabelText('Среда сценария'), 'stage')
-    await user.selectOptions(screen.getByLabelText('Сценарий'), 'smoke')
-    await user.click(screen.getByRole('button', { name: 'Запустить проверку' }))
+    await user.click(await launchButton())
     signedIn(api, participant2)
     api.stream('/api/events').end()
     await waitFor(() => expect(api.streams('/api/events')).toHaveLength(2))
@@ -232,15 +235,9 @@ describe('обзор', () => {
     api.on(`GET /api/runs?task_id=${created.id}`, [])
     const user = userEvent.setup()
     render(<App />)
-    const create = await screen.findByRole('button', { name: 'Новая проверка' })
-    await tabTo(user, create)
-    await user.keyboard('{Enter}')
-    const environment = await screen.findByLabelText('Среда сценария')
-    await tabTo(user, environment)
-    await user.selectOptions(environment, 'stage')
-    await user.tab()
-    await user.selectOptions(screen.getByLabelText('Сценарий'), 'smoke')
-    await tabTo(user, screen.getByRole('button', { name: 'Запустить проверку' }))
+    const launch = await launchButton()
+    await tabTo(user, screen.getByLabelText('Среда сценариев'))
+    await tabTo(user, launch)
     await user.keyboard('{Enter}')
     expect(await screen.findByRole('heading', { level: 1, name: 'Экран входа, API и версия' })).toHaveFocus()
     expect(window.location.hash).toBe('#/tasks/tsk_8')
@@ -263,12 +260,9 @@ describe('обзор', () => {
     })
     const user = userEvent.setup()
     render(<App />)
-    await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
-    await user.selectOptions(await screen.findByLabelText('Среда сценария'), 'stage')
-    await user.selectOptions(screen.getByLabelText('Сценарий'), 'smoke')
-    await user.click(screen.getByRole('button', { name: 'Запустить проверку' }))
+    await user.click(await launchButton())
     expect(await screen.findByText(LOST_MESSAGE)).toBeInTheDocument()
-    expect(screen.getByLabelText('Среда сценария')).toBeDisabled()
+    expect(screen.getByLabelText('Среда сценариев')).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Повторить запрос' }))
     await waitFor(() => expect(window.location.hash).toBe('#/tasks/tsk_8'))
     const [first, second] = api.bodies('POST /api/tasks')

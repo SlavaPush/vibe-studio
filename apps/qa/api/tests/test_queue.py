@@ -97,7 +97,7 @@ def running(monkeypatch, execute):
 
 def test_fifo_and_overview(control, user, db, monkeypatch):
     add_scenario(db, "login")
-    first = user.create(scenario_id="login")["first_run_id"]
+    first = user.create(scenario_ids=["login"])["first_run_id"]
     second = user.create(environment="prod", version_no=1)["first_run_id"]
     log = []
     resume = threading.Event()
@@ -301,9 +301,63 @@ def test_no_access_record_or_registry_error(control, user, clients, db):
     assert read(observer, run)["reasons"] == ["access_revoked"]
 
 
+def test_scenario_set_and_latest_results(control, user, db):
+    for scenario in ("auth-session", "login", "model-catalog"):
+        add_scenario(db, scenario)
+    db.execute("UPDATE qa.saved_scenarios SET file_sha256 = encode(sha256(scenario_id::bytea), 'hex')")
+    files = dict(db.execute("SELECT scenario_id, file_sha256 FROM qa.saved_scenarios").fetchall())
+
+    def finish(result):
+        works = []
+        work = queue.claim(control)
+        while work:
+            works.append(work)
+            work = queue.complete(control, work, result(work))
+        return works
+
+    def latest():
+        return {item["scenario_id"]: item["latest"] for item in user.request("GET", "/api/overview")["saved"]}
+
+    def shown(task, result):
+        run = read(user, task["first_run_id"])
+        return {"environment": task["target"]["environment"], "task_id": task["id"], "run_id": run["id"],
+                "finished_at": run["finished_at"], "result": result}
+
+    assert set(map(len, latest().values())) == {0}
+    stage = user.create(scenario_ids=["smoke", "model-catalog", "auth-session"])
+    assert latest()["smoke"] == []
+    works = finish(lambda work: (failed if work.scenario == "model-catalog" else passed)(work))
+    names = [work.scenario for work in works]
+    assert names[0] == "smoke" and sorted(names) == ["auth-session", "model-catalog", "model-catalog", "smoke"]
+    assert all(work.lease.file_sha256 == files[work.scenario] for work in works[1:])
+    run = read(user, stage["first_run_id"])
+    report = user.request("GET", f"/api/runs/{run['id']}/report")
+    results = {item["scenario_id"]: item["result"] for item in report["results"]}
+    assert run["conclusion"] == "fail"
+    assert results == {"smoke": "passed", "auth-session": "passed", "model-catalog": "failed"}
+    assert latest() == {"login": []} | {name: [shown(stage, result)] for name, result in results.items()}
+
+    prod = user.create(scenario_ids=["model-catalog"], environment="prod", version_no=1)
+    finish(passed)
+    assert latest() == {
+        "login": [], "auth-session": [shown(stage, "passed")],
+        "model-catalog": [shown(stage, "failed"), shown(prod, "passed")],
+        "smoke": [shown(stage, "passed"), shown(prod, "passed")],
+    }
+    before = latest()
+    cancelled = user.create(scenario_ids=["login", "model-catalog"])
+    assert latest() == before
+    cancel(user, cancelled["first_run_id"], 1)
+    assert latest() == before
+    again = user.create(scenario_ids=["login", "model-catalog"])
+    finish(passed)
+    assert latest()["model-catalog"] == [shown(again, "passed"), shown(prod, "passed")]
+    assert latest()["login"] == [shown(again, "passed")] and latest()["auth-session"] == before["auth-session"]
+
+
 def test_repeat_and_version_change(control, user, clients, db):
     add_scenario(db, "login")
-    first = user.create(scenario_id="login")["first_run_id"]
+    first = user.create(scenario_ids=["login"])["first_run_id"]
     work = queue.claim(control)
     login = queue.complete(control, work, passed(work))
     queue.complete(control, login, passed(login, "restarted"))
