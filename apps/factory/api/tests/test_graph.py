@@ -441,7 +441,8 @@ def test_crash_after_unchanged_recheck_answer_sends_finding_without_new_qa_call(
     assert len([call for call in second.state.suite.calls if call[3]]) == 2
 
 
-def test_restart_after_second_qa_attempt_continues_with_last_attempt(factory, origin, tmp_path, graph, monkeypatch):
+@pytest.mark.parametrize(("phase", "attempt"), [("checked", 2), ("done", 3)])
+def test_restart_keeps_qa_attempts_and_notes(factory, origin, tmp_path, graph, monkeypatch, phase, attempt):
     app, client, me = graph
     app.state.suite.e2e = lambda task_id, app_sha, test_file: E2EResult("passed")
     original = TaskGraph.save_qa_state
@@ -449,7 +450,7 @@ def test_restart_after_second_qa_attempt_continues_with_last_attempt(factory, or
 
     def failing_save(self, path, data):
         original(self, path, data)
-        if data["phase"] == "checked" and data["qa_try"] == 2 and not crashed.is_set():
+        if data["phase"] == phase and data["qa_try"] == attempt and not crashed.is_set():
             crashed.set()
             crash(app)
 
@@ -459,7 +460,7 @@ def test_restart_after_second_qa_attempt_continues_with_last_attempt(factory, or
     assert crashed.wait(30)
     wait_for(lambda: not app.state.runner.active(task_id), 30, "crashed run")
     factory.stop_app(app)
-    assert len(app.state.gateway.role_calls("qa")) == 2
+    assert len(app.state.gateway.role_calls("qa")) == attempt
 
     fresh = ScriptedGateway(app.state.settings)
     suite = FakeSuite(app.state.store)
@@ -467,11 +468,14 @@ def test_restart_after_second_qa_attempt_continues_with_last_attempt(factory, or
     second = factory.graph_app(origin, tmp_path, gateway=fresh, suite=suite)
     wait_status(second, task_id, TaskStatus.needs_attention, TaskStatus.awaiting_integration)
     assert status(second, task_id) == TaskStatus.awaiting_integration
+    assert second.state.store.get_task(task_id).notes == [UNCONFIRMED]
+    if phase == "done":
+        assert fresh.role_calls("qa") == []
+        return
     [qa_call] = fresh.role_calls("qa")
     assert "Тест прошёл на исходной версии" in qa_call.user
     finished = [event for event in events(second, task_id, "role_finished") if event.role == "qa"]
     assert finished[-1].payload["summary"] == UNCONFIRMED
-    assert second.state.store.get_task(task_id).notes == [UNCONFIRMED]
 
 
 def test_immediate_approval_after_retry_continues_new_attempt(graph):
@@ -683,10 +687,11 @@ def test_three_graphs_run_and_fourth_waits(graph):
     assert app.state.store.get_task(ids[0]).spec is None
 
 
-def test_ungrounded_critic_finding_does_not_stop_task(graph):
+@pytest.mark.parametrize("criterion", [None, 8])
+def test_ungrounded_critic_finding_does_not_stop_task(graph, criterion):
     app, client, me = graph
     finding = {
-        "blocking": True, "criterion": None, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Имя неудачное.",
+        "blocking": True, "criterion": criterion, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Имя неудачное.",
         "reproduction": None,
     }
     app.state.gateway.handlers["critic"] = lambda call: {"verdict": "changes_requested", "findings": [finding]}
