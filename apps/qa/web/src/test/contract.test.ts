@@ -90,7 +90,7 @@ const ATTEMPT: Keys<Attempt> = {
 }
 const SCENARIO_RESULT: Keys<ScenarioResult> = { scenario_id: true, result: true, category: true, flaky: true, reasons: true }
 const EVIDENCE: Keys<Evidence> = {
-  id: true, run_id: true, attempt_id: true, kind: true, size_bytes: true, sha256: true, created_at: true,
+  id: true, run_id: true, attempt_id: true, kind: true, title: true, size_bytes: true, sha256: true, created_at: true,
   available_at: true, expires_at: true, status: true, reason: true,
 }
 const CALL: Keys<ModelCall> = { model: true, input_tokens: true, output_tokens: true, cost_usd: true, outcome: true }
@@ -246,7 +246,7 @@ describe('типы панели и примеры contracts/api.md', () => {
       if (result.category !== null) expect(SCENARIO_CATEGORIES).toContain(result.category)
     }
     for (const file of files) {
-      expectKeys(file, EVIDENCE)
+      expectKeys(Object.assign({ title: null }, file), EVIDENCE)
       expect(EVIDENCE_KINDS).toContain(file.kind)
       expect(EVIDENCE_STATUSES).toContain(file.status)
       if (file.reason !== null) expect(EVIDENCE_REASONS).toContain(file.reason)

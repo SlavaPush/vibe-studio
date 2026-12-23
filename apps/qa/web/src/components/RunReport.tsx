@@ -217,7 +217,7 @@ function Files({ caption, files, onStale }: { caption: string; files: Evidence[]
       {files.map((file) => (
         <tr key={file.id}>
           <th scope="row" data-label="Файл" className={cell}>
-            {EVIDENCE_KIND[file.kind] ?? file.kind} <span className="font-mono text-xs">{file.id}</span>
+            {EVIDENCE_KIND[file.kind] ?? file.kind}{file.title && ` · ${file.title}`} <span className="font-mono text-xs">{file.id}</span>
           </th>
           <td data-label="Размер" className={cell}>{formatSize(file.size_bytes)}</td>
           <td data-label="Состояние" className={cell}>

@@ -4,6 +4,7 @@ import type { Attempt, Participant, Report, Run, TestRecord } from '@/api/types'
 import { ScenarioSignal } from '@/components/common'
 import { Proofs } from '@/components/Evidence'
 import { Icon } from '@/components/Icon'
+import { Recordings } from '@/components/Recordings'
 import { RunCancel, RunRepeat } from '@/components/RunActions'
 import { Conclusion } from '@/components/RunHistory'
 import { useRunReport } from '@/lib/use-report'
@@ -127,35 +128,41 @@ export function AttemptDetails({ attempt, report, test, onStale }: Details & { a
   )
 }
 
-function Scenarios({ data, run, ...details }: Details & { data: CardData; run: Run }) {
-  const [selected, setSelected] = useState<string>()
-  const { report, test } = details
+function listScenarios(data: CardData, run: Run, report: Report, test?: TestRecord) {
   const plan = data.plans.find((item) => item.version === run.plan_version)
-  const scenarios = new Set([
+  const ids = new Set([
     ...(plan?.checks.filter((item) => item.selection === 'required') ?? []), ...report.results, ...report.attempts,
   ].map((item) => item.scenario_id))
+  return [...ids].map((id) => ({
+    id,
+    name: id === test?.scenario_id
+      ? taskTitle(data.task, data.overview)
+      : data.overview.saved.find((entry) => entry.scenario_id === id)?.title ?? id,
+  }))
+}
+
+function Scenarios({ scenarios, run, ...details }: Details & { scenarios: ReturnType<typeof listScenarios>; run: Run }) {
+  const [selected, setSelected] = useState<string>()
+  const { report } = details
   const active = ['queued', 'waiting_environment', 'running'].includes(run.status)
-  const name = (id: string) => id === test?.scenario_id
-    ? taskTitle(data.task, data.overview)
-    : data.overview.saved.find((entry) => entry.scenario_id === id)?.title ?? id
   const passed = report.results.filter((item) => item.result === 'passed').length
   const attempts = report.attempts.filter((item) => item.scenario_id === selected)
   const result = report.results.find((item) => item.scenario_id === selected)
-  if (!scenarios.size) return null
+  if (!scenarios.length) return null
 
   return (
     <section className="panel pad scenarios">
       <div className="sectionhead">
         <h2>Сценарии</h2>
         <span className="summary">{run.status === 'finished' && !report.attempts.some((a) => a.status === 'running')
-          ? `Пройдено ${passed} из ${scenarios.size}` : 'Неполный отчёт'}</span>
+          ? `Пройдено ${passed} из ${scenarios.length}` : 'Неполный отчёт'}</span>
       </div>
-      <ul>{[...scenarios].map((id) => {
+      <ul>{scenarios.map(({ id, name }) => {
         const value = report.results.find((item) => item.scenario_id === id)?.result
         return (
           <li key={id}>
             <button onClick={() => setSelected(id)}>
-              <span>{name(id)}</span>
+              <span>{name}</span>
               <ScenarioSignal value={value} state={report.attempts.some((item) => item.scenario_id === id && item.status === 'running')
                 ? 'running' : active ? 'waiting' : undefined} />
               <Icon name="next" />
@@ -164,7 +171,7 @@ function Scenarios({ data, run, ...details }: Details & { data: CardData; run: R
         )
       })}</ul>
       {selected && (
-        <Dialog title={name(selected)} open onClose={() => setSelected(undefined)} wide>
+        <Dialog title={scenarios.find((item) => item.id === selected)?.name ?? selected} open onClose={() => setSelected(undefined)} wide>
           {result && <p>{[SCENARIO_RESULT[result.result], ...(result.flaky ? ['Нестабильный результат'] : []), ...result.reasons.map(reasonText)].join(' · ')}</p>}
           {attempts.length ? attempts.map((attempt) => (
             <AttemptDetails key={attempt.id} attempt={attempt} {...details} />
@@ -200,6 +207,7 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
     && test.path === `tests/${test.scenario_id}.generated.users.ts` && task.plan_version === run.plan_version
     && data.plans.some((plan) => plan.task_id === task.id && plan.version === run.plan_version && plan.status === 'approved'
       && plan.test_sha === run.test_sha)
+  const scenarios = report ? listScenarios(data, run, report, test) : []
   const problem = report?.attempts.find((item) => item.result === 'failed')
     ?? report?.attempts.find((item) => item.result === 'blocked' || item.result === 'stale')
   const unavailable = run.conclusion === 'blocked' || run.conclusion === 'stale' ? run.conclusion : null
@@ -247,7 +255,8 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
             ? <AttemptDetails attempt={problem} report={report} test={test} onStale={reload} />
             : <Status run={run} data={data} />}
           {report && <ReportExplanation report={report} />}
-          {report && <Scenarios data={data} run={run} report={report} test={test} onStale={reload} />}
+          {report && <Recordings key={run.id} scenarios={scenarios} run={run} report={report} onStale={reload} />}
+          {report && <Scenarios scenarios={scenarios} run={run} report={report} test={test} onStale={reload} />}
           {publishable && (
             <TestPublication key={`${run.id}:${test.file_sha256}:${me.id}`} run={run} task={task} test={test} me={me}
               writable={writable && !!report && !error} />
