@@ -215,7 +215,7 @@ export function TaskCard({
               <>
                 <h2 className="flag"><Icon name="pending" />Нужно решение владельца</h2>
                 <h3>PR{task.pr_number && ` №${task.pr_number}`} ждёт одобрения на GitHub</h3>
-                <p>Для слияния {task.contour === 'server' && 'серверных '}изменений владелец репозитория должен одобрить версию <code>{task.head_sha?.slice(0, 7)}</code>.</p>
+                <p>Для слияния изменений владелец репозитория должен одобрить версию <code>{task.head_sha?.slice(0, 7)}</code>.</p>
                 <p>{reviewAccess(participant, task, readOnly)}</p>
                 <button ref={focusWhenUnavailable('task-decision')} className="textlink" type="button" onClick={() => focusSection('task-reviews-heading')}>
                   Как проходит проверка PR<Icon name="arrow" />

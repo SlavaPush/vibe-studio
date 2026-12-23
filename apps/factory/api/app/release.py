@@ -775,7 +775,7 @@ class ReleaseWorker:
         return self._queue_merge(c, review)
 
     def _contour(self, c: Carrier) -> Contour:
-        contour = self.workspace.paths.contour(self.workspace.changed_names(c.tree, c.base_sha, c.head_sha))
+        contour = self.workspace.contour(c.tree, c.base_sha, c.head_sha, c.release_id is not None)
         current = self._task_contour(c)
         if current != contour:
             with self.store.db.locked_transaction() as conn:

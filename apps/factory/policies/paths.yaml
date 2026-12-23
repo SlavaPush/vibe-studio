@@ -41,6 +41,8 @@ zones:
     - "**/*.test.*"
     - apps/chat/web/src/test/**
     - apps/chat/web/e2e/factory/**
+  owner:
+    - apps/chat/web/src/test/setup.ts
 
 read_deny:
   - .git

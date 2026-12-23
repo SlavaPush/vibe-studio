@@ -156,7 +156,21 @@ def test_interface_tests_are_written_by_developer_of_both_classes(path):
             with pytest.raises(PathDenied):
                 POLICY.check_write(role, path, 10, change_class)
     assert POLICY.is_test(path)
-    assert POLICY.contour(["apps/chat/web/src/App.tsx", path]) == Contour.ui
+    edited = Contour.server if path.endswith("setup.ts") else Contour.ui
+    assert POLICY.contour(["apps/chat/web/src/App.tsx", path]) == edited
+    assert POLICY.contour([path], [path]) == Contour.server
+
+
+@pytest.mark.parametrize(
+    "path", ["apps/chat/web/SRC/test/setup.ts", "apps/chat/web/src/Test/Setup.ts", "apps/chat/web/src/App.TEST.tsx"]
+)
+def test_case_variants_need_owner_when_deleted(path):
+    assert POLICY.contour([path], [path]) == Contour.server
+
+
+def test_deleted_non_test_file_has_ui_contour():
+    path = "apps/chat/web/src/App.tsx"
+    assert POLICY.contour([path], [path]) == Contour.ui
 
 
 CHAT_TEST_PATHS = [

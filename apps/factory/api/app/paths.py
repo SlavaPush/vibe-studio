@@ -91,6 +91,7 @@ class PathPolicy:
         self.deny = tuple(glob_regex(item, re.IGNORECASE) for item in data["deny"])
         self.tests = tuple(glob_regex(item, re.IGNORECASE) for item in data["zones"]["tests"])
         self.server = tuple(glob_regex(item, re.IGNORECASE) for item in data["zones"]["server"])
+        self.owner = tuple(glob_regex(item, re.IGNORECASE) for item in data["zones"]["owner"])
         self.read_deny = tuple(glob_regex(item, re.IGNORECASE) for item in data["read_deny"])
         self.classes = {
             ChangeClass(name): {AgentRole(role): role_rule(rule) for role, rule in roles.items()}
@@ -113,8 +114,11 @@ class PathPolicy:
     def is_server(self, rel: str) -> bool:
         return any(pattern.fullmatch(rel) for pattern in self.server)
 
-    def contour(self, paths: list[str]) -> Contour:
-        return Contour.server if any(self.is_server(path) for path in paths) else Contour.ui
+    def contour(self, paths: list[str], deleted: list[str] | None = None) -> Contour:
+        guarded = self.server + self.owner
+        if any(pattern.fullmatch(path) for path in paths for pattern in guarded):
+            return Contour.server
+        return Contour.server if any(self.is_test(path) for path in deleted or []) else Contour.ui
 
     def check_write(
         self, role: AgentRole | None, raw: str, size: int | None = None,

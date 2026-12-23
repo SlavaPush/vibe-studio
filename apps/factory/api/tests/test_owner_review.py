@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+import pytest
 from conftest import FakeSuite, pr_review_answer
 from test_release_worker import drive, setup  # noqa: F401
 
@@ -172,6 +173,35 @@ def test_ui_pr_merges_without_owner_review(setup):
     assert task.contour == Contour.ui and task.owner_review is None
     assert task.pr_review.owner_summary is None
     assert not any(request.url.path.endswith("/reviews") for request in setup.fake.requests)
+
+
+@pytest.mark.parametrize("case", ["edited", "added", "deleted", "renamed", "setup"])
+def test_interface_pr_needs_owner_only_for_deleted_test_and_setup(setup, case):
+    source = setup.workspace.worktree_path(setup.task_id) / "apps/chat/web/src"
+    test_file = source / "App.test.tsx"
+    if case == "renamed":
+        test_file.rename(source / "Main.test.tsx")
+    elif case == "deleted":
+        test_file.unlink()
+    else:
+        target = {"edited": "App.test.tsx", "added": "New.test.tsx", "setup": "test/setup.ts"}[case]
+        (source / target).write_text("export const changed = true\n", encoding="utf-8")
+    setup.head = setup.workspace.commit(setup.task_id, "Тесты")
+    setup.gateway.handlers["pr_reviewer"] = lambda call: pr_review_answer(
+        summary=SUMMARY if "server — серверный контур" in call.user else ""
+    )
+    worker = setup.worker()
+    drive(worker, setup.task_id)
+    setup.fake.add_pr_runs(setup.head, 1)
+    drive(worker, setup.task_id)
+    task = setup.task()
+    if case in ("edited", "added"):
+        assert (task.contour, task.owner_review, setup.fake.merges()) == (Contour.ui, None, 1)
+        return
+    assert (task.contour, task.owner_review.state, setup.fake.merges()) == (Contour.server, "requested", 0)
+    setup.fake.review(1, "SlavaPush", "APPROVED", setup.head)
+    drive(worker, setup.task_id)
+    assert setup.fake.merges() == 1
 
 
 def test_invalid_owner_summary_reply_keeps_pr_open(setup):

@@ -402,7 +402,7 @@ def test_renamed_interface_test_is_listed_as_deleted(factory, app, owner):
     test_file.unlink()
     sha = workspace.commit(task_id, "rename")
     task = app.state.store.get_task(task_id)
-    assert task.contour == Contour.ui
+    assert task.contour == Contour.server
     assert workspace.changed_tests(task_id, task.base_sha, sha) == ["Удалены тесты: apps/chat/web/src/App.test.tsx."]
     assert sorted(workspace.changed_names(task_id, task.base_sha, sha)) == [
         "apps/chat/web/src/App.disabled.tsx",

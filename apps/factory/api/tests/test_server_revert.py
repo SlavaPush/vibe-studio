@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+import pytest
 from conftest import FakeSuite, pr_review_answer
 from test_release_queue import admit, drive_revert, q, roll_back  # noqa: F401
 
@@ -42,6 +43,24 @@ def test_combined_revert_with_server_change_waits_for_owner_and_runs_api_tests(q
     assert q.release(release.id).revert.status == "merged"
     assert "api-test" in q.suite.steps[-1]
     assert q.state()["release_blocked_by"] == release.id
+
+
+@pytest.mark.parametrize(
+    ("path", "contour"),
+    [("apps/chat/web/e2e/factory/tsk_1.pw.ts", Contour.ui), ("apps/chat/web/src/New.test.tsx", Contour.server)],
+)
+def test_revert_needs_owner_for_deleted_interface_test_but_not_for_qa_test(q, path, contour):
+    q.gateway.handlers["pr_reviewer"] = lambda call: pr_review_answer(
+        summary="Revert удаляет тест. Одобрить." if contour == Contour.server else ""
+    )
+    sha = q.push(path, "export {}\n")
+    admit(q, sha)
+    worker, release = roll_back(q, sha)
+    drive_revert(q, worker)
+    q.fake.add_pr_runs(q.release(release.id).revert.head_sha, 1)
+    drive_revert(q, worker)
+    assert q.release(release.id).revert.contour == contour
+    assert q.fake.merges() == (0 if contour == Contour.server else 1)
 
 
 def test_final_checks_timeout_applies_after_owner_approved_revert(q):
