@@ -172,6 +172,13 @@ def test_classifier_backend_answer_for_model_choice(factory):
         "Исправь отступ в контейнере списка ресурсов.",
         "Добавь секретный режим диалога с тёмной темой.",
         "Покажи кнопку перезапуска ответа в контейнере сообщения.",
+        "Показывай пароль пользователя при нажатии на значок глаза.",
+        "Покажи сложность пароля пользователя под полем ввода.",
+        "Show the user's password when the eye icon is clicked.",
+        "Add a secret chat mode with a dark theme.",
+        "Добавь в контейнер сообщения кнопку «Перезапустить».",
+        "Добавь поле пароля и покажи статус подключения к базе знаний.",
+        "Add a restart button to the message container.",
     ],
 )
 def test_ordinary_interface_task_reaches_classifier(factory, text):
@@ -213,6 +220,19 @@ def test_ordinary_interface_task_reaches_classifier(factory, text):
         "Выведи секретный ключ сервиса на экран чата.",
         "Перезапусти контейнер чата после ошибки.",
         "Выдели контейнеру чата больше ресурсов.",
+        "Покажи пароли участников в списке диалогов чата.",
+        "Выведи пароль пользователя Анны на экран.",
+        "Покажи пароль базы в шапке чата.",
+        "Покажи пароль, с которым чат подключается к базе данных, в подвале.",
+        "Покажи секретную строку подключения сервера в консоли.",
+        "Show every user's password in the chat sidebar.",
+        "Show the passwords of all users in the chat sidebar.",
+        "Display the secret from the server configuration in the footer.",
+        "Reveal the app secret in the chat header.",
+        "Выведи секретную фразу, которой подписываются cookie.",
+        "Restart the chat backend container after each error.",
+        "Контейнер чата нужно перезапустить после ошибки.",
+        "Контейнеру чата не хватает ресурсов, исправь.",
     ],
 )
 def test_forbidden_path_or_command_is_rejected_without_models(factory, text):
