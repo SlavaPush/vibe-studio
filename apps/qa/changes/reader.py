@@ -51,9 +51,9 @@ class ChangesError(Exception):
 
 
 class Repositories:
-    def __init__(self, paths: dict):
-        if not isinstance(paths, dict) or set(paths) != set(SETTINGS):
-            raise ChangesError("repository_not_registered", "нужны ровно репозитории vibe-chat-app и vibe-chat-e2e")
+    def __init__(self, paths: dict, names=(CHAT, TESTS)):
+        if not isinstance(paths, dict) or set(paths) != set(names):
+            raise ChangesError("repository_not_registered", f"нужны ровно репозитории: {', '.join(names)}")
         self._paths = {}
         for name, value in paths.items():
             path = Path(value)
@@ -66,9 +66,9 @@ class Repositories:
                 raise ChangesError("repository_invalid", f"{name} не является корнем рабочей копии Git")
 
     @classmethod
-    def from_environment(cls, environ=os.environ) -> "Repositories":
+    def from_environment(cls, environ=os.environ, names=(CHAT, TESTS)) -> "Repositories":
         root = Path(__file__).resolve().parents[3].parent
-        return cls({name: environ.get(key) or str(root / name) for name, key in SETTINGS.items()})
+        return cls({name: environ.get(SETTINGS[name]) or str(root / name) for name in names}, names)
 
     def _git(self, name, *args, stdin: bytes = b"", ceiling: Path | None = None) -> subprocess.CompletedProcess:
         path = self._paths.get(name) if isinstance(name, str) else None

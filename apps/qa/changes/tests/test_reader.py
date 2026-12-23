@@ -337,6 +337,13 @@ class Registry(Fixture):
         repositories = Repositories.from_environment({"VIBE_CHAT_APP_DIR": str(self.chat), "VIBE_CHAT_E2E_DIR": str(self.tests)})
         self.assertEqual(read_changes(self.target(), self.test_sha, repositories)["paths"], ["README.md", "app/models/list.ts"])
 
+    def test_tests_copy_only(self):
+        settings = {"VIBE_CHAT_APP_DIR": str(self.chat / "missing"), "VIBE_CHAT_E2E_DIR": str(self.tests)}
+        self.assert_error("repository_invalid", Repositories.from_environment, settings)
+        repositories = Repositories.from_environment(settings, (TESTS,))
+        self.assertEqual(read_catalog(repositories, self.test_sha), read_catalog(self.repositories, self.test_sha))
+        self.assert_error("repository_not_registered", repositories.object_types, CHAT, [self.commit])
+
     def test_copy_of_another_owner(self):
         environment = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
         refused = subprocess.run(["git", "-C", self.tests, "rev-parse", "HEAD"], env=ENV | environment, capture_output=True)
