@@ -55,7 +55,8 @@ const button = (name: string) => dialog().getByRole('button', { name })
 const open = async () => {
   const user = userEvent.setup()
   render(<App />)
-  await user.click(await screen.findByRole('button', { name: 'Посмотреть изменение' }))
+  await screen.findByText('Посмотреть изменение')
+  await user.click(screen.getByRole('button', { name: 'Посмотреть изменение' }))
   return user
 }
 
