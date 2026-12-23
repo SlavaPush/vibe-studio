@@ -178,10 +178,10 @@ def test_materials_collect_render_logs_and_hide_secrets(factory):
                                      "comment": "Сломан вход, пишите на admin@example.org"})
     bodies = {item["title"]: item["body"] for item in items}
     assert list(bodies) == [
-        "Причина отката", "События деплоя", "Логи Render", "Лог упавшей проверки GitHub Actions", "Исходный diff задачи",
+        "Причина доработки", "События деплоя", "Логи Render", "Лог упавшей проверки GitHub Actions", "Исходный diff задачи",
     ]
-    assert "/healthz не ответил" in bodies["Причина отката"] and "admin@example.org" not in bodies["Причина отката"]
-    assert "10.9.8.7" not in bodies["Причина отката"]
+    reason = bodies["Причина доработки"]
+    assert "/healthz не ответил" in reason and "admin@example.org" not in reason and "10.9.8.7" not in reason
     assert "Render dep-3" in bodies["События деплоя"] and "'trigger': 'rollback'" in bodies["События деплоя"]
     logs = bodies["Логи Render"]
     assert "Exception in ASGI application" in logs and "Traceback" in logs
@@ -249,7 +249,7 @@ def test_materials_read_next_render_log_pages_and_manual_rollback(factory):
     assert [page["startTime"] for page in pages][1:] == ["page-2"] and pages[1]["endTime"] == "page-2-end"
     assert pages[0]["endTime"] == checked.isoformat().replace("+00:00", "Z")
     assert "Render dep-9" in bodies["События деплоя"] and f"'release_id': '{rollback.id}'" in bodies["События деплоя"]
-    assert "Ручной откат" in bodies["Причина отката"] and "Кнопка «Выйти»" in bodies["Причина отката"]
+    assert "Ручной откат" in bodies["Причина доработки"] and "Кнопка «Выйти»" in bodies["Причина доработки"]
 
 
 def test_materials_take_failed_actions_job_log_without_token_on_redirect(factory, app_key):
@@ -565,12 +565,12 @@ def test_rework_runs_developer_qa_and_critic_with_materials(factory, origin, tmp
     gateway = app.state.gateway
     assert len(gateway.role_calls("supervisor", task_id)) == (0 if case == "crash" else 1)
     prompt = gateway.role_calls("developer", task_id)[-1].user
-    assert "Доработка после отката" in prompt and "попытка 1 из 1" in prompt
+    assert "возвращена на доработку: попытка 1 из 1" in prompt
     assert FAKE_KEY not in prompt and "10.1.2.3" not in prompt and HIDDEN in prompt
     assert "Доработка: Исходный diff задачи" in prompt and APP in prompt
     assert ("не применилось" in prompt) == (case == "conflict")
     for role in ("qa", "critic"):
-        assert "Причина доработки после отката" in gateway.role_calls(role, task_id)[-1].user
+        assert "Причина доработки" in gateway.role_calls(role, task_id)[-1].user
     log = git(path, "log", "--format=%(trailers:key=Factory-Rework,valueonly,separator=)|%(trailers:key=Factory-Round,valueonly,separator=)",
               f"{base}..HEAD").splitlines()
     rework = [line for line in log if line.startswith(f"{task_id}-r1|")]

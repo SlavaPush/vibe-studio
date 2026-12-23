@@ -74,6 +74,8 @@ MERGE_PR = "merge_pr"
 REVERT = "revert"
 OWNER_SUMMARY = "owner_summary"
 MERGE_QUEUE = "merge_queue"
+PR_CHECKS = "pr_checks"
+PR_REJECTED = "pr_rejected"
 DEPENDENCY_FILES = (PACKAGE_JSON, f"{APP_DIR}/web/package-lock.json", PYPROJECT, f"{APP_DIR}/api/uv.lock")
 SCHEMA_ONLY = (
     "изменение затрагивает только схему БД; проверьте текущий main и снимите блокировку решением "
@@ -134,6 +136,11 @@ class Carrier:
 
 def bullets(items: list[str]) -> str:
     return "\n".join(f"- {item}" for item in items)
+
+
+def rejection(c: Carrier, review: PullRequestReview) -> str:
+    changes = "; ".join(review.required_changes)
+    return f"Агент ревью отклонил PR #{c.pr_number}: {review.reasons} Что изменить: {changes}"
 
 
 def public_title(task: Task) -> str:
@@ -711,7 +718,7 @@ class ReleaseWorker:
                 if self._checks_expired(c):
                     return self._halt(c, f"Head PR #{c.pr_number} не обновился за {minutes} мин.")
                 return False
-            summary = self.summary(c)
+            summary, run_ids = self._pr_summary(c)
         except (GitHubError, GitHubUnavailable) as error:
             logger.warning("checks of %s are not read: %s", c.id, error)
             if self._checks_expired(c):
@@ -722,12 +729,15 @@ class ReleaseWorker:
                 self._save_in(conn, c, checks=summary)
                 self._event(conn, c, TaskEventType.checks_status, summary.model_dump())
         failed = [check for check in summary.checks if check.status == "completed" and check.conclusion != "success"]
-        if failed and self._updated(c):
+        if failed and c.release_id is None:
+            updated = self._updated(c)
             names = ", ".join(f"{check.name} ({check.conclusion})" for check in failed)
-            reason = f"Обязательные проверки PR обновлённой ветки {c.head_sha[:7]} не пройдены: {names}."
-            if any(check.conclusion == "failure" for check in failed):
-                return self._return(self._reload(c), reason)
-            return self._halt(c, f"{reason} «Повторить» проверит этот commit ещё раз.", step="pr_checks")
+            branch = "обновлённой ветки " if updated else ""
+            reason = f"Обязательные проверки PR {branch}{c.head_sha[:7]} не пройдены: {names}."
+            if not any(check.conclusion == "failure" for check in failed):
+                return self._halt(c, f"{reason} «Повторить» проверит этот commit ещё раз.", step=PR_CHECKS)
+            if updated or self._reworkable(c):
+                return self._return(self._reload(c), reason, MERGE_QUEUE if updated else PR_CHECKS, run_ids)
         if failed:
             return self._close(self._reload(c))
         waiting = [check.name for check in summary.checks if check.status != "completed"]
@@ -757,6 +767,8 @@ class ReleaseWorker:
         if review is None:
             return self._ask_reviewer(c, contour)
         if review.verdict == "reject":
+            if self._reworkable(c):
+                return self._return(c, rejection(c, review), PR_REJECTED)
             return self._close(c)
         if contour == Contour.server:
             return self._owner_gate(c, review)
@@ -1251,7 +1263,10 @@ class ReleaseWorker:
             return None
         return self._return(c, f"Ветка {c.branch} конфликтует с main {main[:7]}: конфликт в файлах {', '.join(paths)}.")
 
-    def _return(self, c: Carrier, reason: str) -> bool:
+    def _reworkable(self, c: Carrier) -> bool:
+        return c.release_id is None and self.store.get_task(c.task_id).rework_count < self.store.rework_limit
+
+    def _return(self, c: Carrier, reason: str, cause: str = MERGE_QUEUE, run_ids: list[str] | None = None) -> bool:
         check = dict(c.merge_check or {})
         previous = check.get("previous") or [c.base_sha, c.head_sha]
         task = self.store.get_task(c.task_id)
@@ -1270,7 +1285,9 @@ class ReleaseWorker:
             source = self.workspace.squash_source(c.tree, *previous)
         except WorkspaceError as error:
             return self._halt(c, f"{reason} Доработка не подготовлена: {error}", step=MERGE_QUEUE)
-        check.update(returning=reason[:HALT_REASON_LIMIT], source=source, previous=previous)
+        check.update(
+            returning=reason[:HALT_REASON_LIMIT], source=source, previous=previous, cause=cause, run_ids=run_ids or []
+        )
         with self.store.db.locked_transaction() as conn:
             if not self._active_in(conn, c):
                 return False
@@ -1291,15 +1308,19 @@ class ReleaseWorker:
         check = c.merge_check
         reason = check["returning"]
         base, head = check["previous"]
+        cause = check.get("cause", MERGE_QUEUE)
+        rejected = cause == PR_REJECTED
         task = self.store.load_task(conn, c.task_id)
         self.store.halt_in(
-            conn, c.task_id, S.failed, statuses=INTEGRATING, role=None, step=MERGE_QUEUE, reason=reason,
-            failure_kind=FailureKind.checks_failed,
+            conn, c.task_id, S.failed, statuses=INTEGRATING, role=AgentRole.pr_reviewer if rejected else None,
+            step=PR_REVIEW if rejected else cause, reason=reason,
+            failure_kind=FailureKind.pr_rejected if rejected else FailureKind.checks_failed,
         )
         self.store.set_rework_reason(conn, task, reason)
         context = {
-            "source": MERGE_QUEUE, "release_id": None, "owner_id": f"{MERGE_QUEUE}:{c.id}", "merge_sha": check["source"],
-            "comment": None, "materials": None, "base_sha": base, "head_sha": head,
+            "source": cause, "release_id": None, "owner_id": f"{MERGE_QUEUE}:{c.id}", "merge_sha": check["source"],
+            "comment": None, "materials": None, "base_sha": base, "head_sha": head, "pr_head": c.head_sha,
+            "ci_run_ids": check.get("run_ids", []),
         }
         access = self.store.access.check(c.task_id, conn=conn)
         self.store.rework_in(conn, c.task_id, context["owner_id"], context, access)
@@ -2008,10 +2029,8 @@ class ReleaseWorker:
                 return
             review = self.store.load_review(conn, c.task_id, current.head_sha)
             if review is not None and review.verdict == "reject":
-                changes = "; ".join(review.required_changes)
                 self._halt_in(
-                    conn, c, f"Агент ревью отклонил PR #{current.pr_number}: {review.reasons} Что изменить: {changes}",
-                    step=PR_REVIEW, role=AgentRole.pr_reviewer, failure_kind=FailureKind.pr_rejected,
+                    conn, c, rejection(current, review), step=PR_REVIEW, role=AgentRole.pr_reviewer, failure_kind=FailureKind.pr_rejected,
                 )
                 return
             failed = [
@@ -2021,16 +2040,19 @@ class ReleaseWorker:
             ]
             self._halt_in(
                 conn, c, f"Обязательные проверки PR не пройдены: {', '.join(failed)}. PR #{current.pr_number} закрыт.",
-                step="pr_checks", failure_kind=FailureKind.checks_failed,
+                step=PR_CHECKS, failure_kind=FailureKind.checks_failed,
             )
 
     def summary(self, c: Carrier | Task) -> PullRequestChecks:
+        return self._pr_summary(c)[0]
+
+    def _pr_summary(self, c: Carrier | Task) -> tuple[PullRequestChecks, list[str]]:
         required = [(check, check.pr_event) for check in self.required]
         return self._summary(
             c.head_sha,
             required,
             lambda run: any(pr.get("number") == c.pr_number for pr in run.get("pull_requests") or []),
-        )[0]
+        )
 
     def _summary(
         self, sha: str, required_checks: list[tuple[RequiredCheck, str]], belongs: Callable[[dict[str, Any]], bool]

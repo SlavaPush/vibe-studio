@@ -1180,6 +1180,7 @@ class FakeGitHub:
         self.suites[5000 + run_id] = app_id
         self.jobs[run_id] = [
             {
+                "id": index,
                 "name": name,
                 "status": "completed" if conclusion else "in_progress",
                 "conclusion": conclusion,

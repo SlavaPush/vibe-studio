@@ -287,7 +287,10 @@ def test_crash_after_transition_does_not_repeat_it(factory, origin, tmp_path, gr
     original = store.ensure_status
     if target == "developing":
         reviews = iter([{"verdict": "changes_requested", "findings": [
-            {"blocking": True, "criterion": 1, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Кнопки нет."}
+            {
+                "blocking": True, "criterion": 1, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Кнопки нет.",
+                "reproduction": None,
+            }
         ]}])
         app.state.gateway.handlers["critic"] = lambda call: next(reviews, {"verdict": "pass", "findings": []})
 
@@ -680,10 +683,29 @@ def test_three_graphs_run_and_fourth_waits(graph):
     assert app.state.store.get_task(ids[0]).spec is None
 
 
+def test_ungrounded_critic_finding_does_not_stop_task(graph):
+    app, client, me = graph
+    finding = {
+        "blocking": True, "criterion": None, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Имя неудачное.",
+        "reproduction": None,
+    }
+    app.state.gateway.handlers["critic"] = lambda call: {"verdict": "changes_requested", "findings": [finding]}
+    task_id = create(app, me["id"])
+    approve(client, app, task_id)
+    wait_status(app, task_id, TaskStatus.awaiting_integration, TaskStatus.failed, TaskStatus.needs_attention)
+    task = app.state.store.get_task(task_id)
+    assert (task.status, task.fix_cycles) == (TaskStatus.awaiting_integration, 0)
+    [finished] = [event for event in events(app, task_id, "role_finished") if event.role == "critic"]
+    assert finished.payload["outcome"] == "ok"
+    assert finished.payload["summary"].endswith("Не блокируют, потому что нет критерия и способа воспроизведения: 1.")
+
+
 def test_blocking_critic_finding_returns_to_developer_until_limit(graph):
     app, client, me = graph
     finding = {"blocking": True, "criterion": None, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Кнопка не подписана."}
-    app.state.gateway.handlers["critic"] = lambda call: {"verdict": "changes_requested", "findings": [finding]}
+    app.state.gateway.handlers["critic"] = lambda call: {
+        "verdict": "changes_requested", "findings": [finding | {"reproduction": "Открыть чат."}]
+    }
     task_id = create(app, me["id"])
     approve(client, app, task_id)
     wait_status(app, task_id, TaskStatus.needs_attention)
@@ -696,7 +718,9 @@ def test_blocking_critic_finding_returns_to_developer_until_limit(graph):
     artifact = json.loads((app.state.settings.artifacts_dir / task_id / "review-0-critic.json").read_text())
     [saved] = artifact["findings"]
     assert Finding.model_validate(saved).model_dump() == saved
-    assert saved | {} == {"id": "critic-0-1", "source": "critic"} | finding
+    assert saved == {"id": "critic-0-1", "source": "critic"} | finding | {
+        "text": "Кнопка не подписана. Как воспроизвести: Открыть чат."
+    }
     assert len(factory_commits(app, task_id, "developer")) == 3
     assert (app.state.settings.artifacts_dir / task_id / "review-2-critic.json").is_file()
     assert events(app, task_id, "role_finished")[-1].payload["outcome"] == "blocked"
@@ -794,7 +818,10 @@ def test_retry_without_changes_from_base_needs_attention(graph):
 def test_fix_cycle_without_new_changes_rechecks_same_version(graph):
     app, client, me = graph
     gateway = app.state.gateway
-    finding = {"blocking": True, "criterion": None, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Кнопка не подписана."}
+    finding = {
+        "blocking": True, "criterion": 1, "file": "apps/chat/web/src/App.tsx", "line": 2, "text": "Кнопка не подписана.",
+        "reproduction": None,
+    }
     gateway.handlers["critic"] = lambda call: {"verdict": "changes_requested", "findings": [finding]}
     answers = iter([developer_answer("export function App() {\n  return 'ok'\n}\n")])
     gateway.handlers["developer"] = lambda call: next(answers, NO_CHANGE)

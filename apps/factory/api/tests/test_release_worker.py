@@ -216,7 +216,8 @@ def test_task_reaches_open_pr_and_passed_checks(setup):
     }
 
 
-def test_failed_check_closes_pr_and_fails_task(setup):
+def test_failed_check_without_rework_left_closes_pr_and_fails_task(setup):
+    setup.store.rework_limit = 0
     worker = opened(setup)
     setup.fake.add_pr_runs(setup.head, 1, chat_web="failure")
     drive(worker, setup.task_id)
@@ -233,11 +234,14 @@ def test_failed_check_closes_pr_and_fails_task(setup):
 
 
 @pytest.mark.parametrize("conclusion", ["cancelled", "timed_out", "action_required", "skipped", "neutral"])
-def test_non_success_conclusions_fail_checks(setup, conclusion):
+def test_unfinished_conclusions_need_retry_without_rework(setup, conclusion):
     worker = opened(setup)
     setup.fake.add_pr_runs(setup.head, 1, factory_paths=conclusion)
     drive(worker, setup.task_id)
-    assert setup.task().failure_kind == FailureKind.checks_failed
+    task = setup.task()
+    assert (task.status, task.failure_kind, task.rework_count) == (TaskStatus.needs_attention, None, 0)
+    assert f"factory-paths ({conclusion})" in task.halt_reason and "«Повторить»" in task.halt_reason
+    assert setup.fake.prs[1]["state"] == "open" and setup.fake.merges() == 0
 
 
 def test_runs_of_other_pr_head_attempt_or_app_are_not_counted(setup):
@@ -454,7 +458,7 @@ def test_close_crash_is_reconciled_after_restart(setup, monkeypatch, moment):
     monkeypatch.undo()
     drive(setup.worker(), setup.task_id)
     task = setup.task()
-    assert (task.status, task.failure_kind) == (TaskStatus.failed, FailureKind.checks_failed)
+    assert (task.status, task.rework_count) == (TaskStatus.developing, 1)
     assert setup.fake.prs[1]["state"] == "closed"
     patches = setup.fake.mutations().count(("PATCH", "/repos/SlavaPush/vibe-chat-app/pulls/1"))
     assert patches == 1

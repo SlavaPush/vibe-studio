@@ -552,7 +552,7 @@ function ReworkPanel({ task }: { task: Task }) {
     <section aria-labelledby="task-rework-heading" className="grid gap-1 text-sm">
       <h3 id="task-rework-heading" className="font-medium">
         {task.rework_count > 0
-          ? `Доработка после отката: попытка ${task.rework_count} из ${task.rework_limit}`
+          ? `Доработка: попытка ${task.rework_count} из ${task.rework_limit}`
           : 'Выпуск задачи остановлен'}
       </h3>
       {task.rework_reason && <p>Причина: {task.rework_reason}</p>}

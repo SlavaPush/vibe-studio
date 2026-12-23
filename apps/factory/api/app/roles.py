@@ -136,9 +136,21 @@ class QaTurn(Reply):
     actions: list[QaAction] = Field(max_length=8)
 
 
+class CriticFinding(ModelFinding):
+    reproduction: Annotated[str | None, clip(1000)] = Field(max_length=1000)
+
+    @model_validator(mode="after")
+    def anchored(self) -> "CriticFinding":
+        return self
+
+    def blocks(self, criteria: int) -> bool:
+        grounded = self.criterion is not None and self.criterion <= criteria
+        return self.blocking and (grounded or bool((self.reproduction or "").strip()))
+
+
 class CriticReview(Reply):
     verdict: Literal["pass", "changes_requested"]
-    findings: list[ModelFinding] = Field(max_length=10)
+    findings: list[CriticFinding] = Field(max_length=10)
 
 
 CHECKLIST = {
@@ -195,7 +207,7 @@ class Finding(Reply):
 
     @model_validator(mode="after")
     def anchored(self) -> "Finding":
-        if self.blocking and self.criterion is None and not self.file:
+        if self.source == "qa" and self.blocking and self.criterion is None and not self.file:
             raise ValueError("finding requires criterion or file")
         return self
 
@@ -380,9 +392,9 @@ await expect(page.getByLabel("Сообщение", { exact: true })).toBeVisible
 
 CRITIC = """Ты — ревьюер-критик фабрики. Проверь diff изменений интерфейса vibe-chat по требованиям и отчёту проверок.
 
-Верни verdict (pass или changes_requested) и findings. Каждое замечание: blocking, criterion (номер критерия или null), file и line (место в diff или null), text — конкретное описание на русском. У блокирующего замечания должен быть заполнен criterion или file.
+Верни verdict (pass или changes_requested) и findings. Каждое замечание: blocking, criterion (номер критерия или null), file и line (место в diff или null), text — конкретное описание на русском, reproduction (как воспроизвести ошибку: действия или вход, ожидаемый и фактический результат; null, если ошибки нет). У блокирующего замечания должен быть заполнен criterion или reproduction: без них фабрика считает замечание неблокирующим.
 Правила блокировки:
-- blocking = true только если пронумерованный критерий приёмки не выполнен или изменение содержит дефект: ошибку выполнения, сломанное существующее поведение, не собирающийся код;
+- blocking = true только если пронумерованный критерий приёмки не выполнен или изменение содержит воспроизводимую ошибку: ошибку выполнения, сломанное существующее поведение, не собирающийся код;
 - всё остальное — стиль, именование, дублирование, доступность, клавиатура, тесты, граничные случаи, требования, которых нет в критериях, — только blocking = false или не упоминается;
 - не требуй того, чего критерии приёмки не требуют, и не требуй добавления тестов;
 - если все критерии выполнены и дефектов нет, verdict = pass, даже если есть неблокирующие замечания.
@@ -461,9 +473,9 @@ QA_API = """Ты — QA фабрики. Ты пишешь один файл те
 
 CRITIC_API = """Ты — ревьюер-критик фабрики. Проверь diff изменений сервера и интерфейса vibe-chat по требованиям и отчёту проверок: серверный код, контракт API, схему БД (только добавочные изменения), зависимости, проверки входа и модерацию.
 
-Верни verdict (pass или changes_requested) и findings. Каждое замечание: blocking, criterion (номер критерия или null), file и line (место в diff или null), text — конкретное описание на русском. У блокирующего замечания должен быть заполнен criterion или file.
+Верни verdict (pass или changes_requested) и findings. Каждое замечание: blocking, criterion (номер критерия или null), file и line (место в diff или null), text — конкретное описание на русском, reproduction (как воспроизвести ошибку: запрос или действия, ожидаемый и фактический результат; null, если ошибки нет). У блокирующего замечания должен быть заполнен criterion или reproduction: без них фабрика считает замечание неблокирующим.
 Правила блокировки:
-- blocking = true только если пронумерованный критерий приёмки не выполнен или изменение содержит дефект: ошибку выполнения, сломанное существующее поведение, не собирающийся код, ослабление проверок входа или модерации, неаддитивное изменение схемы БД;
+- blocking = true только если пронумерованный критерий приёмки не выполнен или изменение содержит воспроизводимую ошибку: ошибку выполнения, сломанное существующее поведение, не собирающийся код, ослабление проверок входа или модерации (в reproduction — запрос, который теперь проходит без проверки), неаддитивное изменение схемы БД (в reproduction — инструкция SQL, которая меняет или удаляет существующее);
 - всё остальное — стиль, именование, дублирование, доступность, клавиатура, тесты, граничные случаи, требования, которых нет в критериях, — только blocking = false или не упоминается;
 - не требуй того, чего критерии приёмки не требуют, и не требуй добавления тестов;
 - если все критерии выполнены и дефектов нет, verdict = pass, даже если есть неблокирующие замечания.

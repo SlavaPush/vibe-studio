@@ -152,6 +152,7 @@ def test_server_review_without_owner_summary_needs_attention(setup):
 
 
 def test_agent_reject_closes_server_pr_without_owner(setup):
+    setup.store.rework_limit = 0
     worker = server_task(setup)
     setup.gateway.handlers["pr_reviewer"] = lambda call: pr_review_answer("reject", summary=SUMMARY)
     drive(worker, setup.task_id)

@@ -65,7 +65,9 @@ class Contour(StrEnum):
     server = "server"
 
 
-REWORK_SOURCES = frozenset({FailureKind.verify_failed, FailureKind.rolled_back, FailureKind.checks_failed})
+REWORK_SOURCES = frozenset(
+    {FailureKind.verify_failed, FailureKind.rolled_back, FailureKind.checks_failed, FailureKind.pr_rejected}
+)
 
 
 class AgentRole(StrEnum):

@@ -172,7 +172,7 @@ export const EVENT_TYPE_LABELS: Record<TaskEventType, string> = {
   release_blocked: 'Выпуск заблокирован',
   release_unblocked: 'Блокировка снята',
   external_publish: 'Публикация вне фабрики',
-  rework_started: 'Доработка после отката',
+  rework_started: 'Доработка',
   owner_review_requested: 'Ждёт одобрения владельца',
   owner_review: 'Отзыв владельца',
   prod_status: 'Выпуск на prod',
