@@ -52,12 +52,13 @@ SPEC = {
 }
 ROUTES = {
     AgentRole.researcher: ("anthropic/claude-haiku-5-5", "openai/gpt-6-luna", "low", 8192),
-    AgentRole.supervisor: ("anthropic/claude-fable-5-2", "openai/gpt-6.2-sol", "medium", 8192),
-    AgentRole.developer: ("anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "medium", 32000),
+    AgentRole.supervisor: ("anthropic/claude-fable-5-2", "openai/gpt-6.3-astra", "medium", 8192),
+    AgentRole.developer: ("anthropic/claude-opus-5-6", "openai/gpt-6.3-astra", "medium", 32000),
     AgentRole.qa: ("anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "medium", 16000),
     AgentRole.critic: ("anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "medium", 16000),
     AgentRole.pr_reviewer: ("anthropic/claude-sonnet-5-6", "openai/gpt-6.2-sol", "medium", 16000),
 }
+OPUS_COST = (120 * 4.00 + 30 * 20.00) / 1_000_000
 SONNET_COST = (120 * 2.00 + 30 * 10.00) / 1_000_000
 SOL_COST = (200 * 2.00 + 40 * 10.00) / 1_000_000
 
@@ -99,22 +100,22 @@ def test_anthropic_call_uses_effort_schema_and_accounting(setup):
     reply = make().structured(store, task_id, AgentRole.developer, "implement", "SYSTEM", "USER", Turn)
     assert reply.actions[0].path == "web/src/App.tsx"
     [call] = claude.calls
-    assert call["model"] == "claude-sonnet-5-6"
+    assert call["model"] == "claude-opus-5-6"
     assert call["max_tokens"] == 32000
     assert call["system"] == "SYSTEM" and call["messages"] == [{"role": "user", "content": "USER"}]
     assert call["output_config"] == {"effort": "medium", "format": {"type": "json_schema", "schema": provider_schema(Turn)}}
     assert call["timeout"] == 300
     task = store.get_task(task_id)
     assert (task.usage.model_calls, task.usage.input_tokens, task.usage.output_tokens) == (1, 120, 30)
-    assert raw_cost(store, task_id) == pytest.approx(SONNET_COST)
-    assert task.usage.cost_usd == round(SONNET_COST, 4)
-    assert model_events(store, task_id) == ["developer/implement anthropic/claude-sonnet-5-6"]
+    assert raw_cost(store, task_id) == pytest.approx(OPUS_COST)
+    assert task.usage.cost_usd == round(OPUS_COST, 4)
+    assert model_events(store, task_id) == ["developer/implement anthropic/claude-opus-5-6"]
     [event] = [item for item in store.events_after(task_id, 0, 1000) if item.tool == "model"]
     assert event.payload == {
-        "arguments": "developer/implement anthropic/claude-sonnet-5-6",
+        "arguments": "developer/implement anthropic/claude-opus-5-6",
         "result": "ok",
         "provider": "anthropic",
-        "model": "claude-sonnet-5-6",
+        "model": "claude-opus-5-6",
         "effort": "medium",
     }
 
@@ -224,13 +225,13 @@ def test_cost_counts_input_and_output_separately(setup, caplog):
 def test_model_without_price_adds_tokens_but_not_cost(setup, caplog):
     store, task_id, claude, _, make = setup
     gateway = make()
-    del gateway.models["capabilities"]["anthropic/claude-sonnet-5-6"]["price_usd_per_mtok"]
+    del gateway.models["capabilities"]["anthropic/claude-opus-5-6"]["price_usd_per_mtok"]
     claude.answer = json.dumps(TURN)
     with caplog.at_level(logging.WARNING, logger="factory.models"):
         gateway.structured(store, task_id, AgentRole.developer, "implement", "S", "U", Turn)
     task = store.get_task(task_id)
     assert (task.usage.input_tokens, task.usage.output_tokens, raw_cost(store, task_id)) == (120, 30, 0)
-    assert "anthropic/claude-sonnet-5-6 has no price" in caplog.text
+    assert "anthropic/claude-opus-5-6 has no price" in caplog.text
 
 
 def test_qa_prompt_requires_mock_module_and_exact_locators():
@@ -319,7 +320,7 @@ def test_answer_outside_schema_is_rejected(setup, answer):
     assert len(claude.calls) == 2
     task = store.get_task(task_id)
     assert task.usage.output_tokens == 60 and task.usage.model_calls == 2
-    assert raw_cost(store, task_id) == pytest.approx(2 * SONNET_COST)
+    assert raw_cost(store, task_id) == pytest.approx(2 * OPUS_COST)
 
 
 def test_openai_answer_outside_schema_is_counted(setup):
@@ -366,11 +367,11 @@ def test_valid_second_answer_is_accepted_after_schema_error(setup):
     assert first["system"] == second["system"] == "S"
     assert first["messages"][0]["content"] == "U"
     retry = second["messages"][0]["content"]
-    assert retry.startswith("U\n\nПредыдущий ответ отклонён: anthropic/claude-sonnet-5-6: answer does not match schema")
+    assert retry.startswith("U\n\nПредыдущий ответ отклонён: anthropic/claude-opus-5-6: answer does not match schema")
     assert "extra" in retry and retry.endswith("Верни ответ заново строго по схеме.")
     task = store.get_task(task_id)
     assert task.usage.model_calls == 2 and task.usage.output_tokens == 60
-    assert raw_cost(store, task_id) == pytest.approx(2 * SONNET_COST)
+    assert raw_cost(store, task_id) == pytest.approx(2 * OPUS_COST)
 
 
 def test_retry_note_is_clipped(setup):

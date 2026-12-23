@@ -26,7 +26,7 @@
 | --- | --- |
 | Интерфейс | React, TypeScript, Vite, shadcn/ui |
 | Сервер | FastAPI, LangGraph, Python 3.12 |
-| Модели | Anthropic Claude и OpenAI, у каждой роли свой резерв; одна таблица моделей по ролям (Fable 5.2 — Supervisor, Sonnet — разработчик, QA, критик и агент ревью PR, Haiku — фильтр и исследователь), оценка стоимости задачи |
+| Модели | Anthropic Claude и OpenAI, у каждой роли свой резерв; одна таблица моделей по ролям (Fable 5.2 — Supervisor, Opus — разработчик, Sonnet — QA, критик и агент ревью PR, Haiku — фильтр и исследователь), оценка стоимости задачи |
 | Хранение | SQLite на диске компьютера или VPS, где работает фабрика; PostgreSQL поддерживается |
 | Деплой | Фабрика работает на VPS владельца за Caddy с HTTPS (`infra/`) или локально; чат выпускает на Render через GitHub App и Render API |
 | Проверки | Docker и Playwright, GitHub Actions, ruleset ветки main |
@@ -282,8 +282,8 @@ cd apps/factory/api && uv run python -m scripts.check_branch --repo "$VIBE_CHAT_
 | --- | --- | --- | --- |
 | Фильтр приёма (`intake_filter`) | модерация OpenAI `omni-moderation-latest` и `claude-haiku-5-5` `low` | `gpt-6-luna` `low` | 1024 |
 | Исследователь | `claude-haiku-5-5` `low` | `gpt-6-luna` `low` | 8192 |
-| Supervisor | `claude-fable-5-2` `medium` | `gpt-6.2-sol` `medium` | 8192 |
-| Разработчик | `claude-sonnet-5-6` `medium` (усиленный вариант по решению владельца: `claude-opus-5-6` `medium`, резерв `gpt-6.2-sol`; обе модели описаны в `capabilities`, переключение — одна строка `roles.developer` и перезапуск API) | `gpt-6.2-sol` `medium` | 32000 |
+| Supervisor | `claude-fable-5-2` `medium` | `gpt-6.3-astra` `medium` | 8192 |
+| Разработчик | `claude-opus-5-6` `medium` (вариант дешевле: `claude-sonnet-5-6` `medium`, резерв `gpt-6.2-sol`; обе модели описаны в `capabilities`, переключение — одна строка `roles.developer` и перезапуск API) | `gpt-6.3-astra` `medium` | 32000 |
 | QA | `claude-sonnet-5-6` `medium` | `gpt-6.2-sol` `medium` | 16000 |
 | Критик | `claude-sonnet-5-6` `medium` (усиленный вариант по решению владельца: `gpt-6.3-astra` `medium`, резерв `claude-fable-5-2`) | `gpt-6.2-sol` `medium` | 16000 |
 | Агент ревью PR | `claude-sonnet-5-6` `medium` | `gpt-6.2-sol` `medium` | 16000 |
