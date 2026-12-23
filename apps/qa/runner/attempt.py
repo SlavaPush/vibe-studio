@@ -3,10 +3,12 @@ import secrets
 import time
 from pathlib import Path
 
-from . import files, registry, results, sandbox
+from . import files, registry, results, sandbox, verdict
 from .catalog import GENERATED_FILES, SCENARIOS, SHA, Scenario
 from .generate import CHAT_REPLY, FILE_LIMIT, SUFFIX, digest
-from .checks import Blocked, DATA, HERE, ReportError, judge, make_opener, now, read_report, read_version, version_reasons
+from .checks import (
+    Blocked, DATA, HERE, ReportError, judge, make_opener, now, read_report, read_version, version_reasons, wake,
+)
 
 ATTEMPTS = DATA / "attempts"
 DIRECTORY_MODE = 0o700 if DATA == HERE else 0o750
@@ -100,7 +102,11 @@ def perform(conn, attempt: dict, directory: Path, lease: registry.Lease | None, 
                 registry.measure(conn, target, record)
         return record
 
+    awake = wake(opener, url, sandbox.check_stop)
     watch("before")
+    if not awake:
+        attempt["unavailable"] = True
+        raise Blocked(verdict.UNAVAILABLE)
     try:
         if version_reasons(attempt["chat_sha"], versions):
             return

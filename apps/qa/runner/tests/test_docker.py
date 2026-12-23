@@ -43,6 +43,24 @@ def port(container, number):
     return value
 
 
+def waker(addresses):
+    return lambda opener, url, tick: checks.wake(
+        opener, addresses[f"{url}/api/version"].removesuffix("/api/version"), tick)
+
+
+class Asleep:
+    def __init__(self, opener, seconds):
+        self.opener = opener
+        self.ready_at = time.monotonic() + seconds
+
+    def open(self, url, timeout):
+        left = self.ready_at - time.monotonic()
+        if left > 0:
+            time.sleep(min(timeout, left))
+            raise TimeoutError("timed out")
+        return self.opener.open(url, timeout=timeout)
+
+
 class DockerCase(unittest.TestCase):
     login_delay = 0
     broken_heading = False
@@ -183,7 +201,7 @@ ENV TEST_SHA={sha}
         def read(opener, url, phase):
             return checks.read_version(opener, addresses[url], phase)
 
-        cls.enterClassContext(patch.object(attempt, "read_version", read))
+        cls.enterClassContext(patch.multiple(attempt, read_version=read, wake=waker(addresses)))
         for url in addresses:
             deadline = time.monotonic() + 5
             while (record := read(checks.make_opener(sandbox.ROOT_CA), url, "before")).get("commit") != CHAT_SHA:

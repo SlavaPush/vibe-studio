@@ -4,6 +4,7 @@ import os
 import re
 import ssl
 import tarfile
+import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +14,8 @@ from . import files
 HERE = Path(__file__).resolve().parents[3] / "infra" / "local"
 DATA = Path(os.environ.get("QA_DATA_DIR") or HERE)
 VERSION_TIMEOUT = 5
+WAKE_LIMIT = 120
+WAKE_INTERVAL = 1
 RESULTS_MB = 64
 REPORT_LIMIT = files.LIMITS["report"]
 ORDER = ("stale", "blocked", "failed")
@@ -55,6 +58,21 @@ def make_opener(root_ca: Path | None) -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(
         urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), NoRedirect
     )
+
+
+def wake(opener: urllib.request.OpenerDirector, url: str, tick) -> bool:
+    deadline = time.monotonic() + WAKE_LIMIT
+    while True:
+        tick()
+        try:
+            with opener.open(f"{url}/healthz", timeout=VERSION_TIMEOUT) as response:
+                if json.loads(response.read(64 * 1024)) == {"status": "ok"}:
+                    return True
+        except (OSError, http.client.HTTPException, ValueError, RecursionError):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(WAKE_INTERVAL)
 
 
 def read_version(opener: urllib.request.OpenerDirector, url: str, phase: str) -> dict:

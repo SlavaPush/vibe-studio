@@ -1,13 +1,15 @@
 import json
 import secrets
+import time
 from concurrent.futures import ThreadPoolExecutor, wait
+from unittest.mock import patch
 
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from access.tests import test_registry as db
 from apps.qa.runner import attempt, catalog, queue, registry, sandbox, verdict, worker
-from apps.qa.runner.tests.test_docker import DockerCase, docker
+from apps.qa.runner.tests.test_docker import Asleep, DockerCase, docker
 
 
 class Driver(DockerCase):
@@ -108,6 +110,20 @@ class Replay(Driver):
         self.assertEqual([(a[0], a[1]) for a in attempts], [("smoke", "passed"), ("login", "blocked"), ("login", "blocked")])
         self.assertIn("хеш файла не совпадает с сохранённым", " ".join(attempts[1][2]))
         self.assertEqual(attempts[1][2], attempts[2][2])
+
+    def test_sleeping_environment_keeps_lease(self):
+        real, waits = attempt.wake, []
+
+        def wake(opener, url, tick):
+            started = time.monotonic()
+            result = real(opener if waits else Asleep(opener, 20), url, tick)
+            waits.append(time.monotonic() - started)
+            return result
+
+        with patch.object(attempt, "wake", wake), patch.object(sandbox, "TIME_LIMIT", 15):
+            _, ((conclusion, _, _), attempts) = self.task("smoke", self.sha)
+        self.assertGreater(waits[0], 15)
+        self.assertEqual((conclusion, [item[:2] for item in attempts]), ("pass", [("smoke", "passed")]))
 
     def test_missing_image_record(self):
         record = self.root / "images" / self.sha

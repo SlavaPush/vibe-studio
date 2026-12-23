@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 
 from access.tests import test_registry as db
 from apps.qa.runner import attempt, catalog, checks, registry, sandbox
-from apps.qa.runner.tests.test_docker import DockerCase, ROOT, docker, tagged
+from apps.qa.runner.tests.test_docker import DockerCase, ROOT, docker, tagged, waker
 from infra.local import run_attempt
 
 
@@ -31,6 +31,7 @@ def serve():
     catalog.HERE = root
     attempt.ATTEMPTS = root / "attempts"
     attempt.read_version = lambda opener, url, phase: checks.read_version(opener, addresses[url], phase)
+    attempt.wake = waker(addresses)
     connect = psycopg.connect
     with patch.object(psycopg, "connect", lambda **kwargs: connect(**(kwargs | {"port": port}))):
         sys.exit(run_attempt.main())

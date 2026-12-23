@@ -12,9 +12,9 @@ import psycopg
 from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 
-from . import attempt, files, protocol, registry, sandbox
+from . import attempt, files, protocol, registry, sandbox, verdict
 from .catalog import RESEARCH_FILES
-from .checks import Blocked, DATA, clean, make_opener, now, read_version
+from .checks import Blocked, DATA, clean, make_opener, now, read_version, wake
 
 RESEARCHES = DATA / "researches"
 CLARIFICATIONS = 2
@@ -439,12 +439,15 @@ def execute(conn, research: Research, operations: list, clarify, *, lock=context
             raise Finished("replan", "запись среды в реестре изменилась после подтверждения плана")
         if url != f"https://{environment.host}":
             raise Finished("blocked", "адрес реестра не соответствует настроенной среде")
+        awake = phase != "before" or wake(opener, url, tick)
         version = read_version(opener, f"{url}/api/version", phase)
         record["versions"].append(version)
         if phase != "during":
             with conn.transaction():
                 research.check(conn)
                 registry.measure(conn, research.target, version)
+        if not awake:
+            raise Finished("blocked", verdict.UNAVAILABLE)
         if "error" in version:
             raise Finished("blocked", "версию среды не удалось прочитать")
         if version["commit"] is None:
