@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { Attempt, Participant, Report, Run, TestRecord } from '@/api/types'
+import { HealReport } from '@/components/AgentRuns'
 import { ScenarioSignal } from '@/components/common'
 import { Proofs } from '@/components/Evidence'
 import { Icon } from '@/components/Icon'
@@ -255,6 +256,7 @@ export function RunDetails({ run, data, tick, me, onChanged, onReport, writable 
             ? <AttemptDetails attempt={problem} report={report} test={test} onStale={reload} />
             : <Status run={run} data={data} />}
           {report && <ReportExplanation report={report} />}
+          {report && <HealReport heal={report.heal} />}
           {report && <Recordings key={run.id} scenarios={scenarios} run={run} report={report} onStale={reload} />}
           {report && <Scenarios scenarios={scenarios} run={run} report={report} test={test} onStale={reload} />}
           {publishable && (

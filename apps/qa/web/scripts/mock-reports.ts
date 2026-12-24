@@ -11,6 +11,7 @@ export const emptyReport = (runId: string): Json => ({
   analysis: { human_review: false, failures: [], explanation_state: 'none', explanation_reason: null },
   usage: { calls: [], cost_usd: 0, chat: null },
   timing: { queue_ms: null, generation_ms: null, execution_ms: null, human_wait_ms: null },
+  heal: null,
 })
 
 const fileOf = (evidence: Json) => (id: string, attemptId: string, kind: string, extra: Json): Json => ({
@@ -109,5 +110,6 @@ export function sampleReport(examples: Json): Json {
       chat: null,
     },
     timing: { queue_ms: 1000, generation_ms: 42000, execution_ms: 16000, human_wait_ms: 30000 },
+    heal: null,
   }
 }

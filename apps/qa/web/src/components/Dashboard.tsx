@@ -41,7 +41,6 @@ function Limits({ overview }: { overview: Overview }) {
         <Muted>Данные о лимитах недоступны. Остаток неизвестен.</Muted>
       ) : (
         <ul className="grid gap-1 text-sm">
-          <li>Задачи по тексту: всего {limits.tasks.total_remaining}.</li>
           <li>Проверки ответа чата: {remaining(limits.chat_reply)}.</li>
           <li>Сброс: {formatTime(limits.resets_at)}.</li>
           <li>{limits.paid_allowed ? 'Платные операции разрешены.' : 'Новые платные операции остановлены владельцем.'}</li>
@@ -49,13 +48,6 @@ function Limits({ overview }: { overview: Overview }) {
       )}
     </div>
   )
-}
-
-function taskLimit(overview: Overview): string {
-  const { limits } = overview
-  if (limits === null) return 'Остаток задач по тексту на сутки неизвестен: данные о лимитах недоступны.'
-  const left = `Осталось задач по тексту на сутки UTC: ${limits.tasks.total_remaining}. Сброс: ${formatTime(limits.resets_at)}.`
-  return limits.paid_allowed ? left : `${left} Новые платные операции остановлены владельцем, задача не будет принята.`
 }
 
 interface FormProps {
@@ -73,8 +65,9 @@ function TextForm({ overview, onCreated, onRefresh, writable }: FormProps) {
   const [invalid, setInvalid] = useState<string | null>(null)
   const action = useAction<CreateTextTask, Task>('create-text', createTask, onCreated)
   const locked = action.sending || action.awaiting
+  const stopped = overview.limits?.paid_allowed === false
 
-  const choose = (sample: TaskExample) => {
+  const choose =(sample: TaskExample) => {
     setText(sample.text)
     choice.chooseEnvironment(sample.environment)
     setInvalid(null)
@@ -131,12 +124,14 @@ function TextForm({ overview, onCreated, onRefresh, writable }: FormProps) {
             className={fieldClass}
             value={text}
             disabled={locked}
-            aria-describedby={`${textId}-limit`}
+            aria-describedby={stopped ? `${textId}-stopped` : undefined}
             onChange={(event) => { setText(event.target.value); setInvalid(null) }}
           />
-          <p id={`${textId}-limit`} className="text-xs text-muted-foreground">
-            {taskLimit(overview)}
-          </p>
+          {stopped && (
+            <p id={`${textId}-stopped`} className="text-xs text-muted-foreground">
+              Новые платные операции остановлены владельцем, задача не будет принята.
+            </p>
+          )}
         </div>
         {invalid && (
           <p role="alert" className="text-sm text-destructive">

@@ -203,7 +203,9 @@ describe('обзор', () => {
     expect(screen.getByText('Откат Factory rel_83, Участник 1')).toBeInTheDocument()
     expect(screen.getByText('Запуск run_9, Участник 2, ждёт доступа к stage')).toBeInTheDocument()
     await userEvent.click(screen.getByText('Доступные лимиты'))
-    expect(screen.getByText('Задачи по тексту: всего 12.')).toBeInTheDocument()
+    expect(screen.getByText('Проверки ответа чата: у вас 5, всего 20.')).toBeInTheDocument()
+    expect(screen.getByText('Платные операции разрешены.')).toBeInTheDocument()
+    expect(screen.queryByText(/Задачи по тексту: всего/)).not.toBeInTheDocument()
   })
 
   it('неизвестные значения не показываются нулём, неготовая среда недоступна', async () => {
@@ -218,7 +220,6 @@ describe('обзор', () => {
     expect(screen.getByText('Версия не подтверждена')).toBeInTheDocument()
     expect(screen.queryByText(/у вас 0/)).not.toBeInTheDocument()
     await userEvent.click(await screen.findByRole('button', { name: 'Новая проверка' }))
-    expect(screen.getByText(/Остаток задач по тексту на сутки неизвестен/)).toBeInTheDocument()
     const stage = screen.getAllByRole('option', { name: /^stage:/ }) as HTMLOptionElement[]
     expect(stage).toHaveLength(2)
     for (const option of stage) expect(option.disabled).toBe(true)

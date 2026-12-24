@@ -1,4 +1,5 @@
 import type {
+  AgentRun,
   ApiError,
   CancelRun,
   ConfirmPublication,
@@ -168,7 +169,13 @@ export async function downloadFile(runId: string, fileId: string): Promise<{ blo
 
 export const listTests = (taskId: string) => getJson<TestRecord[]>(`/api/tasks/${id(taskId)}/tests`)
 
-export const testFileUrl = (testId: string) => `/api/tests/${id(testId)}/file`
+export const listAgentRuns = (taskId: string) =>
+  getJson<AgentRun[]>(`/api/tasks/${id(taskId)}/agent-runs`).catch((error: unknown) => {
+    if (asApiError(error).status === 404) return []
+    throw error
+  })
+
+export const testFileUrl =(testId: string) => `/api/tests/${id(testId)}/file`
 
 export async function getTestFile(testId: string): Promise<{ bytes: ArrayBuffer; name: string | null }> {
   const response = await request(testFileUrl(testId))

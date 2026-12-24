@@ -1,7 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { decideTask, getOverview, getTask, listPlans, listRuns, listTests } from '@/api/client'
+import { decideTask, getOverview, getTask, listAgentRuns, listPlans, listRuns, listTests } from '@/api/client'
 import type {
   Actor,
+  AgentRun,
   CancelTask,
   Check,
   Overview,
@@ -14,6 +15,7 @@ import type {
   TaskDecision,
   TestRecord,
 } from '@/api/types'
+import { AgentSection } from '@/components/AgentRuns'
 import { LoadProblem, StreamStatus } from '@/components/common'
 import { Icon } from '@/components/Icon'
 import { RunCancel, RunRepeat } from '@/components/RunActions'
@@ -49,9 +51,10 @@ export interface CardData {
   overview: Overview
   plans: Plan[]
   tests: TestRecord[]
+  agents: AgentRun[]
 }
 
-const REPORT_EVENTS = new Set<QaEvent['type']>(['run_created', 'run_changed', 'attempt_changed', 'file_changed', 'report_updated'])
+const REPORT_EVENTS = new Set<QaEvent['type']>(['agent_changed','run_created', 'run_changed', 'attempt_changed', 'file_changed', 'report_updated'])
 const RUN_EVENTS = new Set<QaEvent['type']>(['run_created', 'run_changed', 'report_updated'])
 
 function Field({ name, children }: { name: string; children: ReactNode }) {
@@ -520,6 +523,7 @@ function useReportTicks(taskId: string, runIds: () => string[]) {
     onReport: (report: Report) => {
       for (const item of report.attempts) owners.current.set(item.id, report.run_id)
       for (const item of report.files) owners.current.set(item.id, report.run_id)
+      if (report.heal) owners.current.set(report.heal.id, report.run_id)
     },
   }
 }
@@ -539,8 +543,9 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
   const live = useLive(
     async (): Promise<CardData> => {
       const [task, runs, overview] = await Promise.all([getTask(taskId), listRuns(taskId), getOverview()])
-      const [plans, tests] = await Promise.all([listPlans(taskId), task.kind === 'text' ? listTests(taskId) : []])
-      return { task, runs, overview, plans, tests }
+      const text = task.kind === 'text'
+      const [plans, tests, agents] = await Promise.all([listPlans(taskId), text ? listTests(taskId) : [], text ? listAgentRuns(taskId) : []])
+      return { task, runs, overview, plans, tests, agents }
     },
     {
       path: `/api/tasks/${encodeURIComponent(taskId)}/events`,
@@ -590,7 +595,7 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
     )
   }
 
-  const { task, runs, overview, plans, tests } = data
+  const { task, runs, overview, plans, tests, agents } = data
   const writable = stream === 'open' && !live.error
   if (runId) {
     const selected = runs.find((run) => run.id === runId && run.task_id === task.id && task.id === taskId)
@@ -728,6 +733,7 @@ export function TaskCard({ taskId, runId, comparisonLink, me, memory, stream, on
           />
         </fieldset>
       </Section>
+      <AgentSection task={task} runs={agents} />
       {task.kind === 'text' && <fieldset disabled={!writable}><PlanSection {...decisions} plans={plans} /></fieldset>}
       {task.kind === 'text' && <TestSection tests={tests} plans={plans} currentId={task.test_id} />}
       <Section id="task-runs-title" title={`Запуски задачи «${taskTitle(task, overview)}»`}>

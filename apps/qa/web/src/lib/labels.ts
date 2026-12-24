@@ -1,4 +1,7 @@
 import type {
+  AgentKind,
+  AgentOutcome,
+  AgentStatus,
   AttemptCategory,
   AttemptResult,
   AttemptStatus,
@@ -54,8 +57,45 @@ export const TASK_STEP: Record<TaskStep, string> = {
   plan: 'план',
   research: 'исследование',
   generate: 'создание файла',
-  verify: 'сверка',
+  verify: 'проверка файла',
   start: 'создание запуска',
+}
+
+export const AGENT_KIND: Record<AgentKind, string> = {
+  planner: 'Planner, план теста',
+  generator: 'Generator, файл теста',
+  healer: 'Healer, исправление теста',
+}
+
+export const AGENT_STATUS: Record<AgentStatus, string> = {
+  waiting: 'Ждёт запуска',
+  running: 'Работает',
+  finished: 'Завершён',
+  cancelled: 'Отменён',
+}
+
+export const AGENT_OUTCOME: Record<AgentOutcome, string> = {
+  done: 'Готово',
+  unchanged: 'Тест не изменён',
+  rejected: 'Результат отклонён',
+  failed: 'Нет результата',
+  provider_error: 'Модель недоступна',
+  timeout: 'Истекло время шага',
+  interrupted: 'Работа прервана',
+}
+
+export const HEAL_RESULT: Record<AgentStatus | AgentOutcome, string> = {
+  waiting: 'Healer ждёт запуска. Он проверит, можно ли исправить тест.',
+  running: 'Healer разбирает ошибку теста. Результаты запуска уже доступны.',
+  finished: 'Работа healer завершена.',
+  cancelled: 'Исправление отменено. Тест не изменён.',
+  done: 'Тест исправлен, создан новый запуск. Заключение этого запуска не изменилось.',
+  unchanged: 'Healer не изменил тест. Заключение запуска не изменилось.',
+  rejected: 'Исправление отклонено проверкой файла. Тест не изменён.',
+  failed: 'Healer не выдал результат. Тест не изменён.',
+  provider_error: 'Модель недоступна. Тест не изменён.',
+  timeout: 'Истекло время работы healer. Тест не изменён.',
+  interrupted: 'Работа healer прервана. Тест не изменён.',
 }
 
 export const RUN_STATUS: Record<RunStatus, string> = {
@@ -78,6 +118,7 @@ export const EVENT_TYPE: Record<EventType, string> = {
   task_changed: 'Задача изменена',
   plan_changed: 'План изменён',
   test_changed: 'Тест изменён',
+  agent_changed: 'Запуск агента изменён',
   run_created: 'Запуск создан',
   run_changed: 'Запуск изменён',
   cancel_requested: 'Запрошена отмена',
@@ -112,7 +153,6 @@ export const REASON: Record<string, string> = {
   repository_not_registered: 'репозиторий не зарегистрирован',
   environment_unavailable: 'среда не зарегистрирована в реестре',
   paid_operations_stopped: 'новые платные операции остановлены владельцем',
-  model_limit: 'исчерпан лимит обращений или токенов',
   provider_limit: 'исчерпан лимит расходов у провайдера',
   model_configuration: 'модель не настроена: нет ключа, цены или подменённых ответов',
   model_unavailable: 'провайдер отклонил обращение к модели',
@@ -131,12 +171,15 @@ export const REASON: Record<string, string> = {
   unsafe_content: 'файл теста содержит данные, похожие на ключ или учётные данные; тест не создан',
   test_invalid: 'байты файла теста не совпадают с записью',
   check_unavailable: 'скрипт проверки файла недоступен или завершился сбоем; допуска нет',
-  test_rejected: 'тест отклонён проверкой структуры или сверкой; повтор начнётся с исследования',
+  test_rejected: 'файл теста отклонён проверкой; повтор создаст файл заново',
+  agent_failed: 'агент не выдал результат',
+  agent_timeout: 'истекло предельное время шага',
+  agent_interrupted: 'работа агента прервана',
 }
 
 export const TEST_STATUS: Record<string, string> = {
   generated: 'создан, ждёт проверки',
-  verified: 'прошёл проверку структуры и сверку',
+  verified: 'прошёл проверку',
   rejected: 'отклонён, запуск запрещён',
 }
 

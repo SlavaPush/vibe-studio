@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiRequestError, asApiError, getReport, listPlans } from '@/api/client'
 import type { Plan, Report, Run } from '@/api/types'
+import { agentActive } from '@/lib/agents'
 import { POLL_MS } from '@/lib/use-live'
 
 export interface ReportProps {
@@ -37,7 +38,7 @@ export function useRunReport({ run, tick, onLoaded }: ReportProps) {
         setReport(value)
         setError(null)
         notify.current?.(value)
-        if (value.analysis?.explanation_state === 'pending') timer = setTimeout(reload, POLL_MS)
+        if (value.analysis?.explanation_state === 'pending' || (value.heal && agentActive(value.heal))) timer = setTimeout(reload, POLL_MS)
       },
       (failure: unknown) => {
         const problem = asApiError(failure)

@@ -32,8 +32,8 @@ describe('задача по тексту', () => {
     const user = userEvent.setup()
     render(<App />)
     await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
-    expect(await screen.findByText(/Осталось задач по тексту на сутки UTC: 12\. Сброс: 19\.12/)).toBeInTheDocument()
-    await user.click(screen.getByText('Образцы задач'))
+    await user.click(await screen.findByText('Образцы задач'))
+    expect(screen.queryByText(/задач по тексту на сутки/)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Проверь сохранение модели (prod)' }))
     const field = screen.getByLabelText('Текст задачи')
     expect(field).toHaveValue('Проверь сохранение модели')
@@ -50,27 +50,26 @@ describe('задача по тексту', () => {
     })
   })
 
-  it('нулевой остаток отличается от неизвестного, ошибка квоты не стирает текст', async () => {
+  it('остановка платных операций видна в форме, отказ не стирает текст', async () => {
     window.location.hash = ''
     const api = fakeApi()
     signedIn(api)
     const overview = example<Overview>('Overview')
-    overview.limits = { ...overview.limits!, tasks: { participant_remaining: 0, total_remaining: 0 } }
+    overview.limits = { ...overview.limits!, paid_allowed: false }
     api.on('GET /api/overview', overview)
     api.on('GET /api/tasks', [])
     api.on('GET /api/runs', [])
     api.on('POST /api/tasks', () =>
-      apiError(429, 'quota_exceeded', 'Достигнут суточный предел задач или запусков.', { 'Retry-After': '60' }),
+      apiError(403, 'paid_operations_stopped', 'Платные операции остановлены.'),
     )
     const user = userEvent.setup()
     render(<App />)
     await user.click(await screen.findByRole('button', { name: 'Новая проверка' }))
-    expect(await screen.findByText(/Осталось задач по тексту на сутки UTC: 0\./)).toBeInTheDocument()
-    expect(screen.queryByText(/неизвестен/)).not.toBeInTheDocument()
+    expect(await screen.findByLabelText('Текст задачи')).toHaveAccessibleDescription(/остановлены владельцем, задача не будет принята/)
     await user.selectOptions(screen.getByLabelText('Среда задачи'), 'stage')
     await user.type(screen.getByLabelText('Текст задачи'), 'Проверь тему')
     await user.click(screen.getByRole('button', { name: 'Поставить задачу' }))
-    expect(await screen.findByText(/Достигнут суточный предел/)).toBeInTheDocument()
+    expect(await screen.findByText('Платные операции остановлены.')).toBeInTheDocument()
     expect(screen.getByLabelText('Текст задачи')).toHaveValue('Проверь тему')
   })
 
