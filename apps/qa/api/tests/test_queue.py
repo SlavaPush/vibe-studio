@@ -12,7 +12,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from access.tests import test_registry as registry
-from apps.qa.runner import attempt, checks, queue, research, sandbox, worker
+from apps.qa.runner import agent, attempt, checks, queue, research, sandbox, worker
 from conftest import add_scenario
 
 
@@ -84,6 +84,7 @@ def running(monkeypatch, execute):
     shutdown = threading.Event()
     monkeypatch.setattr(attempt, "recover", lambda conn: [])
     monkeypatch.setattr(research, "recover", lambda conn: [])
+    monkeypatch.setattr(agent, "recover", lambda conn: [])
     monkeypatch.setattr(worker, "execute", execute)
     with registry.connect("qa_runner") as conn, ThreadPoolExecutor(1) as pool:
         future = pool.submit(worker.serve, conn, None, shutdown)

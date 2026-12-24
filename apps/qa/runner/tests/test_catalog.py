@@ -172,6 +172,7 @@ class Measurements(unittest.TestCase):
         errors = io.StringIO()
         with patch.object(attempt, "measure_unconfirmed", measure), patch.object(worker.queue, "claim", claim), \
                 patch.object(worker.queue, "check_pending"), patch.object(worker.research, "recover"), \
+                patch.object(worker.agent, "recover"), \
                 patch.object(worker.results, "maintain"), patch.object(worker, "claim_research", return_value=None), \
                 contextlib.redirect_stderr(errors), ThreadPoolExecutor(2) as pool:
             running = pool.submit(worker.process, Mock(), Mock(), shutdown, pool)
@@ -211,6 +212,7 @@ class Measurements(unittest.TestCase):
                 patch.object(worker, "complete", complete), patch.object(worker.queue, "renew", return_value=True), \
                 patch.object(worker.queue, "claim", lambda connection: pending.pop() if pending and log else None), \
                 patch.object(worker.queue, "check_pending"), patch.object(worker.research, "recover"), \
+                patch.object(worker.agent, "recover"), \
                 patch.object(worker.results, "maintain"), patch.object(worker, "claim_research", return_value=None), \
                 ThreadPoolExecutor(1) as control, ThreadPoolExecutor(3) as pool:
             control.submit(worker.process, conn, browser, shutdown, pool).result(timeout=10)
