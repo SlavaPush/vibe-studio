@@ -797,6 +797,50 @@ docker compose exec postgres psql -U postgres -d vibe -c "SELECT outcome, reason
 
 Возврат: остановите исполнитель, выполните `catalog` с прежним `test_sha` и переключите копию `vibe-studio` на прежний commit. Новые таблица и функции прежнему коду не мешают, удалять их не нужно. Исследования с образом без программы завершаются с `blocked`.
 
+### Агенты Playwright
+
+Команда `run_attempt.py agent` запускает один шаг planner, generator или healer в отдельном контейнере. Состояние задачи она не меняет: переход между шагами добавит `PTA-3`. Обращения к модели платные. Команда выполняется при остановленной очереди.
+
+1. Примените миграцию `0018_agent_runs`: `docker compose run --rm prepare-db`.
+2. Соберите образы командой `./build-tests.sh $test_sha`. Если в commit есть каталог `agent`, скрипт дополнительно собирает `vibe-chat-e2e-agent:<SHA>` и сохраняет его идентификатор в `images/<SHA>.agent`. Для commit, зарегистрированного без образа агента, исполнитель завершает шаг с ошибкой.
+3. Запустите шлюз модели из корня `vibe-studio` в отдельном окне. Ключ получает только процесс шлюза:
+
+   ```fish
+   begin
+       set -lx QA_ANTHROPIC_API_KEY (sed -n 's/^QA_ANTHROPIC_API_KEY=//p' infra/local/.env)
+       set -lx DATABASE_URL postgresql://qa_runner:(sed -n 's/^QA_RUNNER_PASSWORD=//p' infra/local/.env)@127.0.0.1:5432/vibe
+       set -lx PYTHONPATH $PWD
+       uv run --directory apps/qa/api python -m uvicorn app.gateway:create_app --factory --host 127.0.0.1 --port 8005 --no-access-log
+   end
+   ```
+
+4. Запустите шаг из `infra/local`:
+
+   ```fish
+   begin
+       set -lx QA_RUNNER_PASSWORD (sed -n 's/^QA_RUNNER_PASSWORD=//p' .env)
+       set -lx QA_GATEWAY host.docker.internal:8005
+       ./run_attempt.py agent planner --task tsk_…
+   end
+   ```
+
+План или текст теста выводится в `stdout`, исход, число ходов, стоимость и причина выводятся в `stderr`. Код выхода `0` только для исходов `done` и `unchanged`.
+
+| Агент | Что требуется |
+|---|---|
+| `planner` | Задача в режиме `live` и состоянии `generating`, шаг `research` или `generate`, подтверждённый план |
+| `generator` | То же и завершённый запуск planner для этой редакции плана |
+| `healer` | Задача в состоянии `ready`, параметр `--run` с завершённым запуском созданного теста и файл `--input` с полем `error` |
+
+Файл `--input` содержит объект JSON. Поле `rejection` передаёт агенту причину отклонения прежнего результата.
+
+Предел времени шага 15 минут. После завершения, отмены или ошибки исполнитель удаляет контейнеры, сеть и том, отзывает тестового пользователя и токен. После аварии то же выполняет `./run_attempt.py recover`, прерванный шаг получает исход `interrupted`. Записи шагов хранятся в `qa.agent_runs`, обращения к модели в `qa.model_calls`.
+
+| Переменная | Значение |
+|---|---|
+| `QA_GATEWAY` | Адрес шлюза: `узел:порт` или абсолютный путь сокета. Без неё шаг агента не запускается |
+| `QA_TEST_AUTHOR` | `operations` по умолчанию или `agents`. При `agents` обработчик и исполнитель не выполняют прежние исследование, создание и сверку теста. Одинаковое значение нужно обоим процессам |
+
 ### Проверка самой команды
 
 Для проверок версии, отчёта и прокси нужны Node.js и `openssl`. Проверка маршрутов Caddy в `test_caddy.py` запускает отдельный контейнер из образа Caddy стенда с параметром `--pull never` и временными сертификатами, вместо API подставляет сервер на `127.0.0.1` Mac. Стенд при этом не используется, нужны Docker и загруженный образ Caddy.

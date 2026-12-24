@@ -1,11 +1,11 @@
 # Сервер фабрики и QA Studio
 
-Каталог содержит файлы для одного сервера Ubuntu 24.04. На сервере работают API фабрики, три процесса QA Studio и Caddy. Обе панели открываются на одном домене: `/factory/` и `/qa/`. Адрес домена без пути перенаправляет на `/factory/`. Вход общий. Чаты работают на Render, PostgreSQL находится в Supabase.
+Каталог содержит файлы для одного сервера Ubuntu 24.04. На сервере работают API фабрики, четыре процесса QA Studio и Caddy. Обе панели открываются на одном домене: `/factory/` и `/qa/`. Адрес домена без пути перенаправляет на `/factory/`. Вход общий. Чаты работают на Render, PostgreSQL находится в Supabase.
 
 | Файл | Назначение |
 |---|---|
 | `Caddyfile` | Маршруты панелей и сертификат Let's Encrypt |
-| `systemd/` | Четыре службы, обновление копий репозиториев и дополнение к службе `caddy` |
+| `systemd/` | Пять служб, обновление копий репозиториев и дополнение к службе `caddy` |
 | `env/` | Образцы файлов окружения |
 | `deploy.sh` | Установка версии, обновление и возврат |
 | `backup.sh` | Копия PostgreSQL и данных сервера в одном архиве |
@@ -24,11 +24,13 @@
 | `factory-api` | `factory` | Да | `127.0.0.1:8001` | `/var/lib/vibe/factory` |
 | `qa-api` | `qa-api` | Нет | `127.0.0.1:8003` | Только временные файлы |
 | `qa-planner` | `qa-planner` | Нет | Нет | Только временные файлы |
+| `qa-gateway` | `qa-planner` | Нет | Сокет `/run/qa-gateway/gateway.sock` | Только временные файлы и каталог сокета |
 | `qa-runner` | `qa-runner` | Да | Нет | `/var/lib/vibe/qa` |
 | `qa-repos.timer` | `qa-planner` | Нет | Нет | `/var/lib/vibe/repos` |
 
 - Пользователь `deploy` имеет `sudo` и состоит в группе `docker`. Он собирает код и образы.
 - Группа `docker` даёт права уровня `root`. Разделение пользователей не защищает от взлома `factory-api` или `qa-runner`.
+- Служба `qa-gateway` передаёт обращения агентов Playwright к Anthropic и читает `qa-planner.env`. Исполнитель монтирует каталог сокета только в контейнер прокси. Порт не нужен, правила UFW не меняются. Каждый запрос проверяется по разовому токену шага.
 - Служба `qa-api` получает дополнительную группу `qa-runner`, чтобы читать доказательства. Поэтому группе `qa-runner` нельзя открывать файлы с секретами.
 - Файлы `/etc/vibe/*.env` читает systemd от имени `root` до запуска службы. Владелец файлов `root:root`, права `0600`. При других правах на файлы служб `deploy.sh` завершается ошибкой.
 
@@ -37,7 +39,7 @@
 | `/opt/vibe` | `deploy:deploy` | `0755` | `vibe-studio`, `vibe-chat-e2e`, Python и журнал `deploys.log` |
 | `/etc/vibe` | `root:root` | `0755` | Файлы окружения, ключи двух GitHub App, сертификат Supabase |
 | `/var/lib/vibe/factory` | `factory:factory` | `0700` | Базы SQLite, рабочая область, отчёты |
-| `/var/lib/vibe/qa` | `qa-runner:qa-runner` | `0750` | Каталоги `attempts` и `researches`. Их создаёт исполнитель |
+| `/var/lib/vibe/qa` | `qa-runner:qa-runner` | `0750` | Каталоги `attempts`, `researches` и `agents`. Их создаёт исполнитель |
 | `/var/lib/vibe/repos` | `qa-planner:qa-planner` | `0750` | Копии `vibe-chat-app` и `vibe-chat-e2e` |
 
 Обработчик планирования читает commit чата из локальной копии. Если commit в ней нет, задача получает состояние `failed`. Поэтому таймер `qa-repos.timer` обновляет копии каждую минуту. Копии должны принадлежать `qa-planner`: Git отказывается обновлять репозиторий другого пользователя.
@@ -242,11 +244,13 @@ openssl s_client -connect 127.0.0.1:443 -servername <домен> </dev/null 2>/d
    runner prod --test-sha <SHA vibe-chat-e2e>
    ```
 
-4. Запустите обработчик и фабрику:
+4. Запустите обработчик, шлюз модели и фабрику:
 
    ```bash
-   sudo systemctl enable --now qa-planner factory-api
+   sudo systemctl enable --now qa-planner qa-gateway factory-api
    ```
+
+   На сервере, где QA Studio уже работает, включите шлюз один раз после первого обновления на версию с `qa-gateway.service`: `deploy.sh` перезапускает только включённые службы. Переменная `QA_TEST_AUTHOR` в `qa-planner.env` и `qa-runner.env` выбирает, кто создаёт тесты: `operations` или `agents`. Значения в двух файлах должны совпадать. До завершения `PTA-3` оставьте `operations`: при `agents` задачи остаются в `generating`.
 
 5. Запустите исполнитель. Установленная версия должна содержать проверку SNI в `infra/local/proxy.mjs` (`S-7`). Без неё код в контейнере попытки может открыть через прокси соединение TLS с именем второй среды, поэтому службу не включайте. Заголовок `Host` внутри TLS прокси не видит и после `S-7`. Следующая команда должна вывести число больше нуля:
 
@@ -286,7 +290,13 @@ openssl s_client -connect 127.0.0.1:443 -servername <домен> </dev/null 2>/d
 1. Состояние служб:
 
    ```bash
-   systemctl status factory-api qa-api qa-planner qa-runner qa-repos.timer caddy --no-pager
+   systemctl status factory-api qa-api qa-planner qa-gateway qa-runner qa-repos.timer caddy --no-pager
+   ```
+
+   Шлюз без токена должен ответить `403`:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST --unix-socket /run/qa-gateway/gateway.sock http://localhost/v1/messages
    ```
 
 2. Ответы через Caddy. Ожидаются `302`, `200`, `401`, `200`, `200`. Первый адрес перенаправляет на `/factory/`:
