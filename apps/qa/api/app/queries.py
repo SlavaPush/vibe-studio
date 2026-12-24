@@ -55,6 +55,11 @@ async def agent_runs(conn, task_id):
             for row in rows]
 
 
+async def heal(conn, task_id, run_id):
+    found = [row for row in await agent_runs(conn, task_id) if row["kind"] == "healer" and row["run_id"] == run_id]
+    return found[-1] if found else None
+
+
 RUNS = """
     SELECT r.id, r.task_id, r.test_id, r.plan_version, r.source_run_id,
            jsonb_build_object('id', r.initiator_id, 'display_name', r.initiator_name) AS initiator,
@@ -352,7 +357,7 @@ async def report(conn, run_id):
     costs = [call["cost_usd"] for call in calls]
     text = row["explanation_text"] if state == "ready" else None
     return Report(
-        run_id=run_id, heal=None, attempts=attempts, results=results, files=files,
+        run_id=run_id, heal=await heal(conn, row["task_id"], run_id), attempts=attempts, results=results, files=files,
         explanation=REDACTED if text and unsafe(text) else text, analysis=analysis,
         usage={"calls": calls, "cost_usd": None if None in costs else sum(costs),
                "chat": chat if row["scenario_id"] == "chat-reply" else None},

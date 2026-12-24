@@ -801,8 +801,8 @@ docker compose exec postgres psql -U postgres -d vibe -c "SELECT outcome, reason
 
 При `QA_TEST_AUTHOR=agents` подтверждённая задача проходит шаги `research` (planner), `generate` (generator), `verify` (проверка файла скриптом `agent/check.mjs` без модели) и `start`. Первые три шага выполняет исполнитель очереди, `start` выполняет обработчик планирования. Обращения к модели платные.
 
-1. Примените миграции по `0019_agent_tests`: `docker compose run --rm prepare-db`.
-2. Соберите образы командой `./build-tests.sh $test_sha`. Если в commit есть каталог `agent`, скрипт дополнительно собирает `vibe-chat-e2e-agent:<SHA>` и сохраняет его идентификатор в `images/<SHA>.agent`. Для commit, зарегистрированного без образа агента, исполнитель завершает шаг с ошибкой. Образ должен содержать `agent/check.mjs`.
+1. Примените миграции по `0020_healer`: `docker compose run --rm prepare-db`.
+2. Соберите образы командой `./build-tests.sh $test_sha`. Если в commit есть каталог `agent`, скрипт дополнительно собирает `vibe-chat-e2e-agent:<SHA>` и сохраняет его идентификатор в `images/<SHA>.agent`. Для commit, зарегистрированного без образа агента, исполнитель завершает шаг с ошибкой. Образ должен содержать `agent/check.mjs`, который возвращает поле `expects`: без этого поля изменения healer не принимаются, исход равен `failed`.
 3. Запустите шлюз модели из корня `vibe-studio` в отдельном окне. Ключ получает только процесс шлюза:
 
    ```fish
@@ -825,6 +825,8 @@ docker compose exec postgres psql -U postgres -d vibe -c "SELECT outcome, reason
        ./run_attempt.py queue
    end
    ```
+
+Если первый запуск задачи завершился с ошибкой теста или утверждения, очередь сама запускает healer, один раз на задачу. Условия и исходы описаны в [контракте](../../apps/qa/contracts/api.md#healer). После обновления healer обработает и прежние задачи, которые подходят под эти условия. Обращения к модели для них тоже платные.
 
 Один шаг можно запустить без очереди. Остановите её и выполните ту же команду с `./run_attempt.py agent planner --task tsk_…` вместо `./run_attempt.py queue`. Команда меняет шаг и состояние задачи так же, как очередь.
 
