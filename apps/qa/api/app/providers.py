@@ -45,6 +45,7 @@ class Model:
 
 
 PRIMARY = Model("anthropic", "claude-sonnet-5-6", Decimal("2"), Decimal("0.10"), Decimal("10"))
+CACHE_WRITE_PRICE = Decimal("2.50")
 FALLBACK = Model("openai", "gpt-6.2-sol", Decimal("2"), Decimal("0.10"), Decimal("10"))
 
 
