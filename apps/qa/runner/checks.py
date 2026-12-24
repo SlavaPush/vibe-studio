@@ -14,6 +14,9 @@ from . import files
 
 HERE = Path(__file__).resolve().parents[3] / "infra" / "local"
 DATA = Path(os.environ.get("QA_DATA_DIR") or HERE)
+TEST_AUTHOR = os.environ.get("QA_TEST_AUTHOR") or "operations"
+if TEST_AUTHOR not in ("operations", "agents"):
+    raise ValueError("QA_TEST_AUTHOR должен быть operations или agents")
 VERSION_TIMEOUT = 5
 WAKE_LIMIT = 120
 WAKE_INTERVAL = 1

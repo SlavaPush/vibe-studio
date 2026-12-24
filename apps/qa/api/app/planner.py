@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from apps.qa.changes import reader
 from apps.qa.changes.reader import ChangesError
 from apps.qa.changes.rules import select_checks
+from apps.qa.runner import checks
 from app import actions, explain, github, model_calls, publisher, queries
 from app.db import access_timeout, many, one
 from app.errors import Error
@@ -450,12 +451,12 @@ async def claim(conn, busy):
         UPDATE qa.tasks SET lease_no = nextval('qa.task_leases'), lease_until = clock_timestamp() + interval '{LEASE}'
         WHERE id = (
             SELECT id FROM qa.tasks t
-            WHERE {CLAIMABLE} AND NOT id = ANY(%s)
+            WHERE {CLAIMABLE} AND NOT id = ANY(%s) AND NOT (%s AND status = 'generating' AND step <> 'start')
               AND (lease_until IS NULL OR lease_until < clock_timestamp())
               AND NOT EXISTS (SELECT FROM qa.cancellations c WHERE c.task_id = t.id)
             ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
         ) RETURNING id, lease_no, status
-    """, (list(busy),))
+    """, (list(busy), checks.TEST_AUTHOR == "agents"))
 
 
 async def renew(conn, jobs):
@@ -473,6 +474,7 @@ async def check_waiting(conn):
         WHERE kind = 'text' AND status IN ('planning', 'needs_input', 'awaiting_approval', 'generating', 'failed')
           AND NOT EXISTS (SELECT FROM qa.cancellations c WHERE c.task_id = t.id)
           AND NOT EXISTS (SELECT FROM qa.researches r WHERE r.task_id = t.id AND r.status IN ('waiting', 'running'))
+          AND NOT EXISTS (SELECT FROM qa.agent_runs a WHERE a.task_id = t.id AND a.status IN ('waiting', 'running'))
         ORDER BY created_at, id
     """)
     for row in pending:
@@ -487,6 +489,7 @@ async def finish_cancellations(conn):
         SELECT t.id FROM qa.tasks t JOIN qa.cancellations c ON c.task_id = t.id
         WHERE t.kind = 'text' AND t.status NOT IN ('ready', 'cancelled')
           AND NOT EXISTS (SELECT FROM qa.researches r WHERE r.task_id = t.id AND r.status IN ('waiting', 'running'))
+          AND NOT EXISTS (SELECT FROM qa.agent_runs a WHERE a.task_id = t.id AND a.status IN ('waiting', 'running'))
         ORDER BY t.created_at, t.id
     """)
     for row in pending:
@@ -494,7 +497,8 @@ async def finish_cancellations(conn):
             task = await queries.task(conn, row["id"], lock=True)
             if task.cancel and task.status not in ("ready", "cancelled") and not await one(conn, """
                 SELECT 1 FROM qa.researches WHERE task_id = %s AND status IN ('waiting', 'running')
-            """, (task.id,)):
+                UNION ALL SELECT 1 FROM qa.agent_runs WHERE task_id = %s AND status IN ('waiting', 'running')
+            """, (task.id, task.id)):
                 await actions.finish_cancel(conn, task, task.cancel.reason)
 
 

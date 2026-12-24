@@ -10,7 +10,7 @@ import psycopg
 from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 
-from . import attempt, protocol, queue, registry, research, results, sandbox
+from . import agent, attempt, checks, protocol, queue, registry, research, results, sandbox
 from .catalog import SCENARIOS
 from .checks import Blocked
 
@@ -52,6 +52,8 @@ def note(conn, task_id, detail):
 
 
 def claim_research(conn, skip_stage=False):
+    if checks.TEST_AUTHOR == "agents":
+        return None
     found = research.one(conn, """
         SELECT p.id, p.task_id, p.operations FROM qa.proposals p JOIN qa.tasks t ON t.id = p.task_id
         JOIN qa.plans l ON l.task_id = t.id AND l.version = t.plan_version
@@ -181,7 +183,7 @@ def recover(conn, browser, shutdown):
     while not shutdown.is_set():
         try:
             queue.check_pending(conn)
-            if attempt.recover(browser) or research.recover(browser):
+            if attempt.recover(browser) or research.recover(browser) or agent.recover(browser):
                 raise Blocked("не удалось очистить ресурсы исполнителя")
             queue.check_pending(conn, recovering=True)
             results.maintain(conn, attempt.ATTEMPTS)
@@ -216,6 +218,7 @@ def process(conn, browser, shutdown, pool):
             if now >= next_check:
                 queue.check_pending(conn)
                 research.recover(conn)
+                agent.recover(conn)
                 next_check = now + 5
             if now >= next_heartbeat:
                 conn.execute("UPDATE qa.runner SET heartbeat = clock_timestamp()")

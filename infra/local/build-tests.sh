@@ -37,5 +37,10 @@ docker build --iidfile "$source_dir/image.id" --pull=false --build-arg "TEST_SHA
     shasum -a 256 tests/qa.ts tests/fixtures.ts
   fi
 ) > "$source_dir/manifest"
+if [[ -e $source_dir/agent ]]; then
+  docker build --iidfile "$source_dir/agent.id" --pull=false --build-arg "TESTS_IMAGE=vibe-chat-e2e:$test_sha" \
+    -t "vibe-chat-e2e-agent:$test_sha" -f "$source_dir/agent/Dockerfile" "$source_dir"
+  docker image inspect --format '{{.Id}}' "$(cat "$source_dir/agent.id")" > "images/$test_sha.agent"
+fi
 set -C
 cat "$source_dir/manifest" > "images/$test_sha"

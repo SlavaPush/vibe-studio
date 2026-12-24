@@ -355,6 +355,42 @@ def test_planner_claims_only_tasks_with_work(user, db, flow_repos):
     db.execute("UPDATE qa.tasks SET status = 'cancelled' WHERE id = %s", (task_id,))
 
 
+def test_agents_replace_old_steps(user, db, flow_repos, monkeypatch):
+    task_id = draft_task(db, user, flow_repos, research=False)
+
+    async def claim():
+        async with await planner.connect(dsn()) as conn:
+            return await planner.claim(conn, [])
+
+    monkeypatch.setattr(planner.checks, "TEST_AUTHOR", "agents")
+    for step in ("research", "generate", "verify"):
+        db.execute("UPDATE qa.tasks SET step = %s WHERE id = %s", (step, task_id))
+        assert asyncio.run(claim()) is None
+    monkeypatch.setattr(planner.checks, "TEST_AUTHOR", "operations")
+    assert asyncio.run(claim())["id"] == task_id
+    db.execute("UPDATE qa.tasks SET status = 'cancelled', step = NULL, lease_until = NULL WHERE id = %s", (task_id,))
+
+
+def test_cancellation_waits_for_agent(user, db, flow_repos):
+    task_id = draft_task(db, user, flow_repos, research=False)
+    db.execute("""
+        INSERT INTO qa.agent_runs (id, task_id, plan_version, kind, provider, model)
+        SELECT %s, id, plan_version, 'planner', 'anthropic', 'claude-sonnet-5-6' FROM qa.tasks WHERE id = %s
+    """, ("agr_" + "a" * 24, task_id))
+    db.execute("INSERT INTO qa.cancellations (task_id, actor, reason) VALUES (%s, %s, 'user_cancelled')",
+               (task_id, Jsonb({"id": user.me["id"], "display_name": "Автор"})))
+
+    async def finish():
+        async with await planner.connect(dsn()) as conn:
+            await planner.finish_cancellations(conn)
+    asyncio.run(finish())
+    assert db.execute("SELECT status FROM qa.tasks WHERE id = %s", (task_id,)).fetchone() == ("generating",)
+    assert db.execute("SELECT lease_until FROM qa.agent_runs WHERE task_id = %s", (task_id,)).fetchone() == (None,)
+    db.execute("UPDATE qa.agent_runs SET status = 'cancelled', finished_at = now() WHERE task_id = %s", (task_id,))
+    asyncio.run(finish())
+    assert db.execute("SELECT status FROM qa.tasks WHERE id = %s", (task_id,)).fetchone() == ("cancelled",)
+
+
 def test_mock_answers_follow_purpose_and_clarification(tmp_path):
     rules = [
         {"match": "текст задачи", "answers": [{"answer": {"kind": "plan"}}]},

@@ -13,6 +13,7 @@ QA = {
     "задачи": "SELECT id, status FROM qa.tasks WHERE status IN ('planning', 'generating')",
     "запуски": "SELECT id, status FROM qa.runs WHERE status IN ('queued', 'waiting_environment', 'running')",
     "исследования": "SELECT id, status FROM qa.researches WHERE status IN ('waiting', 'running')",
+    "агенты": "SELECT id, status FROM qa.agent_runs WHERE status IN ('waiting', 'running')",
     "вызовы моделей": "SELECT id, state FROM qa.model_calls WHERE state IN ('reserved', 'sent', 'unknown')",
     "публикации": "SELECT id, status FROM qa.publications WHERE status IN ('requested', 'unknown')",
 }

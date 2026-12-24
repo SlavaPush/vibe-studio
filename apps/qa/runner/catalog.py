@@ -85,6 +85,17 @@ def manifest(test_sha: str) -> tuple[str, dict]:
         raise Blocked("SHA тестов отсутствует в списке разрешённых образов или запись повреждена") from error
 
 
+def agent_manifest(test_sha: str) -> str:
+    manifest(test_sha)
+    try:
+        image_id = (HERE / "images" / f"{test_sha}.agent").read_text().strip()
+    except OSError:
+        image_id = ""
+    if not re.fullmatch("sha256:[0-9a-f]{64}", image_id):
+        raise Blocked("для SHA тестов нет разрешённого образа агента")
+    return image_id
+
+
 def catalog_ids(test_sha: str, repositories=None) -> list[str]:
     try:
         repositories = repositories or Repositories.from_environment(names=(TESTS,))

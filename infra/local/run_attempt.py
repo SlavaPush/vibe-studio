@@ -11,7 +11,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from apps.qa.runner import protocol, registry, research, sandbox, worker
+from apps.qa.runner import agent, protocol, registry, research, sandbox, worker
 from apps.qa.runner.attempt import run_attempt
 from apps.qa.runner.catalog import SCENARIOS, publish_catalog
 from apps.qa.runner.checks import Blocked
@@ -36,6 +36,21 @@ def load_operations(path: Path) -> tuple[list, list]:
         return operations, list(clarifications)
     except (OSError, ValueError, RecursionError):
         raise Blocked("файл операций не найден или не соответствует протоколу") from None
+
+
+def load_input(path: Path | None) -> dict:
+    if path is None:
+        return {}
+    try:
+        if path.stat().st_size > 65536:
+            raise ValueError
+        data = json.loads(path.read_bytes())
+        if not isinstance(data, dict) or not set(data) <= {"error", "rejection"} \
+                or not all(isinstance(value, str) for value in data.values()):
+            raise ValueError
+        return data
+    except (OSError, ValueError, RecursionError):
+        raise Blocked("файл входных данных агента не найден или содержит лишние поля") from None
 
 
 def connection_options(url: str | None, password: str | None) -> dict:
@@ -64,6 +79,11 @@ def main() -> int:
     explore = commands.add_parser("research", allow_abbrev=False, help="исследовать интерфейс для задачи")
     explore.add_argument("--task", required=True)
     explore.add_argument("--operations", required=True, type=Path)
+    step = commands.add_parser("agent", allow_abbrev=False, help="запустить агента Playwright для задачи, платная операция")
+    step.add_argument("kind", choices=agent.KINDS)
+    step.add_argument("--task", required=True)
+    step.add_argument("--run", help="запуск с ошибкой теста, только для healer")
+    step.add_argument("--input", type=Path, help="файл JSON: error для healer, rejection для generator")
     for environment in sandbox.ENVIRONMENTS:
         command = commands.add_parser(environment, allow_abbrev=False, help="выполнить одну попытку")
         command.add_argument("--test-sha", required=True)
@@ -114,6 +134,19 @@ def main() -> int:
                 print(f"Операций: {len(record.get('operations', []))}, расхождений: {len(record.get('discrepancies', []))},"
                       f" уточнений: {len(record.get('clarifications', []))}")
                 return 0 if done["outcome"] == "done" else 1
+            if args.action == "agent":
+                with worker.exclusive(conn):
+                    agent.recover(conn)
+                    done = agent.execute(conn, agent.begin(conn, args.task, args.kind, args.run, load_input(args.input)))
+                row = conn.execute("SELECT turns, cost_usd FROM qa.agent_runs WHERE id = %s", (done["id"],)).fetchone()
+                print(f"Агент {done['id']}: {done['outcome'] or done['status']}, ходов: {row[0]}, стоимость: {row[1]}",
+                      file=sys.stderr)
+                for text in (done["reason"], done["test_path"], done["summary"]):
+                    if text:
+                        print(text, file=sys.stderr)
+                if text := done["plan_md"] or done["test"]:
+                    print(text)
+                return 0 if done["outcome"] in ("done", "unchanged") else 1
             target, _ = registry.current(conn, args.action)
             if args.chat_sha is not None and target["commit_sha"] != args.chat_sha:
                 raise Blocked("ожидаемый SHA не совпадает с реестром")

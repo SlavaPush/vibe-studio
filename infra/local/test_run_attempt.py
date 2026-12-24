@@ -267,7 +267,7 @@ class ProxyTest(TLSServerTest):
     def setUp(self):
         self.start_proxy(self.target)
 
-    def start_proxy(self, upstream):
+    def start_proxy(self, upstream, **env):
         with socket.create_server(("127.0.0.1", 0)) as free:
             self.port = free.getsockname()[1]
         process = subprocess.Popen(
@@ -277,6 +277,7 @@ class ProxyTest(TLSServerTest):
                 "TARGET": f"{self.host}:443",
                 "UPSTREAM": upstream,
                 "PORT": str(self.port),
+                **env,
             },
             stdout=subprocess.PIPE,
             text=True,
@@ -318,6 +319,25 @@ class ProxyTest(TLSServerTest):
                         except ConnectionResetError:
                             pass
                     return entry["allowed"], entry["servername"], received
+
+    def test_gateway(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as root, socket.create_server(("127.0.0.1", 0)) as tcp, \
+                socket.socket(socket.AF_UNIX) as unix:
+            unix.bind(f"{root}/gateway.sock")
+            unix.listen()
+            for server, address in ((tcp, f"127.0.0.1:{tcp.getsockname()[1]}"), (unix, f"{root}/gateway.sock")):
+                with self.subTest(address), socket.create_server(("127.0.0.1", 0)) as free:
+                    port = free.getsockname()[1]
+                    free.close()
+                    server.settimeout(5)
+                    self.start_proxy(self.target, GATEWAY=address, GATEWAY_PORT=str(port))
+                    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+                        client.sendall(b"POST /v1/messages")
+                        with server.accept()[0] as upstream:
+                            self.assertEqual(upstream.recv(100), b"POST /v1/messages")
+                            upstream.sendall(b"HTTP/1.1 200 OK")
+                        self.assertEqual(client.recv(100), b"HTTP/1.1 200 OK")
+                        self.assertEqual(client.recv(100), b"")
 
     def connect(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
