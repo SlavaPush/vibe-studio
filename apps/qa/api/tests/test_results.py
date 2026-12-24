@@ -477,6 +477,28 @@ def test_repeated_error_is_not_product_defect(control, user, monkeypatch, assert
                                                                "assertion" if note == verdict.NO_ASSERTION else "unknown"] * 2
 
 
+@pytest.mark.parametrize("by_agent,first,second,expected", [
+    (True, ("smoke.spec.ts", 7), ("smoke.spec.ts", 7), (["L7", "L7"], "failed", "product", "fail")),
+    (True, ("smoke.spec.ts", 7), ("smoke.spec.ts", 9), (["L7", "L9"], "blocked", "unknown", "blocked")),
+    (True, ("fixtures.ts", 7), ("fixtures.ts", 7), ([None, None], "blocked", "unknown", "blocked")),
+    (False, ("smoke.spec.ts", 7), ("smoke.spec.ts", 7), ([None, None], "blocked", "unknown", "blocked")),
+])
+def test_agent_assertion_is_line_of_file(control, user, monkeypatch, by_agent, first, second, expected):
+    base = endpoint(user)
+    monkeypatch.setattr(queue, "RUN", queue.RUN.replace("t.content IS NOT NULL AND t.research_id IS NULL", str(by_agent)))
+    work = queue.claim(control)
+    for file, line in (first, second):
+        report = failed_report(None)
+        failed = report["suites"][0]["suites"][0]["specs"][1]["tests"][0]["results"][0]
+        failed["error"]["location"] = {"file": f"/e2e/tests/{file}", "line": line, "column": 3}
+        work = execute(control, monkeypatch, work, report, exit_code=1)
+    assert work is None
+    run, state, rows = summary(user, base)
+    assert [item["assertion_id"] for item in state["attempts"]] == expected[0]
+    assert rows == [("smoke", *expected[1:3], False if by_agent and first == second or expected[0] == [None, None] else True)]
+    assert run["conclusion"] == expected[3]
+
+
 @pytest.mark.parametrize("change,reason", [
     ({"instance": "two"}, verdict.INSTANCE_CHANGED),
     ({"commit": "e" * 40}, verdict.COMMIT_CHANGED),

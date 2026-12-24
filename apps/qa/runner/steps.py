@@ -1,13 +1,24 @@
 import sys
 from dataclasses import dataclass
 
-from . import agent, files, sandbox
+from . import agent, review, sandbox
 from .checks import Blocked
 from .research import cancellation, one
 
-ACCEPTED = "agent_check"
-UNSAFE = "Файл не прошёл проверку безопасности."
-REASON_LIMIT = 2000
+HEAL = """
+    SELECT t.id, r.id AS run_id, x.scenario_id
+    FROM qa.tasks t JOIN qa.runs r ON r.id = t.first_run_id JOIN qa.tests x ON x.id = r.test_id
+    JOIN LATERAL (
+        SELECT a.result, a.category FROM qa.attempts a
+        WHERE a.run_id = r.id AND a.scenario_id = x.scenario_id AND a.status = 'finished' AND a.result <> 'passed'
+        ORDER BY a.number DESC LIMIT 1
+    ) e ON e.result = 'failed' AND e.category IN ('test', 'assertion')
+    WHERE t.kind = 'text' AND t.status = 'ready' AND t.mode = 'live' AND r.status = 'finished'
+      AND x.content IS NOT NULL AND x.research_id IS NULL AND x.scenario_id <> 'chat-reply'
+      AND NOT (%s AND r.target->>'environment' = 'stage')
+      AND NOT EXISTS (SELECT FROM qa.agent_runs a WHERE a.task_id = t.id AND a.kind = 'healer')
+    ORDER BY r.finished_at, r.id LIMIT 1
+"""
 
 
 @dataclass(frozen=True)
@@ -21,6 +32,8 @@ class Check:
 
 
 def claim(conn, skip_stage: bool = False):
+    if failed := one(conn, HEAL, (skip_stage,)):
+        return claim_heal(conn, failed)
     task = one(conn, """
         SELECT t.id, t.step, t.mode, t.test_id, l.test_sha, x.file_sha256, x.content
         FROM qa.tasks t JOIN qa.plans l ON l.task_id = t.id AND l.version = t.plan_version
@@ -52,6 +65,16 @@ def claim(conn, skip_stage: bool = False):
         return None
 
 
+def claim_heal(conn, failed: dict):
+    try:
+        error = agent.describe_failure(conn, failed["run_id"], failed["scenario_id"])
+        return agent.begin(conn, failed["id"], "healer", failed["run_id"], {"error": error})
+    except Blocked as error:
+        print(f"Healer для задачи {failed['id']} не запущен: {error}", file=sys.stderr)
+        agent.decline(conn, failed["id"], failed["run_id"], str(error))
+        return None
+
+
 def current(conn, task: dict) -> bool:
     return cancellation(conn, task["id"]) is None and one(conn, """
         SELECT 1 FROM qa.tasks WHERE id = %s AND status = 'generating' AND step = %s AND test_id IS NOT DISTINCT FROM %s
@@ -64,23 +87,10 @@ def refuse(conn, task: dict, reason: str) -> None:
             agent.fail_task(conn, task["id"], reason)
 
 
-def rejection(item: Check) -> str | None:
-    try:
-        files.scan(item.content)
-    except files.Refused:
-        return UNSAFE
-    result = sandbox.check_file(item.test_id, sandbox.find_agent_image(item.test_sha), item.content)
-    if result["ok"]:
-        return None
-    line = f", строка {result['line']}" if isinstance(result.get("line"), int) else ""
-    detail = f" {agent.safe(result['detail'], 500)}" if result.get("detail") else ""
-    return f"Скрипт проверки отклонил файл: {result['reason']}{line}.{detail}"
-
-
 def verify(conn, item: Check) -> None:
     task = {"id": item.task_id, "step": "verify", "test_id": item.test_id}
     try:
-        reason = rejection(item)
+        reason, _ = review.inspect(item.test_id, item.test_sha, item.content)
     except Exception as error:
         text = str(error) if isinstance(error, Blocked) else type(error).__name__
         print(f"Файл теста задачи {item.task_id} не проверен: {text}", file=sys.stderr)
@@ -89,20 +99,7 @@ def verify(conn, item: Check) -> None:
     with conn.transaction():
         if not current(conn, task):
             return
-        accepted = reason is None
-        conn.execute("""
-            INSERT INTO qa.verifications (task_id, plan_version, file_sha256, structure_ok, review_ok, reason)
-            SELECT id, plan_version, %s, %s, %s, %s FROM qa.tasks WHERE id = %s
-            ON CONFLICT (task_id, plan_version, file_sha256) DO NOTHING
-        """, (item.sha256, accepted, True if accepted else None, reason[:REASON_LIMIT] if reason else ACCEPTED,
-              item.task_id))
-        decision = one(conn, """
-            UPDATE qa.tests x SET status = CASE WHEN v.structure_ok THEN 'verified' ELSE 'rejected' END,
-                   structure_ok = v.structure_ok, review_ok = v.review_ok, review_reason = v.reason,
-                   checked_at = v.checked_at
-            FROM qa.verifications v WHERE x.id = %s AND v.task_id = x.task_id AND v.plan_version = x.plan_version
-              AND v.file_sha256 = x.file_sha256 RETURNING x.status, x.review_reason
-        """, (item.test_id,))
+        decision = review.decide(conn, item.task_id, item.test_id, item.sha256, reason)
         if decision["status"] == "verified":
             agent.event(conn, "test_changed", item.task_id, item.test_id, "verified", "Файл теста прошёл проверку.")
             agent.next_step(conn, item.task_id, "start", "Тест прошёл проверку, создаётся первый запуск.", item.test_id)

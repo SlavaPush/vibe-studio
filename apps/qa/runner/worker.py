@@ -165,7 +165,7 @@ def explored(conn, item, future):
 def abandon(conn, item, reason=None):
     with contextlib.suppress(psycopg.Error):
         if isinstance(item, agent.AgentRun):
-            agent.finish(conn, item, "interrupted", "исполнитель остановлен до получения stage", {})
+            agent.finish(conn, item, "interrupted", reason or "исполнитель остановлен до получения stage", {})
         elif reason:
             research.finish(conn, item, "cancelled", None, [reason], None, True)
         else:
@@ -181,7 +181,7 @@ def keep_waiting(conn, waiting, take):
         return True
     try:
         return (agent.renew if isinstance(item, agent.AgentRun) else research.poll_stage)(conn, item, take)
-    except research.Cancelled as error:
+    except (research.Cancelled, research.Finished) as error:
         abandon(conn, item, str(error))
     except research.Lost:
         abandon(conn, item)

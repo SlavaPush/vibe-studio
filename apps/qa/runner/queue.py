@@ -8,7 +8,7 @@ from .catalog import SCENARIOS
 
 RUN = """
     SELECT r.*, t.scenario_id AS selected, t.content AS generated_content, t.path AS generated_path,
-           p.checks, p.blocks_if_missing, (
+           t.content IS NOT NULL AND t.research_id IS NULL AS by_agent, p.checks, p.blocks_if_missing, (
                SELECT jsonb_object_agg(s.scenario_id, s.file_sha256) FROM qa.tests s
                WHERE s.task_id = r.task_id AND s.plan_version = r.plan_version
            ) || jsonb_build_object(t.scenario_id, r.file_sha256) AS hashes
@@ -276,6 +276,12 @@ def summary(data, observations, stopping, expected):
     return result, reasons
 
 
+def identify_assertion(data):
+    details = data.get("details") or {}
+    line = details.get("line") if details.get("category") == "assertion" else None
+    return data | {"details": details | {"assertion_id": f"L{line}" if line else None}}
+
+
 def complete(conn, work, data, *, stopping=False):
     with conn.transaction():
         if not work.lease.lock(conn) or not renew_stage(conn, work):
@@ -285,6 +291,8 @@ def complete(conn, work, data, *, stopping=False):
             end_attempt(conn, run, None, [reason])
             finish(conn, run, None, [reason])
             return None
+        if run["by_agent"] and work.scenario == run["selected"]:
+            data = identify_assertion(data)
         observations = run["observations"] + files.observations(data)
         result, reasons = summary(data, observations, stopping, run["target"]["commit_sha"])
         image = (data["image"] or {}).get("id")

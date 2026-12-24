@@ -433,7 +433,13 @@ def test_agent_test_starts_without_model(user, db, flow_repos, monkeypatch):
     assert len(runs(db, task_id)) == 1 and calls(db, task_id) == []
     run_id = runs(db, task_id)[0][0]
     assert user.request("GET", f"/api/runs/{run_id}/report")["heal"] is None
-    db.execute("UPDATE qa.runs SET status = 'finished', conclusion = 'pass', finished_at = now() WHERE id = %s", (run_id,))
+    db.execute("UPDATE qa.runs SET status = 'finished', conclusion = 'blocked', finished_at = now() WHERE id = %s", (run_id,))
+    first = agent_result(db, task_id, "healer", "provider_error", run_id=run_id)
+    healed = agent_result(db, task_id, "healer", "unchanged", run_id=run_id, fallback_of=first,
+                          diff="ключ sk-ant-0123456789abcdef", summary="Продукт не соответствует критерию.")
+    heal = user.request("GET", f"/api/runs/{run_id}/report")["heal"]
+    assert (heal["id"], heal["outcome"], heal["summary"]) == (healed, "unchanged", "Продукт не соответствует критерию.")
+    assert heal["diff"] == "Скрыто: значение не прошло проверку безопасности."
 
 
 def test_cancellation_waits_for_agent(user, db, flow_repos):

@@ -143,7 +143,7 @@ def step_titles(steps):
         yield from step_titles(step.get("steps", []))
 
 
-def failure_details(result, notes):
+def failure_details(result, notes, file=None):
     error = result.get("error") or next(iter(items(result.get("errors", []))), {})
     message = clean(text(error.get("message", "")), MESSAGE_LIMIT)
     details = {}
@@ -163,6 +163,9 @@ def failure_details(result, notes):
         assertion = error.get("assertion_id") or notes.get("assertion_id")
         if assertion:
             details["assertion_id"] = clean(assertion)
+        place = error.get("location") or {}
+        if file and type(place.get("line")) is int and Path(text(place.get("file", ""))).name == Path(file).name:
+            details["line"] = place["line"]
     else:
         details["category"] = "unknown"
     return details
@@ -231,7 +234,7 @@ def parse_report(report: dict, require_version: bool = True) -> dict:
         elif len(statuses) == 1 and statuses[0] in ("failed", "timedOut"):
             error = test["results"][0].get("error") or {}
             if not parsed["failures"]:
-                parsed["details"] = failure_details(test["results"][0], notes)
+                parsed["details"] = failure_details(test["results"][0], notes, location.rsplit(":", 1)[0])
             parsed["failures"].append(
                 {
                     "test": name,

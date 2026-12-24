@@ -59,6 +59,9 @@ const answers = {
   plan: () => ({ ...base, plan_md: '# План' }),
   generate: () => ({ ...base, test: `// ${request.plan_md} ${request.rejection ?? 'test.skip'}\n` }),
   heal: () => ({ ...base, test: request.test.replace('старый', 'новый'), summary: `Исправлен локатор: ${request.error}` }),
+  skip: () => ({ ...base, test: `test.skip()\n${request.test}`, summary: 'Тест пропущен.' }),
+  weaken: () => ({ ...base, test: request.test.replace(/.*expect.*\n/, ''), summary: 'Проверка удалена.' }),
+  leak: () => ({ ...base, test: `// sk-ant-0123456789abcdef\n${request.test}`, summary: 'Ключ sk-ant-0123456789abcdef' }),
   keep: () => ({ ...base, outcome: 'unchanged', test: request.test, summary: 'Продукт не соответствует критерию.' }),
 }
 console.log('Посторонний вывод')

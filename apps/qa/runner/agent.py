@@ -3,14 +3,16 @@ import hashlib
 import json
 import secrets
 import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import psycopg
 
-from . import attempt, files, generate, registry, sandbox, verdict
-from .checks import Blocked, DATA, clean, make_opener, read_version, wake
+from . import attempt, files, generate, registry, review, sandbox, verdict
+from .checks import Blocked, DATA, make_opener, read_report, read_version, wake
 from .research import Cancelled, Finished, Lost, STAGE_POLL, cancellation, one, rows, scalar
+from .review import safe
 
 AGENTS = DATA / "agents"
 KINDS = ("planner", "generator", "healer")
@@ -22,9 +24,10 @@ MODELS = {"anthropic": "claude-sonnet-5-6", "openai": "gpt-6.2-sol"}
 TIME_LIMIT = 900
 TEXT_LIMIT = 64 * 1024
 SUMMARY_LIMIT = 2000
+ERROR_LIMIT = 8000
 CRITERION = ("id", "requirement", "precondition", "action", "expected", "scope")
 RESULTS = ("done", "unchanged", "failed", "provider_error")
-HIDDEN = "Скрыто: значение не прошло проверку безопасности."
+ACCESS_LOST = "доступ автора остановлен или отозван"
 
 
 @dataclass
@@ -40,6 +43,7 @@ class AgentRun:
     directory: Path = field(init=False)
     held: bool = False
     replan: bool = False
+    run_id: str | None = None
     provider: str = "anthropic"
     fallback: "AgentRun | None" = None
 
@@ -64,6 +68,11 @@ class AgentRun:
 
 def event(conn, kind: str, task_id: str, ident: str, status: str, detail: str) -> None:
     conn.execute("SELECT qa.append_event(%s, %s, %s, %s, NULL, %s)", (task_id, kind, ident, status, detail))
+    if kind == "agent_changed":
+        conn.execute("""
+            SELECT qa.append_event(task_id, 'report_updated', run_id, NULL, NULL, 'Изменилось состояние healer.')
+            FROM qa.agent_runs WHERE id = %s AND run_id IS NOT NULL
+        """, (ident,))
 
 
 def next_step(conn, task_id: str, step: str, detail: str, test_id: str | None = None) -> None:
@@ -104,6 +113,23 @@ def author_active(conn, task_id: str) -> bool:
         FROM qa.tasks t JOIN qa.profiles p ON p.id = t.author_id
         LEFT JOIN LATERAL access.account_status(p.account_id) s ON true WHERE t.id = %s
     """, (task_id,))
+
+
+def describe_failure(conn, run_id: str, scenario: str) -> str:
+    parts = []
+    for ident, number, category, line, expected, actual, reasons in rows(conn, """
+        SELECT id, number, category, assertion_id, expected, actual, reasons FROM qa.attempts
+        WHERE run_id = %s AND scenario_id = %s AND status = 'finished' AND result <> 'passed' ORDER BY number
+    """, (run_id, scenario)):
+        parts.append(f"Попытка {number}. Категория ошибки: {category}. {' '.join(reasons)}")
+        parts.extend(f"{name}: {value}" for name, value in (
+            ("Строка с нарушенным expect", line), ("Ожидалось", expected), ("Получено", actual)) if value)
+        try:
+            report = read_report(attempt.ATTEMPTS / ident / "results" / "report.json", require_version=False)
+            parts.extend(failure["error"] for failure in report["failures"])
+        except Blocked:
+            parts.append("Отчёт Playwright недоступен.")
+    return safe("\n".join(parts), ERROR_LIMIT)
 
 
 def build_input(conn, task: dict, plan: dict, kind: str, run_id: str | None, extra: dict) -> dict:
@@ -188,8 +214,20 @@ def begin(conn, task_id: str, kind: str, run_id: str | None = None, extra: dict 
                 event(conn, "agent_changed", task_id, ident, "waiting",
                       f"{kind}: ожидание доступа к stage." if request is not None else f"{kind}: ожидание браузера.")
         except (psycopg.errors.UniqueViolation, psycopg.errors.ObjectInUse):
-            raise Blocked("у задачи уже есть незавершённый запуск агента или исследование") from None
-    return AgentRun(ident, task_id, kind, lease_no, target, plan["test_sha"], request, value)
+            raise Blocked("у задачи уже есть запуск healer, незавершённый запуск агента или исследование") from None
+    return AgentRun(ident, task_id, kind, lease_no, target, plan["test_sha"], request, value, run_id=run_id)
+
+
+def decline(conn, task_id: str, run_id: str, reason: str) -> None:
+    ident = "agr_" + secrets.token_hex(12)
+    with conn.transaction():
+        conn.execute("""
+            INSERT INTO qa.agent_runs (id, task_id, plan_version, run_id, kind, provider, model)
+            SELECT %s, id, plan_version, %s, 'healer', 'anthropic', %s FROM qa.tasks WHERE id = %s
+        """, (ident, run_id, MODELS["anthropic"], task_id))
+        outcome = "failed" if author_active(conn, task_id) else "interrupted"
+        close(conn, ident, "finished", outcome, safe(reason, 300), {})
+        event(conn, "agent_changed", task_id, ident, "finished", f"healer: {outcome}.")
 
 
 def renew(conn, run: AgentRun, take: bool = True) -> bool:
@@ -197,7 +235,7 @@ def renew(conn, run: AgentRun, take: bool = True) -> bool:
         if run.kind == "healer":
             reason = None
             if not author_active(conn, run.task_id):
-                raise Finished("interrupted", "доступ автора остановлен или отозван")
+                raise Finished("interrupted", ACCESS_LOST)
         else:
             reason = cancellation(conn, run.task_id)
         if reason is None:
@@ -247,19 +285,11 @@ def read_result(path: Path, run: AgentRun, users: list[dict]) -> dict:
         if not 1 <= len(value) <= TEXT_LIMIT:
             raise Finished("failed", "результат агента пуст или больше 64 КиБ")
         try:
-            files.scan(value)
+            if run.kind != "healer":
+                files.scan(value)
         except files.Refused:
             raise Finished("failed", "результат агента не прошёл проверку безопасности") from None
     return result
-
-
-def safe(value: str, limit: int) -> str:
-    value = clean(value, limit)
-    try:
-        files.scan(value.encode())
-    except files.Refused:
-        return HIDDEN
-    return value
 
 
 def describe(run: AgentRun, result: dict) -> dict:
@@ -267,7 +297,7 @@ def describe(run: AgentRun, result: dict) -> dict:
     values = {"turns": turns if type(turns) is int and turns >= 0 else None, "plan_md": None, "diff": None, "summary": None}
     if run.kind == "planner" and result["outcome"] == "done":
         values["plan_md"] = result["plan_md"]
-    if run.kind == "generator" and result["outcome"] == "done":
+    if run.kind != "planner" and result["outcome"] == "done":
         values["test"] = result["test"]
     if run.kind == "healer" and result["outcome"] in ("done", "unchanged"):
         values["summary"] = safe(result.get("summary") or "", SUMMARY_LIMIT)
@@ -280,15 +310,34 @@ def describe(run: AgentRun, result: dict) -> dict:
     return values
 
 
+def heal_rejection(run: AgentRun, content: str) -> str | None:
+    reason, after = review.inspect(run.id, run.test_sha, content.encode())
+    if reason:
+        return reason
+    before = review.inspect(run.id, run.test_sha, run.input["test"].encode())[1]
+    if type(before) is not int or type(after) is not int:
+        raise Blocked("проверка файла не вернула число вызовов expect")
+    return f"Число вызовов expect уменьшилось с {before} до {after}." if after < before else None
+
+
+def check_heal(run: AgentRun, content: str, tick) -> str | None:
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(heal_rejection, run, content)
+        while wait([future], timeout=1).not_done:
+            tick()
+        return future.result()
+
+
 def close(conn, ident: str, status: str, outcome: str | None, reason: str | None, values: dict) -> None:
     conn.execute("""
         UPDATE qa.agent_runs SET status = %s, outcome = %s, reason = %s, finished_at = clock_timestamp(),
-               turns = %s, plan_md = %s, diff = %s, summary = %s, test_id = %s, lease_until = NULL, token_sha256 = NULL,
+               turns = %s, plan_md = %s, diff = %s, summary = %s, test_id = %s, next_run_id = %s,
+               lease_until = NULL, token_sha256 = NULL,
                cost_usd = (SELECT CASE WHEN count(*) = count(c.cost_usd) THEN coalesce(sum(c.cost_usd), 0) END
                            FROM qa.model_calls c WHERE c.agent_run_id = %s)
         WHERE id = %s
-    """, (status, outcome, reason, *(values.get(key) for key in ("turns", "plan_md", "diff", "summary", "test_id")),
-          ident, ident))
+    """, (status, outcome, reason,
+          *(values.get(key) for key in ("turns", "plan_md", "diff", "summary", "test_id", "next_run_id")), ident, ident))
 
 
 def save_test(conn, run: AgentRun, content: bytes) -> str:
@@ -300,6 +349,26 @@ def save_test(conn, run: AgentRun, content: bytes) -> str:
           files.digest(content), content, run.task_id))
     event(conn, "test_changed", run.task_id, test_id, "generated", "Файл теста создан агентом.")
     return test_id
+
+
+def save_heal(conn, run: AgentRun, content: bytes) -> dict:
+    test_id, run_id = save_test(conn, run, content), "run_" + secrets.token_hex(16)
+    review.decide(conn, run.task_id, test_id, files.digest(content), None)
+    event(conn, "test_changed", run.task_id, test_id, "verified", "Исправленный файл теста прошёл проверку.")
+    conn.execute("""
+        INSERT INTO qa.runs (id, task_id, test_id, plan_version, source_run_id, initiator_id, initiator_name,
+                             suspension_seq, target, test_sha, file_sha256, image, playwright, chromium)
+        SELECT %s, t.id, x.id, x.plan_version, r.id, t.author_id, t.author_name, t.suspension_seq, r.target, r.test_sha,
+               x.file_sha256, r.image, r.playwright, r.chromium
+        FROM qa.tasks t JOIN qa.runs r ON r.id = %s AND r.task_id = t.id
+        JOIN qa.tests x ON x.id = %s AND x.task_id = t.id AND x.status = 'verified' WHERE t.id = %s
+    """, (run_id, run.run_id, test_id, run.task_id))
+    conn.execute("""
+        UPDATE qa.tasks SET test_id = %s, version = version + 1, updated_at = clock_timestamp() WHERE id = %s
+    """, (test_id, run.task_id))
+    event(conn, "run_created", run.task_id, run_id, "queued", "Запуск исправленного теста от имени автора.")
+    event(conn, "task_changed", run.task_id, run.task_id, "ready", "Тест исправлен, создан новый запуск.")
+    return {"test_id": test_id, "next_run_id": run_id}
 
 
 def settle(conn, run: AgentRun, outcome: str, test_id: str | None) -> None:
@@ -347,6 +416,11 @@ def finish(conn, run: AgentRun, outcome: str, reason: str | None, values: dict) 
         if permitted:
             if outcome == "done" and run.kind == "generator":
                 values["test_id"] = save_test(conn, run, values["test"].encode())
+            if outcome == "done" and run.kind == "healer":
+                if author_active(conn, run.task_id):
+                    values |= save_heal(conn, run, values["test"].encode())
+                else:
+                    outcome, reason, values = "interrupted", ACCESS_LOST, {"turns": values.get("turns")}
             close(conn, run.id, status, outcome, reason, values)
             event(conn, "agent_changed", run.task_id, run.id, status, f"{run.kind}: {outcome or reason}.")
             if outcome == "provider_error" and run.provider == "anthropic":
@@ -402,6 +476,10 @@ def execute(conn, run: AgentRun, *, stop: threading.Event | None = None) -> dict
             outcome, reason = "failed", "платные операции остановлены"
         elif outcome == "provider_error" and bad_request(conn, run):
             outcome = "failed"
+        if outcome == "done" and run.kind == "healer" and (rejected := check_heal(run, result["test"], tick)):
+            outcome, reason = "rejected", rejected
+            if rejected == review.UNSAFE:
+                values["diff"] = None
     except Finished as error:
         outcome, reason = error.outcome, error.reason
     except Cancelled as error:
@@ -423,6 +501,8 @@ def execute(conn, run: AgentRun, *, stop: threading.Event | None = None) -> dict
     else:
         errors = []
     errors.extend(registry.revoke_users(conn, run.directory / "users.json"))
+    if outcome not in ("done", "rejected"):
+        values = values | {"diff": None}
     status, written = "finished", False
     reason = safe(reason, 300) if reason else None
     if errors:

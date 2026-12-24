@@ -11,7 +11,7 @@ from unittest.mock import patch
 from psycopg.types.json import Jsonb
 
 from access.tests import test_registry as db
-from apps.qa.runner import agent, checks, registry, sandbox, steps, worker
+from apps.qa.runner import agent, checks, registry, review, sandbox, steps, worker
 from apps.qa.runner.tests import test_research as base
 from apps.qa.runner.tests.test_docker import TESTS, docker, waker
 
@@ -23,7 +23,7 @@ require('http').createServer((request, response) => {
     token: /^Bearer [\\w-]{43}$/.test(request.headers.authorization) })))
 }).listen(8005)
 """
-SOURCE = "await page.getByText('старый').click()\n"
+SOURCE = "await page.getByText('старый').click()\nawait expect(page).toHaveURL('/')\n"
 
 
 class Arguments(unittest.TestCase):
@@ -222,8 +222,14 @@ class AgentCase(base.ResearchCase):
         run_id = self.finished_run(task)
         self.set_mode(task, "provider", fallback="heal")
         done = self.execute(task, "healer", run_id, {"error": "нет кнопки"})
-        self.switched(task, "healer")
+        main, spare = self.switched(task, "healer")
         self.assertEqual((done["outcome"], done["summary"]), ("done", "Исправлен локатор: нет кнопки"))
+        self.assertEqual(self.conn.execute("""
+            SELECT a.id, r.source_run_id, r.status FROM qa.runs r JOIN qa.agent_runs a ON a.next_run_id = r.id
+            WHERE r.task_id = %s
+        """, (task,)).fetchall(), [(spare, run_id, "queued")])
+        self.assertEqual(self.conn.execute(
+            "SELECT next_run_id FROM qa.agent_runs WHERE id = %s", (main,)).fetchone(), (None,))
 
     def test_fallback_only_after_provider_error(self):
         task = self.live("provider")
@@ -357,9 +363,9 @@ class AgentCase(base.ResearchCase):
             sandbox.check_file("tst_broken", image, "сбой".encode())
         self.assert_clean()
         db.run("postgres", "UPDATE qa.tasks SET status = 'generating', reason = NULL WHERE id = %s", (task,))
-        with patch.object(steps.files, "scan", side_effect=steps.files.Refused("unsafe")):
+        with patch.object(review.files, "scan", side_effect=review.files.Refused("unsafe")):
             self.step(task)
-        self.assertEqual(self.saved_test(task)[3], steps.UNSAFE)
+        self.assertEqual(self.saved_test(task)[3], review.UNSAFE)
 
     def test_cancelled_check_changes_nothing(self):
         task = self.live("plan")
@@ -430,29 +436,151 @@ class AgentCase(base.ResearchCase):
                                    ("run_missing", {"error": "x"}, "нет завершённого запуска")):
             with self.subTest(reason), self.assertRaisesRegex(checks.Blocked, reason):
                 agent.begin(self.conn, task, "healer", run, extra)
-        self.set_mode(task, "heal")
-        done = self.execute(task, "healer", run_id, {"error": "нет кнопки"})
-        self.assertEqual((done["outcome"], done["summary"]), ("done", "Исправлен локатор: нет кнопки"))
-        self.assertIn("-await page.getByText('старый')", done["diff"])
-        self.assertIn("+await page.getByText('новый')", done["diff"])
         self.set_mode(task, "keep")
         done = self.execute(task, "healer", run_id, {"error": "нет кнопки"})
         self.assertEqual((done["outcome"], done["diff"], done["test"]), ("unchanged", None, None))
         self.assertEqual(done["summary"], "Продукт не соответствует критерию.")
+        with self.assertRaisesRegex(checks.Blocked, "уже есть запуск healer"):
+            agent.begin(self.conn, task, "healer", run_id, {"error": "нет кнопки"})
+
+    def failed_task(self, mode, *, category="test", result="failed", environment="prod", profile=None):
+        task = self.live("plan", environment, profile)
+        agent.finish(self.conn, agent.begin(self.conn, task, "planner"), "done", None, {"plan_md": "# План"})
+        run_id = self.finished_run(task)
+        self.set_mode(task, mode)
+        db.run("postgres", """
+            INSERT INTO qa.attempts (id, run_id, scenario_id, number, status, result, category, assertion_id, expected,
+                                     reasons, lease_until, finished_at)
+            VALUES (%s, %s, %s, 1, 'finished', %s, %s, 'L2', '4500', '{Тест не пройден.}', NULL, now())
+        """, ("att_" + secrets.token_hex(12), run_id, task, result, category))
+        return task, run_id
+
+    def heal(self, task):
+        item = steps.claim(self.conn)
+        self.assertEqual((item.task_id, item.kind), (task, "healer"))
+        worker.explore(self.conn, item, None)
+        self.assert_clean()
+        return self.healed(task)
+
+    def assert_no_healer(self):
+        self.assertIsNone(steps.one(self.conn, steps.HEAL, (False,)))
+
+    def healed(self, task):
+        return self.conn.execute("""
+            SELECT outcome, reason, diff, summary, test_id, next_run_id FROM qa.agent_runs
+            WHERE task_id = %s AND kind = 'healer'
+        """, (task,)).fetchone()
+
+    def first_run(self, task):
+        return self.conn.execute("""
+            SELECT t.first_run_id, r.status, r.conclusion, t.test_id = r.test_id,
+                   (SELECT count(*) FROM qa.runs x WHERE x.task_id = t.id)
+            FROM qa.tasks t JOIN qa.runs r ON r.id = t.first_run_id WHERE t.id = %s
+        """, (task,)).fetchone()
+
+    def test_healed_file_gets_new_run(self):
+        task, run_id = self.failed_task("heal", category="assertion", environment="stage")
+        outcome, reason, diff, summary, test_id, next_run = self.heal(task)
+        self.assertEqual((outcome, reason), ("done", None))
+        for part in ("Исправлен локатор: Попытка 1. Категория ошибки: assertion.", "L2", "Ожидалось: 4500"):
+            self.assertIn(part, summary)
+        self.assertIn("-await page.getByText('старый')", diff)
+        self.assertIn("+await page.getByText('новый')", diff)
+        self.assertEqual(self.first_run(task), (run_id, "finished", "fail", False, 2))
+        self.assertEqual(self.conn.execute("""
+            SELECT r.status, r.source_run_id, r.test_id, t.test_id, r.initiator_id = t.author_id,
+                   r.file_sha256 = x.file_sha256, r.target = s.target AND r.test_sha = s.test_sha, x.status, x.review_reason,
+                   convert_from(x.content, 'UTF8')
+            FROM qa.runs r JOIN qa.tasks t ON t.id = r.task_id JOIN qa.tests x ON x.id = r.test_id
+            JOIN qa.runs s ON s.id = r.source_run_id WHERE r.id = %s
+        """, (next_run,)).fetchone(), ("queued", run_id, test_id, test_id, True, True, True, "verified", "agent_check",
+                                       SOURCE.replace("старый", "новый")))
+        events = self.events(task)
+        self.assertEqual(events[-5:], ["test_changed verified", "run_created queued", "task_changed ready",
+                                       "agent_changed finished", "report_updated"])
+        self.assertEqual(events.count("report_updated"), 3)
+        db.run("postgres", "UPDATE qa.runs SET status = 'finished', conclusion = 'fail', finished_at = now() WHERE id = %s",
+               (next_run,))
+        self.assert_no_healer()
+
+    def test_unchanged_and_rejected_files(self):
+        for mode, expected in (
+            ("keep", ("unchanged", None, False, "Продукт не соответствует критерию.")),
+            ("skip", ("rejected", "forbidden_modifier", True, "Тест пропущен.")),
+            ("weaken", ("rejected", "Число вызовов expect уменьшилось с 1 до 0.", True, "Проверка удалена.")),
+            ("leak", ("rejected", review.UNSAFE, False, review.HIDDEN)),
+        ):
+            with self.subTest(mode):
+                task, run_id = self.failed_task(mode)
+                outcome, reason, diff, summary, *created = self.heal(task)
+                self.assertEqual((outcome, diff is not None, summary, created), (expected[0], *expected[2:], [None, None]))
+                self.assertIn(expected[1] or "", reason or "")
+                self.assertEqual(self.first_run(task), (run_id, "finished", "fail", True, 1))
+                self.assert_no_healer()
+
+    def test_healer_selection(self):
+        for options, change in (
+            ({"category": "environment"}, None), ({"category": "unknown"}, None),
+            ({"result": "blocked"}, None), ({}, "UPDATE qa.tests SET scenario_id = 'chat-reply' WHERE task_id = %s"),
+            ({}, "UPDATE qa.tasks SET mode = 'mock' WHERE id = %s"),
+        ):
+            with self.subTest(options=options, change=change):
+                task, _ = self.failed_task("heal", **options)
+                if change:
+                    db.run("postgres", "SET session_replication_role = replica; " + change.replace("%s", f"'{task}'"))
+                self.assert_no_healer()
+
+    def test_operations_test_gets_no_healer(self):
+        task, run_id = self.failed_task("heal")
+        self.assertEqual(steps.one(self.conn, steps.HEAL, (False,))["run_id"], run_id)
+        db.run("postgres", f"""
+            SET session_replication_role = replica;
+            UPDATE qa.tests SET research_id = 'rsh_{secrets.token_hex(12)}' WHERE task_id = '{task}'
+        """)
+        self.assert_no_healer()
+        self.assertIsNone(self.healed(task))
+
+    def test_healer_without_access_or_gateway(self):
+        login, profile = self.author()
+        task, run_id = self.failed_task("hang", environment="stage", profile=profile)
+        self.during(task, lambda: db.set_state(login, "suspend"))
+        self.assertEqual(self.heal(task), ("interrupted", agent.ACCESS_LOST, None, None, None, None))
+        self.assertEqual(self.first_run(task), (run_id, "finished", "fail", True, 1))
+
+        login, profile = self.author()
+        task, run_id = self.failed_task("heal", profile=profile)
+        item = steps.claim(self.conn)
+        db.set_state(login, "suspend")
+        db.set_state(login, "resume")
+        with patch.object(agent, "renew", return_value=True):
+            worker.explore(self.conn, item, None)
+        self.assertEqual(self.healed(task), ("interrupted", agent.ACCESS_LOST, None, None, None, None))
+        self.assertEqual(self.first_run(task), (run_id, "finished", "fail", True, 1))
+
+        task, _ = self.failed_task("heal")
+        with patch.object(sandbox, "GATEWAY", None):
+            self.assertIsNone(steps.claim(self.conn))
+        outcome, reason, *_ = self.healed(task)
+        self.assertEqual(outcome, "failed")
+        self.assertIn("QA_GATEWAY", reason)
+        self.assert_no_healer()
+
+    def test_waiting_healer_loses_access(self):
+        login, profile = self.author()
+        task, _ = self.failed_task("heal", environment="stage", profile=profile)
+        item = steps.claim(self.conn)
+        db.set_state(login, "suspend")
+        self.assertFalse(worker.keep_waiting(self.conn, (item, None), True))
+        self.assertEqual(self.healed(task)[:2], ("interrupted", agent.ACCESS_LOST))
 
     def finished_run(self, task):
-        test, run_id, research_id = "tst_" + secrets.token_hex(8), "run_" + secrets.token_hex(8), "rsh_" + secrets.token_hex(12)
-        path, digest = f"tests/{test}.generated.users.ts", hashlib.sha256(SOURCE.encode()).hexdigest()
+        test, run_id = "tst_" + secrets.token_hex(8), "run_" + secrets.token_hex(8)
+        path, digest = f"tests/{task}.generated.users.ts", hashlib.sha256(SOURCE.encode()).hexdigest()
         with db.connect("postgres") as conn, conn.transaction():
             conn.execute("""
-                INSERT INTO qa.researches (id, task_id, plan_version, environment, target, status, outcome, finished_at, lease_until)
-                SELECT %s, id, 1, 'prod', target, 'finished', 'done', now(), NULL FROM qa.tasks WHERE id = %s
-            """, (research_id, task))
-            conn.execute("""
-                INSERT INTO qa.tests (id, task_id, plan_version, scenario_id, status, path, file_sha256, assertions,
-                                      structure_ok, review_ok, checked_at, content, research_id)
-                VALUES (%s, %s, 1, %s, 'generated', %s, %s, '[]', NULL, NULL, NULL, %s, %s)
-            """, (test, task, test, path, digest, SOURCE.encode(), research_id))
+                INSERT INTO qa.tests (id, task_id, plan_version, scenario_id, status, path, file_sha256, assertions, content)
+                VALUES (%s, %s, 1, %s, 'generated', %s, %s, '[]', %s)
+            """, (test, task, task, path, digest, SOURCE.encode()))
             conn.execute("""
                 INSERT INTO qa.runs (id, task_id, test_id, plan_version, initiator_id, initiator_name, suspension_seq,
                                      target, test_sha, file_sha256, status, conclusion, finished_at)
