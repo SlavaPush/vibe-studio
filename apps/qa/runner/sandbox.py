@@ -21,6 +21,8 @@ RUNNER_USER = "1001:1001"
 PROXY_PORT = 3128
 GATEWAY = os.environ.get("QA_GATEWAY")
 GATEWAY_PORT = 8080
+MODEL_VARIABLES = {"anthropic": ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"),
+                   "openai": ("OPENAI_BASE_URL", "OPENAI_API_KEY")}
 if GATEWAY and not re.fullmatch(r"/[\w./-]+|[a-z0-9.-]+:\d{1,5}", GATEWAY):
     raise ValueError("QA_GATEWAY должен содержать абсолютный путь сокета или узел и порт")
 TIME_LIMIT = 300
@@ -192,7 +194,8 @@ def research_args(research_id: str, image_id: str, environment: Environment) -> 
     ]
 
 
-def agent_args(run_id: str, image_id: str, environment: Environment) -> list[str]:
+def agent_args(run_id: str, image_id: str, environment: Environment, provider: str = "anthropic") -> list[str]:
+    address, token = MODEL_VARIABLES[provider]
     owner = "uid=1001,gid=1001,mode=0700"
     return [
         "create", "-i",
@@ -208,8 +211,8 @@ def agent_args(run_id: str, image_id: str, environment: Environment) -> list[str
         "--env", "HOME=/tmp", "--env", "TMPDIR=/tmp",
         "--env", f"BASE_URL=https://{environment.host}",
         "--env", f"PROXY_SERVER=http://proxy:{PROXY_PORT}",
-        "--env", f"ANTHROPIC_BASE_URL=http://proxy:{GATEWAY_PORT}",
-        "--env", "ANTHROPIC_AUTH_TOKEN",
+        "--env", f"{address}=http://proxy:{GATEWAY_PORT}",
+        "--env", token,
         *root_ca_args(),
         image_id,
     ]
