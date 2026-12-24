@@ -4,7 +4,8 @@ import net from 'node:net'
 import { json } from 'node:stream/consumers'
 
 const request = await json(process.stdin)
-const { mode } = request.data
+const fallback = Boolean(process.env.OPENAI_BASE_URL)
+const mode = fallback ? request.data.fallback ?? request.data.mode : request.data.mode
 const proxy = new URL(process.env.PROXY_SERVER)
 const other = process.env.BASE_URL === 'https://stage.test' ? 'prod.test' : 'stage.test'
 
@@ -25,8 +26,9 @@ function direct(host, port) {
 }
 
 async function inspect() {
-  const response = await fetch(`${process.env.ANTHROPIC_BASE_URL}/v1/messages`, {
-    method: 'POST', body: 'тело', headers: { authorization: `Bearer ${process.env.ANTHROPIC_AUTH_TOKEN}` },
+  const { ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN, OPENAI_BASE_URL, OPENAI_API_KEY } = process.env
+  const response = await fetch(fallback ? `${OPENAI_BASE_URL}/v1/responses` : `${ANTHROPIC_BASE_URL}/v1/messages`, {
+    method: 'POST', body: 'тело', headers: { authorization: `Bearer ${fallback ? OPENAI_API_KEY : ANTHROPIC_AUTH_TOKEN}` },
   })
   let readonly = false
   try { writeFileSync('/e2e/probe', '') } catch { readonly = true }
@@ -52,7 +54,7 @@ const answers = {
   large: () => ({ ...base, plan_md: 'а'.repeat(40_000) }),
   empty: () => base,
   unknown: () => ({ ...base, outcome: 'rejected' }),
-  provider: () => ({ ...base, outcome: 'provider_error', reason: 'Ошибка провайдера: overloaded.' }),
+  provider: () => ({ ...base, outcome: 'provider_error', plan_md: '# Незавершённый план', test: '// черновик\n', reason: 'Ошибка провайдера: overloaded.' }),
   reason: () => ({ ...base, outcome: 'failed', reason: 'Файл /Users/name/secret' }),
   plan: () => ({ ...base, plan_md: '# План' }),
   generate: () => ({ ...base, test: `// ${request.plan_md} ${request.rejection ?? 'test.skip'}\n` }),

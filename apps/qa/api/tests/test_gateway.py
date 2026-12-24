@@ -13,12 +13,14 @@ import pytest
 import uvicorn
 from psycopg.conninfo import make_conninfo
 from psycopg.types.json import Jsonb
+from starlette.testclient import TestClient
 
 from access.tests import test_registry as registry
 from app import gateway, providers
 from test_model_calls import TARGET, create
 
 KEY = "sk-ant-gateway-secret"
+OPENAI_KEY = "sk-openai-gateway-secret"
 START = {"input_tokens": 100, "cache_read_input_tokens": 2000, "cache_creation_input_tokens": 400,
          "cache_creation": {"ephemeral_5m_input_tokens": 400, "ephemeral_1h_input_tokens": 0}, "output_tokens": 1}
 REQUEST = {"model": "claude-opus-5-6", "max_tokens": 64000, "stream": True,
@@ -63,6 +65,7 @@ def upstream():
 def service(postgres, upstream):
     with pytest.MonkeyPatch.context() as patch, socket.create_server(("127.0.0.1", 0)) as sock:
         patch.setenv("QA_ANTHROPIC_API_KEY", KEY)
+        patch.setenv("QA_OPENAI_API_KEY", OPENAI_KEY)
         patch.setenv("DATABASE_URL", make_conninfo(
             postgres, user="qa_runner", password=registry.PASSWORDS["qa_runner"]))
         app = gateway.create_app(httpx.MockTransport(upstream))
@@ -264,8 +267,86 @@ def test_agent_call_requires_run_and_purpose(db, user, run):
             db.execute(query, (run["task"], user.me["id"], purpose, ident, state))
 
 
-def test_key_is_required(monkeypatch):
-    monkeypatch.delenv("QA_ANTHROPIC_API_KEY", raising=False)
+@pytest.fixture
+def fallback(db, run):
+    db.execute("UPDATE qa.agent_runs SET provider = 'openai', model = 'gpt-6.2-sol'")
+    return run
+
+
+def openai_stream(*events):
+    return httpx.Response(200, headers={"content-type": "text/event-stream", "x-request-id": "req_2"}, content=sse(*events))
+
+
+OPENAI_USAGE = {"input_tokens": 2500, "input_tokens_details": {"cached_tokens": 2000, "cache_write_tokens": 400},
+                "output_tokens": 50}
+OPENAI_REQUEST = {"instructions": "Инструкция", "input": [{"role": "user", "content": "Составь план"}], "stream": True,
+                  "reasoning": {"effort": "medium"}, "tools": [{"type": "function", "name": "Read"}]}
+
+
+def test_openai_model_key_and_usage(db, service, upstream, fallback):
+    events = [{"type": "response.created"}, {"type": "response.completed", "response": {"usage": OPENAI_USAGE}}]
+    upstream.answer = lambda request: openai_stream(*events)
+    response = post(service, fallback["token"], path="/v1/responses",
+                    body=OPENAI_REQUEST | {"model": "gpt-other", "store": True, "max_output_tokens": 64000, "background": True})
+    assert response.status_code == 200 and response.content == sse(*events)
+    sent, = upstream.requests
+    assert str(sent.url) == providers.ENDPOINTS["openai"]
+    assert sent.headers["authorization"] == f"Bearer {OPENAI_KEY}"
+    assert not {"x-api-key", "anthropic-version"} & set(sent.headers)
+    assert json.loads(sent.content) == OPENAI_REQUEST | {"model": "gpt-6.2-sol", "store": False, "max_output_tokens": 16000}
+    cost = (100 * Decimal("2") + 2000 * Decimal("0.1") + 400 * Decimal("2.5") + 50 * Decimal("10")) / 1000000
+    assert records(db) == [("ok", None, 2500, 2000, 400, 50, cost)]
+    assert db.execute("SELECT provider, model, purpose, request_id FROM qa.model_calls").fetchone() == (
+        "openai", "gpt-6.2-sol", "planner", "req_2")
+
+
+def test_openai_token_and_tools_are_limited(db, service, upstream, fallback):
+    assert post(service, fallback["token"]).status_code == 403
+    for tools in ([{"type": "web_search"}], [{"type": "mcp", "server_url": "https://example.com"}], ["Read"], {}):
+        assert post(service, fallback["token"], OPENAI_REQUEST | {"tools": tools}, "/v1/responses").status_code == 400
+    assert upstream.requests == [] and records(db) == []
+
+
+@pytest.mark.parametrize("answer,reason,detail,tokens", [
+    (lambda: httpx.Response(429, json={"error": {"type": "insufficient_quota", "code": "insufficient_quota"}}),
+     "provider_limit", "HTTP 429: insufficient_quota", 0),
+    (lambda: httpx.Response(400, json={"error": {"type": "invalid_request_error", "code": None}}),
+     "request_rejected", "HTTP 400: invalid_request_error", 0),
+    (lambda: openai_stream({"type": "response.failed", "response": {"error": {"code": "server_error"}}}),
+     "provider_error", "HTTP 200: server_error", None),
+    (lambda: openai_stream({"type": "error", "code": "invalid_prompt"}), "request_rejected", "HTTP 200: invalid_prompt", None),
+    (lambda: openai_stream({"type": "response.created"}), "stream_interrupted", None, None),
+])
+def test_openai_refusals(db, service, upstream, fallback, answer, reason, detail, tokens):
+    upstream.answer = lambda request: answer()
+    post(service, fallback["token"], OPENAI_REQUEST, "/v1/responses")
+    (state, saved, inputs, _, _, _, cost), = records(db)
+    assert (state, saved, inputs, cost) == ("failed", reason, tokens, tokens)
+    assert db.execute("SELECT detail FROM qa.model_calls").fetchone() == (detail,)
+
+
+@pytest.mark.parametrize("status,reason", [(529, "overloaded"), (401, "authorization"), (400, "request_rejected")])
+def test_simulated_failure(db, postgres, upstream, run, monkeypatch, status, reason):
+    monkeypatch.setenv("QA_ANTHROPIC_API_KEY", KEY)
+    monkeypatch.setenv("QA_OPENAI_API_KEY", OPENAI_KEY)
+    monkeypatch.setenv("QA_GATEWAY_ANTHROPIC_FAILURE", str(status))
+    monkeypatch.setenv("DATABASE_URL", make_conninfo(
+        postgres, user="qa_runner", password=registry.PASSWORDS["qa_runner"]))
+    upstream.answer = lambda request: openai_stream({"type": "response.completed", "response": {"usage": OPENAI_USAGE}})
+    headers = {"authorization": f"Bearer {run['token']}"}
+    with TestClient(gateway.create_app(httpx.MockTransport(upstream))) as client:
+        assert client.post("/v1/messages", json=REQUEST, headers=headers).status_code == status
+        assert upstream.requests == [] and records(db) == [("failed", reason, 0, 0, 0, 0, 0)]
+        db.execute("UPDATE qa.agent_runs SET provider = 'openai'")
+        assert client.post("/v1/responses", json=OPENAI_REQUEST, headers=headers).status_code == 200
+    assert len(upstream.requests) == 1
+
+
+@pytest.mark.parametrize("missing", ["QA_ANTHROPIC_API_KEY", "QA_OPENAI_API_KEY"])
+def test_key_is_required(monkeypatch, missing):
+    monkeypatch.setenv("QA_ANTHROPIC_API_KEY", KEY)
+    monkeypatch.setenv("QA_OPENAI_API_KEY", OPENAI_KEY)
+    monkeypatch.delenv(missing)
     monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/none")
     with pytest.raises(gateway.Error):
         gateway.create_app()
