@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
+import { agentRun, sampleAgents } from './mock-agents.ts'
 import { emptyReport, sampleRecordings, sampleReport } from './mock-reports.ts'
 
 type Json = Record<string, any>
@@ -60,7 +61,20 @@ function createState(examples: Json) {
   const report = sampleReport(examples)
   report.files.push(...sampleRecordings(examples))
   const reports = new Map<string, Json>(empty ? [] : [['run_1', report],['run_2', emptyReport('run_2')]])
-  return { overview, tasks, runs, reports, events, seqs, nextId: 100 }
+  overview.limits.tasks = { participant_remaining: null, total_remaining: null }
+  const plans: Json[] = [...examples.Plan]
+  const tests: Json[] = [...examples.Test]
+  const agents: Json[] = []
+  if (!empty) {
+    const sample = sampleAgents(examples)
+    tasks.push(...sample.tasks)
+    runs.push(...sample.runs)
+    plans.push(...sample.plans)
+    tests.push(...sample.tests)
+    agents.push(...sample.agents)
+    for (const [id, value] of sample.reports) reports.set(id, value)
+  }
+  return { overview, tasks, runs, plans, tests, agents, reports, events, seqs, nextId: 100 }
 }
 
 export function mockApi(): Plugin {
@@ -270,7 +284,7 @@ export function mockApi(): Plugin {
       return send(res, 200, [...state.runs].reverse().filter((run) => !taskId || run.task_id === taskId))
     }
 
-    const task = /^\/api\/tasks\/([^/]+)(\/events|\/plans|\/tests)?$/.exec(url.pathname)
+    const task = /^\/api\/tasks\/([^/]+)(\/events|\/plans|\/tests|\/agent-runs)?$/.exec(url.pathname)
     const events = url.pathname === '/api/events' || task?.[2] === '/events'
     if (req.method === 'GET' && events) {
       const taskId = task ? decodeURIComponent(task[1]) : null
@@ -296,9 +310,10 @@ export function mockApi(): Plugin {
     if (route.startsWith('GET /api/tasks/') && task) {
       const found = state.tasks.find((item) => item.id === decodeURIComponent(task[1]))
       if (!found) return apiError(res, 404, 'not_found', 'Объект не найден.')
-      if (task[2] === '/tests') return send(res, 200, examples.Test.filter((test: Json) => test.task_id === found.id))
+      if (task[2] === '/tests') return send(res, 200, state.tests.filter((test: Json) => test.task_id === found.id))
+      if (task[2] === '/agent-runs') return send(res, 200, state.agents.filter((run: Json) => run.task_id === found.id))
       if (task[2] === '/plans') {
-        const plans = examples.Plan.filter((plan: Json) => plan.task_id === found.id)
+        const plans = state.plans.filter((plan: Json) => plan.task_id === found.id)
         return send(res, 200, plans.map((plan: Json) => {
           const approval = state.events.find((event) => event.type === 'plan_changed' && event.status === 'approved'
             && event.object_id === `${found.id}/${plan.version}`)
@@ -329,7 +344,34 @@ export function mockApi(): Plugin {
         return [201, created]
       })
     }
-    const runRead = /^\/api\/runs\/([^/]+)\/(report|files\/([^/]+))$/.exec(url.pathname)
+    const decision = /^\/api\/tasks\/([^/]+)\/decisions$/.exec(url.pathname)
+    if (req.method === 'POST' && decision) {
+      const found = state.tasks.find((item) => item.id === decodeURIComponent(decision[1]))
+      if (!found) return apiError(res, 404, 'not_found', 'Объект не найден.')
+      return idempotent(req, res, who, url.pathname, (body) => {
+        if (body.action !== 'retry' || found.status !== 'failed' || found.author.id !== who.id) {
+          apiError(res, 409, 'decision_not_allowed', 'Подменённый API принимает только повтор шага автором.')
+          return null
+        }
+        if (body.expected_version !== found.version) {
+          apiError(res, 409, 'version_mismatch', 'Задача изменилась. Обновите карточку и примите решение заново.')
+          return null
+        }
+        Object.assign(found, { status: 'generating', reason: null, version: found.version + 1, updated_at: now() })
+        emit(found.id, 'task_changed', found.id, 'generating', who, 'Повтор шага.')
+        const agent = agentRun(found.id, 'generator', {
+          id: `agr_${++state.nextId}`, status: 'waiting', outcome: null, created_at: now(), started_at: null, finished_at: null, turns: null, cost_usd: null,
+        })
+        state.agents.push(agent)
+        emit(found.id, 'agent_changed', agent.id, 'waiting', null, 'Generator ждёт запуска.')
+        setTimeout(() => {
+          Object.assign(agent, { status: 'running', started_at: now() })
+          emit(found.id, 'agent_changed', agent.id, 'running', null, 'Generator запущен.')
+        }, 4000)
+        return [200, structuredClone(found)]
+      })
+    }
+    const runRead =/^\/api\/runs\/([^/]+)\/(report|files\/([^/]+))$/.exec(url.pathname)
     if (req.method === 'GET' && runRead) {
       const runId = decodeURIComponent(runRead[1])
       if (!state.runs.some((item) => item.id === runId)) return apiError(res, 404, 'not_found', 'Объект не найден.')

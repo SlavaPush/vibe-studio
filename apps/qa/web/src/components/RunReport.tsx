@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { ApiRequestError, apiUrl, asApiError, downloadFile, fileUrl } from '@/api/client'
 import type { Attempt, Evidence, Report, Run, ScenarioResult } from '@/api/types'
+import { HealReport } from '@/components/AgentRuns'
 import { Button, Muted } from '@/components/ui'
 import { attemptFailure, reasonText } from '@/lib/describe'
 import {
@@ -479,6 +480,7 @@ export function RunReport(props: ReportProps) {
       </h4>
       <ReportStatus {...state} />
       {state.report && <ReportExplanation report={state.report} />}
+      {state.report && <HealReport heal={state.report.heal} nested />}
       {state.report && <ReportBody run={run} report={state.report} reload={state.reload} />}
     </section>
   )

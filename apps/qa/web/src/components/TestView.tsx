@@ -129,13 +129,13 @@ function Details({ test, plan }: { test: TestRecord; plan: Plan | undefined }) {
           </dd>
         </div>
       </dl>
-      {test.review_reason && (
+      {test.review_reason && test.review_reason !== 'agent_check' && (
         <div>
           <h4 className="font-medium">Объяснение</h4>
           <p className="whitespace-pre-wrap">{test.review_reason}</p>
         </div>
       )}
-      <table className="data-table w-full text-left">
+      {test.assertions.length > 0 && <table className="data-table w-full text-left">
         <caption className="text-left font-medium">Утверждения и критерии</caption>
         <thead>
           <tr>
@@ -158,7 +158,7 @@ function Details({ test, plan }: { test: TestRecord; plan: Plan | undefined }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table>}
       {test.observations.length > 0 && (
         <div>
           <h4 className="font-medium">Расхождения при исследовании</h4>

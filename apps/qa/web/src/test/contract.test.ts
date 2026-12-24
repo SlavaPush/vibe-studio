@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AGENT_KINDS,
+  AGENT_OUTCOMES,
+  AGENT_STATUSES,
+  type AgentRun,
   ATTEMPT_CATEGORIES,
   ATTEMPT_RESULTS,
   ATTEMPT_STATUSES,
@@ -50,6 +54,7 @@ import {
   type Task,
 } from '@/api/types'
 import { examples } from '@/test/fake-api'
+import { sampleAgents } from '../../scripts/mock-agents.ts'
 import { emptyReport, sampleReport } from '../../scripts/mock-reports.ts'
 
 type Keys<T> = { [K in keyof Required<T>]: true }
@@ -101,6 +106,12 @@ const FAILURE: Keys<Failure> = { scenario_id: true, attempt_id: true, number: tr
 const ANALYSIS: Keys<Analysis> = { human_review: true, failures: true, explanation_state: true, explanation_reason: true }
 const REPORT: Keys<Report> = {
   run_id: true, attempts: true, results: true, files: true, explanation: true, analysis: true, usage: true, timing: true,
+  heal: true,
+}
+const AGENT_RUN: Keys<AgentRun> = {
+  id: true, task_id: true, plan_version: true, run_id: true, kind: true, provider: true, model: true, fallback_of: true,
+  status: true, outcome: true, reason: true, created_at: true, started_at: true, finished_at: true, turns: true, cost_usd: true,
+  plan_md: true, test_id: true, diff: true, summary: true, next_run_id: true,
 }
 const API_ERROR: Keys<ApiError> = { code: true, message: true, retryable: true, operation_id: true }
 const KEYED = { idempotency_key: true }
@@ -186,7 +197,7 @@ describe('типы панели и примеры contracts/api.md', () => {
 
   it('Event', () => {
     const events = all('Event') as QaEvent[]
-    expect(new Set(events.map((event) => event.type))).toEqual(new Set(EVENT_TYPES))
+    expect(new Set(['agent_changed', ...events.map((event) => event.type)])).toEqual(new Set(EVENT_TYPES))
     for (const event of events) {
       expectKeys(event, EVENT)
       expectActor(event.actor)
@@ -225,7 +236,7 @@ describe('типы панели и примеры contracts/api.md', () => {
     expect(results.length).toBeGreaterThan(1)
     expect(files.length).toBeGreaterThan(1)
     for (const report of reports) {
-      expectKeys(report, REPORT)
+      expectKeys({ heal: null, ...report }, REPORT)
       expectKeys(report.usage, USAGE)
       expectKeys(report.timing, TIMING)
       for (const call of report.usage.calls) {
@@ -266,6 +277,21 @@ describe('типы панели и примеры contracts/api.md', () => {
       }
       for (const call of report.usage.calls) expectKeys(call, CALL)
     }
+  })
+
+  it('запуски агентов подменённого API имеют форму AgentRun', () => {
+    const { agents, reports } = sampleAgents(examples)
+    expect(agents.length).toBeGreaterThan(0)
+    for (const run of agents as AgentRun[]) {
+      expectKeys(run, AGENT_RUN)
+      expect(AGENT_KINDS).toContain(run.kind)
+      expect(AGENT_STATUSES).toContain(run.status)
+      expect(run.outcome !== null).toBe(run.status === 'finished')
+      if (run.outcome !== null) expect(AGENT_OUTCOMES).toContain(run.outcome)
+      expect(run.plan_md !== null).toBe(run.kind === 'planner' && run.outcome === 'done')
+      expect(run.next_run_id !== null).toBe(run.kind === 'healer' && run.outcome === 'done')
+    }
+    for (const report of reports.values()) expectKeys(report, REPORT)
   })
 
   it('ApiError', () => {

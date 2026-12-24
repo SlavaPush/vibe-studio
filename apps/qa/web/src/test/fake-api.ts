@@ -74,7 +74,7 @@ export function fakeApi() {
     if (handler) return handler(call)
     const report = /^\/api\/runs\/([^/]+)\/report$/.exec(call.path)
     if (call.method === 'GET' && report) return json(200, emptyReport(decodeURIComponent(report[1])))
-    if (call.method === 'GET' && /^\/api\/tasks\/[^/]+\/(plans|tests)$/.test(call.path)) return json(200, [])
+    if (call.method === 'GET' && /^\/api\/tasks\/[^/]+\/(plans|tests|agent-runs)$/.test(call.path)) return json(200, [])
     if (call.path.endsWith('/events')) {
       const stream = new FakeStream()
       streams.set(call.path, [...(streams.get(call.path) ?? []), stream])

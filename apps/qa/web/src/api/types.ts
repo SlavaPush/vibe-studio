@@ -35,6 +35,7 @@ export const EVENT_TYPES = [
   'task_changed',
   'plan_changed',
   'test_changed',
+  'agent_changed',
   'run_created',
   'run_changed',
   'cancel_requested',
@@ -204,7 +205,6 @@ export interface Remaining {
 export interface Limits {
   paid_allowed: boolean
   resets_at: string
-  tasks: Remaining
   chat_reply: Remaining
 }
 
@@ -347,8 +347,42 @@ export interface Analysis {
   explanation_reason: string | null
 }
 
+export const AGENT_KINDS = ['planner', 'generator', 'healer'] as const
+export type AgentKind = (typeof AGENT_KINDS)[number]
+
+export const AGENT_STATUSES = ['waiting', 'running', 'finished', 'cancelled'] as const
+export type AgentStatus = (typeof AGENT_STATUSES)[number]
+
+export const AGENT_OUTCOMES = ['done', 'unchanged', 'rejected', 'failed', 'provider_error', 'timeout', 'interrupted'] as const
+export type AgentOutcome = (typeof AGENT_OUTCOMES)[number]
+
+export interface AgentRun {
+  id: string
+  task_id: string
+  plan_version: number
+  run_id: string | null
+  kind: AgentKind
+  provider: 'anthropic' | 'openai'
+  model: string
+  fallback_of: string | null
+  status: AgentStatus
+  outcome: AgentOutcome | null
+  reason: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  turns: number | null
+  cost_usd: number | null
+  plan_md: string | null
+  test_id: string | null
+  diff: string | null
+  summary: string | null
+  next_run_id: string | null
+}
+
 export interface Report {
   run_id: string
+  heal?: AgentRun | null
   attempts: Attempt[]
   results: ScenarioResult[]
   files: Evidence[]
