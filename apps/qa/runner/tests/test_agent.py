@@ -43,6 +43,10 @@ class Arguments(unittest.TestCase):
             "ANTHROPIC_BASE_URL=http://proxy:8080", "ANTHROPIC_AUTH_TOKEN", "NODE_EXTRA_CA_CERTS=/rootCA.pem",
         ])
         self.assertEqual(args[-1], IMAGE)
+        args = sandbox.agent_args("agr_id", IMAGE, sandbox.ENVIRONMENTS["stage"], "openai")
+        self.assertIn("OPENAI_BASE_URL=http://proxy:8080", args)
+        self.assertIn("OPENAI_API_KEY", args)
+        self.assertFalse(any("ANTHROPIC" in arg for arg in args))
 
     def test_gateway_address(self):
         stage = sandbox.ENVIRONMENTS["stage"]
@@ -134,8 +138,23 @@ class AgentCase(base.ResearchCase):
             self.assert_clean()
         return item
 
-    def set_mode(self, task, mode):
-        db.run("postgres", "UPDATE qa.plans SET data = %s WHERE task_id = %s", (Jsonb({"mode": mode}), task))
+    def set_mode(self, task, mode, **data):
+        db.run("postgres", "UPDATE qa.plans SET data = %s WHERE task_id = %s", (Jsonb({"mode": mode} | data), task))
+
+    def switched(self, task, kind):
+        main, spare = self.conn.execute("""
+            SELECT id, provider, model, fallback_of, status, outcome, run_id FROM qa.agent_runs
+            WHERE task_id = %s AND kind = %s ORDER BY created_at
+        """, (task, kind)).fetchall()
+        self.assertEqual(main[1:6], ("anthropic", "claude-sonnet-5-6", None, "finished", "provider_error"))
+        self.assertEqual(spare[1:5], ("openai", "gpt-6.2-sol", main[0], "finished"))
+        self.assertEqual(main[6], spare[6])
+        self.assertEqual(self.conn.execute(
+            "SELECT count(DISTINCT account_id) FROM qa.attempt_users WHERE attempt_id = ANY(%s)", ([main[0], spare[0]],)
+        ).fetchone(), (2,))
+        self.assertEqual(self.conn.execute(
+            "SELECT plan_md, test_id, diff, summary FROM qa.agent_runs WHERE id = %s", (main[0],)).fetchone(), (None,) * 4)
+        return main[0], spare[0]
 
     def execute(self, task, kind="planner", run_id=None, extra=None, **kwargs):
         done = agent.execute(self.conn, agent.begin(self.conn, task, kind, run_id, extra), **kwargs)
@@ -179,6 +198,75 @@ class AgentCase(base.ResearchCase):
                 self.assertIn(reason, done["reason"])
                 task = self.conn.execute("SELECT task_id FROM qa.agent_runs WHERE id = %s", (done["id"],)).fetchone()[0]
                 self.assertEqual(self.state(task), ("failed", "research", agent.FAILURES[outcome]))
+
+    def test_fallback_repeats_every_step(self):
+        for environment in ("stage", "prod"):
+            with self.subTest(environment):
+                task = self.live("provider", environment)
+                self.set_mode(task, "provider", fallback="inspect")
+                done = self.execute(task)
+                self.assertEqual((done["id"], done["outcome"]), (self.switched(task, "planner")[1], "done"))
+                seen = json.loads(done["plan_md"])
+                self.assertEqual((seen["secrets"], seen["gateway"]), (
+                    ["OPENAI_API_KEY"], {"method": "POST", "path": "/v1/responses", "token": True}))
+                self.assertEqual((seen["users"], seen["keys"]), (1, ["criteria", "data", "kind", "users"]))
+                self.assertEqual(self.state(task), ("generating", "generate", None))
+                self.assertEqual(self.events(task), [
+                    "agent_changed waiting", "agent_changed running", "agent_changed finished", "agent_changed waiting",
+                    "agent_changed running", "agent_changed finished", "task_changed generating"])
+        self.set_mode(task, "provider", fallback="generate")
+        done = self.execute(task, "generator")
+        self.switched(task, "generator")
+        self.assertEqual((done["outcome"], self.state(task)), ("done", ("generating", "verify", None)))
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM qa.tests WHERE task_id = %s", (task,)).fetchone(), (1,))
+        run_id = self.finished_run(task)
+        self.set_mode(task, "provider", fallback="heal")
+        done = self.execute(task, "healer", run_id, {"error": "нет кнопки"})
+        self.switched(task, "healer")
+        self.assertEqual((done["outcome"], done["summary"]), ("done", "Исправлен локатор: нет кнопки"))
+
+    def test_fallback_only_after_provider_error(self):
+        task = self.live("provider")
+        self.assertEqual(self.execute(task)["outcome"], "provider_error")
+        self.switched(task, "planner")
+        self.assertEqual(self.state(task), ("failed", "research", "model_unavailable"))
+        for mode in ("reason", "silent"):
+            task = self.live(mode)
+            self.execute(task)
+            self.assertEqual(self.conn.execute("SELECT count(*) FROM qa.agent_runs WHERE task_id = %s", (task,)).fetchone(), (1,))
+
+        for detail, count in (("HTTP 400: invalid_request_error", 1), ("HTTP 404: not_found_error", 2)):
+            with self.subTest(detail):
+                task = self.live("provider")
+                item = agent.begin(self.conn, task, "planner")
+                self.conn.execute("""
+                    INSERT INTO qa.model_calls (task_id, task_version, participant_id, purpose, agent_run_id, provider, model,
+                                                price_version, input_price, cached_price, output_price, state, finished_at,
+                                                reason, detail)
+                    VALUES (%s, 1, %s, 'planner', %s, 'anthropic', 'm', 'x', 1, 1, 1, 'failed', now(), 'request_rejected', %s)
+                """, (task, self.profile, item.id, detail))
+                agent.execute(self.conn, item)
+                self.assert_clean()
+                self.assertEqual(self.conn.execute("SELECT count(*) FROM qa.agent_runs WHERE task_id = %s", (task,)).fetchone(),
+                                 (count,))
+                self.assertEqual(self.state(task)[2], "agent_failed" if count == 1 else "model_unavailable")
+
+    def test_stopped_fallback_releases_everything(self):
+        task, stop = self.live("provider", "stage"), threading.Event()
+        create = registry.create_users
+
+        def users(conn, directory, *args):
+            found = create(conn, directory, *args)
+            if self.conn.execute("SELECT 1 FROM qa.agent_runs WHERE id = %s AND fallback_of IS NOT NULL",
+                                 (directory.name,)).fetchone():
+                stop.set()
+            return found
+
+        with patch.object(registry, "create_users", users):
+            done = self.execute(task, stop=stop)
+        self.assertEqual(done["outcome"], "interrupted")
+        self.switched(task, "planner")
+        self.assertEqual(self.state(task), ("failed", "research", "agent_interrupted"))
 
     def test_timeout_leaves_nothing(self):
         task = self.live("hang", "stage")

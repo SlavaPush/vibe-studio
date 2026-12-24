@@ -20,13 +20,16 @@ from app import providers
 from app.db import access_timeout, one
 from app.errors import Error
 
-MODEL = providers.PRIMARY
+MODELS = {"/v1/messages": providers.PRIMARY, "/v1/responses": providers.FALLBACK}
 BODY_LIMIT = 32 * 1024 * 1024
 MAX_TOKENS = 16000
+OPENAI_FIELDS = ("instructions", "input", "reasoning", "stream")
 REQUEST_HEADERS = ("anthropic-version", "anthropic-beta")
-RESPONSE_HEADERS = ("content-type", "request-id", "retry-after", "x-should-retry")
-STREAM_STATUSES = {"overloaded_error": 529, "rate_limit_error": 429, "authentication_error": 401,
-                   "permission_error": 403, "invalid_request_error": 400}
+RESPONSE_HEADERS = ("content-type", "request-id", "x-request-id", "retry-after", "x-should-retry")
+REQUEST_ID = {"anthropic": "request-id", "openai": "x-request-id"}
+ANTHROPIC_STATUSES = {"overloaded_error": 529, "rate_limit_error": 429, "authentication_error": 401,
+                      "permission_error": 403, "invalid_request_error": 400}
+OPENAI_STATUSES = {"server_error": 500, "server_is_overloaded": 503, "rate_limit_exceeded": 429, "slow_down": 429}
 SAVE_ATTEMPTS = 3
 TOKEN = re.compile(r"Bearer ([A-Za-z0-9_-]{43})")
 ERROR_TYPE = re.compile(r"[a-z_]{1,64}")
@@ -39,7 +42,7 @@ def refuse(status, kind, message):
 FORBIDDEN = ("permission_error", "Обращение запрещено.")
 
 
-async def find_run(pool, header):
+async def find_run(pool, header, provider):
     token = TOKEN.fullmatch(header)
     if not token:
         return None
@@ -49,7 +52,7 @@ async def find_run(pool, header):
             FROM qa.agent_runs a JOIN qa.tasks t ON t.id = a.task_id
             WHERE a.token_sha256 = %s AND a.status = 'running' AND a.provider = %s
               AND a.lease_until > clock_timestamp()
-        """, (hashlib.sha256(token[1].encode()).hexdigest(), MODEL.provider))
+        """, (hashlib.sha256(token[1].encode()).hexdigest(), provider))
     return run if run and run["paid"] else None
 
 
@@ -62,22 +65,30 @@ async def read_body(request):
     return bytes(body)
 
 
-def prepare(raw):
+def prepare(raw, model):
     try:
         body = json.loads(raw)
     except (ValueError, RecursionError):
         return None
     if not isinstance(body, dict):
         return None
+    if model.provider == "openai":
+        tools = body.get("tools", [])
+        if not isinstance(tools, list) or any(not isinstance(tool, dict) or tool.get("type") != "function" for tool in tools):
+            return None
+        return {key: body[key] for key in OPENAI_FIELDS if key in body} | {
+            "model": model.name, "tools": tools, "store": False, "max_output_tokens": MAX_TOKENS,
+        }
     limit = body.get("max_tokens")
     return body | {
-        "model": MODEL.name,
+        "model": model.name,
         "max_tokens": min(limit, MAX_TOKENS) if type(limit) is int and limit > 0 else MAX_TOKENS,
     }
 
 
 class Answer:
-    def __init__(self):
+    def __init__(self, model):
+        self.model = model
         self.usage = {}
         self.status = None
         self.stream = False
@@ -91,7 +102,7 @@ class Answer:
     def start(self, response):
         self.status = response.status_code
         self.stream = response.headers.get("content-type", "").startswith("text/event-stream")
-        request_id = response.headers.get("request-id", "")
+        request_id = response.headers.get(REQUEST_ID[self.model.provider], "")
         self.request_id = request_id if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", request_id) else None
 
     def feed(self, chunk):
@@ -107,7 +118,9 @@ class Answer:
             event = json.loads(raw)
             if not isinstance(event, dict):
                 return
-            if event.get("type") == "message_start" and isinstance(event.get("message"), dict):
+            if self.model.provider == "openai":
+                self.openai_event(event)
+            elif event.get("type") == "message_start" and isinstance(event.get("message"), dict):
                 self.add(event["message"].get("usage"))
             elif event.get("type") == "message_delta":
                 self.add(event.get("usage"))
@@ -115,6 +128,16 @@ class Answer:
                 self.complete = True
             elif event.get("type") == "error":
                 self.error = event.get("error")
+
+    def openai_event(self, event):
+        kind = event.get("type")
+        if kind == "error":
+            self.error = event.get("error") or {"code": event.get("code")}
+        elif kind in ("response.completed", "response.incomplete", "response.failed") and isinstance(event.get("response"), dict):
+            self.add(event["response"].get("usage"))
+            self.complete = kind != "response.failed"
+            if not self.complete:
+                self.error = event["response"].get("error") or {"code": "server_error"}
 
     def add(self, usage):
         if isinstance(usage, dict):
@@ -129,11 +152,22 @@ class Answer:
         body = body if isinstance(body, dict) else {}
         if self.status == 200:
             self.add(body.get("usage"))
-            self.complete = body.get("type") == "message"
+            self.complete = body.get("type") == "message" or body.get("status") in ("completed", "incomplete")
         else:
             self.error = body.get("error")
 
+    def openai_tokens(self):
+        total, output = providers.tokens(self.usage.get("input_tokens")), providers.tokens(self.usage.get("output_tokens"))
+        details = self.usage.get("input_tokens_details")
+        details = details if isinstance(details, dict) else {}
+        cached, written = providers.tokens(details.get("cached_tokens", 0)), providers.tokens(details.get("cache_write_tokens", 0))
+        if None in (total, cached, written) or cached + written > total:
+            return None, None, None, output
+        return total, cached, written, output
+
     def tokens(self):
+        if self.model.provider == "openai":
+            return self.openai_tokens()
         plain, output = providers.tokens(self.usage.get("input_tokens")), providers.tokens(self.usage.get("output_tokens"))
         cached = providers.tokens(self.usage.get("cache_read_input_tokens", 0))
         written = providers.tokens(self.usage.get("cache_creation_input_tokens", 0))
@@ -147,12 +181,15 @@ class Answer:
         if self.status == 200 and self.complete and not self.error:
             return "ok", None, None, self.tokens()
         error = self.error if isinstance(self.error, dict) else {}
-        kind = error.get("type")
+        openai = self.model.provider == "openai"
+        kind = error.get("code") or error.get("type") if openai else error.get("type")
         kind = kind if isinstance(kind, str) and ERROR_TYPE.fullmatch(kind) else None
         if self.status is None or (self.status == 200 and not error):
             return "failed", self.failure, None, (0, 0, 0, 0) if self.unsent else self.tokens()
-        status = self.status if self.status != 200 else STREAM_STATUSES.get(kind, 500)
-        reason = providers.rejection(MODEL.provider, status, error)
+        status = self.status
+        if status == 200:
+            status = OPENAI_STATUSES.get(kind, 400 if kind else 500) if openai else ANTHROPIC_STATUSES.get(kind, 500)
+        reason = providers.rejection(self.model.provider, status, error)
         detail = f"HTTP {self.status}: {kind or 'без описания'}"
         if reason == "outcome_unknown":
             return "failed", "provider_error", detail, self.tokens()
@@ -161,9 +198,10 @@ class Answer:
 
 async def save(pool, run, answer, seconds):
     state, reason, detail, (inputs, cached, written, outputs) = answer.result()
+    model = answer.model
     params = (
-        run["task_id"], run["version"], run["author_id"], run["kind"], run["id"], MODEL.provider, MODEL.name,
-        providers.PRICE_VERSION, MODEL.input_price, MODEL.cached_price, MODEL.output_price,
+        run["task_id"], run["version"], run["author_id"], run["kind"], run["id"], model.provider, model.name,
+        providers.PRICE_VERSION, model.input_price, model.cached_price, model.output_price,
         providers.CACHE_WRITE_PRICE, seconds, state, inputs, cached, written, outputs, answer.request_id,
         reason, detail,
     )
@@ -217,13 +255,15 @@ async def relay(client, request, answer, send):
         await send({"type": "http.response.body", "body": body.body, "more_body": True})
 
 
-async def messages(state, request, run, body):
-    headers = {name: request.headers[name] for name in REQUEST_HEADERS if name in request.headers}
-    url = providers.ENDPOINTS[MODEL.provider] + ("?beta=true" if request.url.query == "beta=true" else "")
-    outgoing = state.client.build_request("POST", url, json=body, headers=headers | {
-        "x-api-key": state.key, "accept-encoding": "identity",
-    })
-    answer, started = Answer(), time.monotonic()
+async def forward(state, request, run, model, body):
+    url, key = providers.ENDPOINTS[model.provider], state.keys[model.provider]
+    if model.provider == "openai":
+        headers = {"authorization": f"Bearer {key}"}
+    else:
+        headers = {name: request.headers[name] for name in REQUEST_HEADERS if name in request.headers} | {"x-api-key": key}
+        url += "?beta=true" if request.url.query == "beta=true" else ""
+    outgoing = state.client.build_request("POST", url, json=body, headers=headers | {"accept-encoding": "identity"})
+    answer, started = Answer(model), time.monotonic()
 
     async def respond(scope, receive, send):
         stream = asyncio.create_task(relay(state.client, outgoing, answer, send))
@@ -247,16 +287,17 @@ async def handle(scope, receive, send):
     request = Request(scope, receive)
     state = request.app.state
     try:
-        if (request.method, request.url.path) != ("POST", "/v1/messages"):
+        model = MODELS.get(request.url.path) if request.method == "POST" else None
+        if model is None:
             response = refuse(403, *FORBIDDEN)
-        elif not (run := await find_run(state.pool, request.headers.get("authorization", ""))):
+        elif not (run := await find_run(state.pool, request.headers.get("authorization", ""), model.provider)):
             response = refuse(403, *FORBIDDEN)
         elif (raw := await read_body(request)) is None:
             response = refuse(413, "request_too_large", "Запрос больше 32 МиБ.")
-        elif (body := prepare(raw)) is None:
-            response = refuse(400, "invalid_request_error", "Тело запроса не является объектом JSON.")
+        elif (body := prepare(raw, model)) is None:
+            response = refuse(400, "invalid_request_error", "Тело запроса не является объектом JSON или содержит запрещённый инструмент.")
         else:
-            response = await messages(state, request, run, body)
+            response = await forward(state, request, run, model, body)
     except (Error, PoolTimeout):
         response = refuse(503, "api_error", "Проверка доступа временно недоступна.")
     except ClientDisconnect:
@@ -264,9 +305,18 @@ async def handle(scope, receive, send):
     await response(scope, receive, send)
 
 
+def simulated_failure():
+    if not (value := os.getenv("QA_GATEWAY_ANTHROPIC_FAILURE")):
+        return None
+    kind = {str(status): kind for kind, status in ANTHROPIC_STATUSES.items()}[value]
+    print(f"Имитация сбоя Anthropic: все обращения получают ответ {value}.", file=sys.stderr)
+    return {"all://api.anthropic.com": httpx.MockTransport(lambda request: httpx.Response(int(value), json={
+        "type": "error", "error": {"type": kind, "message": "Имитация сбоя."}}))}
+
+
 def create_app(transport=None):
-    key = MODEL.key(False)
-    dsn = os.environ["DATABASE_URL"]
+    keys = {model.provider: model.key(False) for model in MODELS.values()}
+    dsn, mounts = os.environ["DATABASE_URL"], simulated_failure()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -274,10 +324,10 @@ def create_app(transport=None):
             AsyncConnectionPool(dsn, min_size=1, max_size=4, timeout=5, open=False,
                                 check=AsyncConnectionPool.check_connection,
                                 kwargs={"autocommit": True, "row_factory": dict_row}) as pool,
-            httpx.AsyncClient(transport=transport, trust_env=False,
+            httpx.AsyncClient(transport=transport, mounts=mounts, trust_env=False,
                               timeout=httpx.Timeout(providers.TIMEOUT, connect=10)) as client,
         ):
-            app.state.pool, app.state.client, app.state.key = pool, client, key
+            app.state.pool, app.state.client, app.state.keys = pool, client, keys
             yield
 
     return Starlette(routes=[Mount("/", app=handle)], lifespan=lifespan)

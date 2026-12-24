@@ -3,7 +3,7 @@ import hashlib
 import json
 import secrets
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import psycopg
@@ -18,7 +18,7 @@ STEPS = {"planner": "research", "generator": "generate"}
 FAILURES = {"failed": "agent_failed", "timeout": "agent_timeout", "interrupted": "agent_interrupted",
             "provider_error": "model_unavailable"}
 REPLAN = "Версия среды изменилась после подтверждения плана. Нужен новый план и подтверждение."
-MODEL = "claude-sonnet-5-6"
+MODELS = {"anthropic": "claude-sonnet-5-6", "openai": "gpt-6.2-sol"}
 TIME_LIMIT = 900
 TEXT_LIMIT = 64 * 1024
 SUMMARY_LIMIT = 2000
@@ -40,6 +40,8 @@ class AgentRun:
     directory: Path = field(init=False)
     held: bool = False
     replan: bool = False
+    provider: str = "anthropic"
+    fallback: "AgentRun | None" = None
 
     def __post_init__(self):
         self.directory = AGENTS / self.id
@@ -178,7 +180,7 @@ def begin(conn, task_id: str, kind: str, run_id: str | None = None, extra: dict 
                 lease_no = one(conn, """
                     INSERT INTO qa.agent_runs (id, task_id, plan_version, run_id, kind, provider, model)
                     VALUES (%s, %s, %s, %s, %s, 'anthropic', %s) RETURNING lease_no
-                """, (ident, task_id, task["plan_version"], run_id, kind, MODEL))["lease_no"]
+                """, (ident, task_id, task["plan_version"], run_id, kind, MODELS["anthropic"]))["lease_no"]
                 request = None
                 if target["environment"] == "stage":
                     request = scalar(conn, "SELECT environments.request_research(%s, %s)", (task_id, task["author_name"]))
@@ -312,6 +314,25 @@ def settle(conn, run: AgentRun, outcome: str, test_id: str | None) -> None:
         next_step(conn, run.task_id, "verify", "Файл теста создан, начата проверка.", test_id)
 
 
+def bad_request(conn, run: AgentRun) -> bool:
+    call = one(conn, """
+        SELECT reason, detail FROM qa.model_calls WHERE agent_run_id = %s ORDER BY id DESC LIMIT 1
+    """, (run.id,))
+    return call is not None and call["reason"] == "request_rejected" and not call["detail"].startswith("HTTP 404")
+
+
+def begin_fallback(conn, run: AgentRun) -> AgentRun:
+    ident = "agr_" + secrets.token_hex(12)
+    lease_no = scalar(conn, """
+        INSERT INTO qa.agent_runs (id, task_id, plan_version, run_id, kind, provider, model, fallback_of)
+        SELECT %s, task_id, plan_version, run_id, kind, 'openai', %s, id FROM qa.agent_runs WHERE id = %s
+        RETURNING lease_no
+    """, (ident, MODELS["openai"], run.id))
+    conn.execute("UPDATE qa.agent_runs SET stage_request = %s WHERE id = %s", (run.request, ident))
+    event(conn, "agent_changed", run.task_id, ident, "waiting", f"{run.kind}: шаг выполняет резервный агент.")
+    return replace(run, id=ident, lease_no=lease_no, provider="openai")
+
+
 def finish(conn, run: AgentRun, outcome: str, reason: str | None, values: dict) -> tuple[bool, str, str | None, str | None]:
     status = "finished"
     with conn.transaction():
@@ -328,9 +349,11 @@ def finish(conn, run: AgentRun, outcome: str, reason: str | None, values: dict) 
                 values["test_id"] = save_test(conn, run, values["test"].encode())
             close(conn, run.id, status, outcome, reason, values)
             event(conn, "agent_changed", run.task_id, run.id, status, f"{run.kind}: {outcome or reason}.")
-            if status == "finished" and run.kind != "healer":
+            if outcome == "provider_error" and run.provider == "anthropic":
+                run.fallback = begin_fallback(conn, run)
+            elif status == "finished" and run.kind != "healer":
                 settle(conn, run, outcome, values.get("test_id"))
-            if run.request is not None:
+            if run.request is not None and run.fallback is None:
                 conn.execute("SELECT environments.release_research(%s)", (run.request,))
     return permitted, status, outcome, reason
 
@@ -365,7 +388,8 @@ def execute(conn, run: AgentRun, *, stop: threading.Event | None = None) -> dict
             """, (hashlib.sha256(token.encode()).hexdigest(), run.id))
             event(conn, "agent_changed", run.task_id, run.id, "running", f"{run.kind}: начата работа.")
         sandbox.start_proxy(run.id, image, environment, sandbox.GATEWAY)
-        sandbox.docker(*sandbox.agent_args(run.id, image, environment), env={"ANTHROPIC_AUTH_TOKEN": token})
+        sandbox.docker(*sandbox.agent_args(run.id, image, environment, run.provider),
+                       env={sandbox.MODEL_VARIABLES[run.provider][1]: token})
         users.extend(registry.create_users(conn, run.directory, run.target["environment"], 1, run))
         tick()
         sandbox.run_test(f"qa-{run.id}-test", output, tick, users, limit=TIME_LIMIT,
@@ -376,6 +400,8 @@ def execute(conn, run: AgentRun, *, stop: threading.Event | None = None) -> dict
         reason = safe(result.get("reason") or "", 300) or None
         if outcome == "provider_error" and not paid(conn):
             outcome, reason = "failed", "платные операции остановлены"
+        elif outcome == "provider_error" and bad_request(conn, run):
+            outcome = "failed"
     except Finished as error:
         outcome, reason = error.outcome, error.reason
     except Cancelled as error:
@@ -406,6 +432,8 @@ def execute(conn, run: AgentRun, *, stop: threading.Event | None = None) -> dict
             written, status, outcome, reason = finish(conn, run, outcome, reason, values)
         except psycopg.Error:
             written = False
+    if written and run.fallback:
+        return execute(conn, run.fallback, stop=stop)
     done = written and outcome == "done"
     return {"id": run.id, "status": status if written else "lost", "outcome": outcome if written else None,
             "reason": reason, "written": written, "plan_md": values.get("plan_md") if done else None,
