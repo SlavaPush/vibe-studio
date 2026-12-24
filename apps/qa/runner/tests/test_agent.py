@@ -530,6 +530,16 @@ class AgentCase(base.ResearchCase):
                     db.run("postgres", "SET session_replication_role = replica; " + change.replace("%s", f"'{task}'"))
                 self.assert_no_healer()
 
+    def test_operations_test_gets_no_healer(self):
+        task, run_id = self.failed_task("heal")
+        self.assertEqual(steps.one(self.conn, steps.HEAL, (False,))["run_id"], run_id)
+        db.run("postgres", f"""
+            SET session_replication_role = replica;
+            UPDATE qa.tests SET research_id = 'rsh_{secrets.token_hex(12)}' WHERE task_id = '{task}'
+        """)
+        self.assert_no_healer()
+        self.assertIsNone(self.healed(task))
+
     def test_healer_without_access_or_gateway(self):
         login, profile = self.author()
         task, run_id = self.failed_task("hang", environment="stage", profile=profile)
