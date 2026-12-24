@@ -371,6 +371,71 @@ def test_agents_replace_old_steps(user, db, flow_repos, monkeypatch):
     db.execute("UPDATE qa.tasks SET status = 'cancelled', step = NULL, lease_until = NULL WHERE id = %s", (task_id,))
 
 
+def agent_result(db, task_id, kind="planner", outcome="done", **values):
+    ident = "agr_" + secrets.token_hex(12)
+    columns = ", ".join(["", *values])
+    db.execute(f"""
+        INSERT INTO qa.agent_runs (id, task_id, plan_version, kind, provider, model, status, outcome, started_at,
+                                   finished_at, lease_until{columns})
+        VALUES (%s, %s, 1, %s, 'anthropic', 'claude-sonnet-5-6', 'finished', %s, now(), now(), NULL{', %s' * len(values)})
+    """, (ident, task_id, kind, outcome, *values.values()))
+    return ident
+
+
+def agent_test(db, task_id, status, reason, scenario=None, content=b"// test\n"):
+    test_id, scenario, accepted = "tst_" + secrets.token_hex(16), scenario or task_id, status == "verified"
+    with db.transaction():
+        db.execute("""
+            INSERT INTO qa.tests (id, task_id, plan_version, scenario_id, status, path, file_sha256, assertions, content)
+            VALUES (%s, %s, 1, %s, 'generated', %s, %s, '[]', %s)
+        """, (test_id, task_id, scenario, f"tests/{scenario}.generated.users.ts", files.digest(content), content))
+        db.execute("""
+            INSERT INTO qa.verifications (task_id, plan_version, file_sha256, structure_ok, review_ok, reason)
+            VALUES (%s, 1, %s, %s, %s, %s)
+        """, (task_id, files.digest(content), accepted, True if accepted else None, reason))
+        db.execute("""
+            UPDATE qa.tests x SET status = %s, structure_ok = v.structure_ok, review_ok = v.review_ok,
+                   review_reason = v.reason, checked_at = v.checked_at
+            FROM qa.verifications v WHERE x.id = %s AND v.task_id = x.task_id
+        """, (status, test_id))
+    return test_id
+
+
+def test_agent_runs_and_retry_of_rejected_file(user, clients, db, flow_repos):
+    task_id = draft_task(db, user, flow_repos, research=False)
+    plan = agent_result(db, task_id, plan_md="# План", turns=3, cost_usd=0.25)
+    broken = agent_result(db, task_id, plan_md="ключ sk-ant-0123456789abcdef")
+    test_id = agent_test(db, task_id, "rejected", "Скрипт проверки отклонил файл: forbidden_import.")
+    rejected = agent_result(db, task_id, "generator", "rejected", reason="forbidden_import")
+    db.execute("UPDATE qa.tasks SET status = 'failed', step = 'verify', reason = 'test_rejected', test_id = %s WHERE id = %s",
+               (test_id, task_id))
+    found = user.request("GET", f"/api/tasks/{task_id}/agent-runs")
+    assert [item["id"] for item in found] == [plan, broken, rejected]
+    assert (found[0]["plan_md"], found[0]["turns"], found[0]["cost_usd"]) == ("# План", 3, 0.25)
+    assert found[1]["plan_md"] == "Скрыто: значение не прошло проверку безопасности."
+    assert (found[2]["outcome"], found[2]["reason"], found[2]["test_id"]) == ("rejected", "forbidden_import", None)
+    user.request("GET", "/api/tasks/tsk_missing/agent-runs", status=404, error="not_found")
+    db.execute("SELECT qa.append_event(%s, 'agent_changed', %s, 'finished', NULL, 'generator: rejected.')", (task_id, rejected))
+
+    task = user.request("GET", f"/api/tasks/{task_id}")
+    task = user.request("POST", f"/api/tasks/{task_id}/decisions", {
+        "action": "retry", "expected_version": task["version"], "idempotency_key": secrets.token_hex(8)})
+    assert (task["status"], task["step"], task["test_id"]) == ("generating", "generate", None)
+    db.execute("UPDATE qa.tasks SET status = 'cancelled', step = NULL WHERE id = %s", (task_id,))
+
+
+def test_agent_test_starts_without_model(user, db, flow_repos, monkeypatch):
+    monkeypatch.setattr(planner.checks, "TEST_AUTHOR", "agents")
+    task_id = draft_task(db, user, flow_repos, research=False)
+    test_id = agent_test(db, task_id, "verified", "agent_check")
+    db.execute("UPDATE qa.tasks SET step = 'start', test_id = %s WHERE id = %s", (test_id, task_id))
+    assert advance(flow_repos, task_id)[:2] == ("ready", None)
+    assert len(runs(db, task_id)) == 1 and calls(db, task_id) == []
+    run_id = runs(db, task_id)[0][0]
+    assert user.request("GET", f"/api/runs/{run_id}/report")["heal"] is None
+    db.execute("UPDATE qa.runs SET status = 'finished', conclusion = 'pass', finished_at = now() WHERE id = %s", (run_id,))
+
+
 def test_cancellation_waits_for_agent(user, db, flow_repos):
     task_id = draft_task(db, user, flow_repos, research=False)
     db.execute("""

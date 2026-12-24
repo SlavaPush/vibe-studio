@@ -18,7 +18,7 @@ from apps.qa.changes.reader import CHAT, TESTS, Repositories
 from apps.qa.runner import files as safety
 from app import actions, planner, publisher
 from conftest import ORIGIN
-from test_flow import advance, waiting
+from test_flow import advance, agent_test, waiting
 from test_generation import ACCEPT, CASES, E2E, Model, dsn, make_task
 
 TESTS_URL = "https://github.com/example/vibe-chat-e2e"
@@ -567,6 +567,39 @@ def test_settings():
     ):
         with pytest.raises(ValueError):
             publisher.settings({"VIBE_CHAT_E2E_URL": url} | ({"QA_ORIGIN": origin} if origin else {}))
+
+
+def test_agent_test_is_published_with_plan(user, db, repos):
+    content = "import { test, expect } from './fixtures'\n\ntest('Поле', async ({ page }) => {})".encode()
+    task_id = make_task(db, user, "model", test_sha=repos["sha"], step="start", research=False)
+    db.execute("UPDATE qa.tasks SET test_id = %s WHERE id = %s",
+               (agent_test(db, task_id, "verified", "agent_check", "model-reload", content), task_id))
+    assert advance(repos, task_id)[:2] == ("ready", None)
+    run_id = user.request("GET", f"/api/tasks/{task_id}")["first_run_id"]
+    db.execute("""
+        UPDATE qa.runs SET status = 'finished', conclusion = 'pass', started_at = now(), finished_at = now(), version = 3
+        WHERE id = %s
+    """, (run_id,))
+    prepare(repos)
+    preview_of(user, run_id, status=403, error="file_withheld")
+    assert db.execute("SELECT reason FROM qa.previews WHERE run_id = %s", (run_id,)).fetchone() == ("composition",)
+    db.execute("DELETE FROM qa.previews")
+    db.execute("""
+        INSERT INTO qa.agent_runs (id, task_id, plan_version, kind, provider, model, status, outcome, started_at,
+                                   finished_at, lease_until, plan_md)
+        VALUES (%s, %s, 1, 'planner', 'anthropic', 'claude-sonnet-5-6', 'finished', 'done', now(), now(), NULL, %s)
+    """, ("agr_" + secrets.token_hex(12), task_id, "# План\n\n1. Открыть чат.\n"))
+    prepare(repos)
+    preview = preview_of(user, run_id)
+    assert preview["path"] == PATH
+    changes, data, commit = reproduce(repos, preview, committed_at(db, run_id, repos["sha"]))
+    assert changes == f"A\tspecs/model-reload.plan.md\nA\t{PATH}"
+    assert (data, commit) == (content, preview["commit_sha"])
+    headers = [line for line in preview["diff"].split("\n") if line.startswith("diff --git ")]
+    assert headers == ["diff --git a/specs/model-reload.plan.md b/specs/model-reload.plan.md", f"diff --git a/{PATH} b/{PATH}"]
+    assert "+1. Открыть чат." in preview["diff"] and "агентами Playwright" in preview["pr_body"]
+    assert "- План: `specs/model-reload.plan.md`" in preview["pr_body"]
+    confirm(user, run_id, preview)
 
 
 def test_planner_loop_prepares_preview(user, db, repos):

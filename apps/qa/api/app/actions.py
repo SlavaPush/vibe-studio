@@ -270,15 +270,18 @@ async def retry(conn, user, task):
     """, (task.id, task.plan_version))
     if plan and plan["status"] == "approved" and task.step not in (None, "plan"):
         rejected = task.test_id and await one(conn, """
-            SELECT 1 FROM qa.tests WHERE id = %s AND status = 'rejected'
+            SELECT CASE WHEN research_id IS NULL THEN 'generate' ELSE 'research' END AS step
+            FROM qa.tests WHERE id = %s AND status = 'rejected'
         """, (task.test_id,))
         await conn.execute("""
-            UPDATE qa.tasks SET status = 'generating', reason = NULL, version = version + 1,
-                   step = CASE WHEN %s THEN 'research' ELSE step END,
+            UPDATE qa.tasks SET status = 'generating', reason = NULL, version = version + 1, step = coalesce(%s, step),
                    test_id = CASE WHEN %s THEN NULL ELSE test_id END,
                    updated_at = clock_timestamp() WHERE id = %s
-        """, (bool(rejected), bool(rejected), task.id))
-        detail = "Тест отклонён, повтор начинается с исследования." if rejected else "Повтор шага с подтверждённым планом."
+        """, (rejected and rejected["step"], bool(rejected), task.id))
+        detail = "Повтор шага с подтверждённым планом."
+        if rejected:
+            detail = "Тест отклонён, повтор начинается с " + (
+                "исследования." if rejected["step"] == "research" else "создания теста.")
         await event(conn, user, task.id, "task_changed", task.id, "generating", detail)
         return
     await supersede(conn, user, task, "Повтор составления плана.")

@@ -177,6 +177,12 @@ def create_app():
             """, (id,))
         return [queries.public_test(row) for row in rows]
 
+    @app.get("/api/tasks/{id}/agent-runs")
+    async def agent_runs(id: schemas.TaskId) -> list[schemas.AgentRun]:
+        async with app.state.pool.connection() as conn:
+            await queries.task(conn, id)
+            return await queries.agent_runs(conn, id)
+
     @app.get("/api/tests/{id}/file")
     async def test_file(id: schemas.TestId):
         async with app.state.pool.connection() as conn:

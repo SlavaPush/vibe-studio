@@ -10,7 +10,7 @@ import psycopg
 from psycopg.rows import dict_row, tuple_row
 from psycopg.types.json import Jsonb
 
-from . import agent, attempt, checks, protocol, queue, registry, research, results, sandbox
+from . import agent, attempt, checks, protocol, queue, registry, research, results, sandbox, steps
 from .catalog import SCENARIOS
 from .checks import Blocked
 
@@ -53,7 +53,8 @@ def note(conn, task_id, detail):
 
 def claim_research(conn, skip_stage=False):
     if checks.TEST_AUTHOR == "agents":
-        return None
+        item = steps.claim(conn, skip_stage)
+        return item and (item, None)
     found = research.one(conn, """
         SELECT p.id, p.task_id, p.operations FROM qa.proposals p JOIN qa.tasks t ON t.id = p.task_id
         JOIN qa.plans l ON l.task_id = t.id AND l.version = t.plan_version
@@ -135,6 +136,10 @@ def clarifier(conn, item):
 
 
 def explore(conn, item, operations):
+    if isinstance(item, agent.AgentRun):
+        return agent.execute(conn, item)
+    if isinstance(item, steps.Check):
+        return steps.verify(conn, item)
     with conn.transaction():
         note(conn, item.task_id, "Начато исследование в браузере.")
     return research.execute(conn, item, operations, clarifier(conn, item))
@@ -144,9 +149,9 @@ def explored(conn, item, future):
     try:
         done = future.result()
     except Exception as error:
-        print(f"Ошибка исследования {item.task_id}: {type(error).__name__}", file=sys.stderr)
+        print(f"Ошибка шага задачи {item.task_id}: {type(error).__name__}", file=sys.stderr)
         return
-    if done["written"]:
+    if isinstance(item, research.Research) and done["written"]:
         detail = f"Исследование завершено: {done['outcome'] or done['status']}."
         if done["reasons"]:
             detail += " " + " ".join(done["reasons"])
@@ -159,7 +164,9 @@ def explored(conn, item, future):
 
 def abandon(conn, item, reason=None):
     with contextlib.suppress(psycopg.Error):
-        if reason:
+        if isinstance(item, agent.AgentRun):
+            agent.finish(conn, item, "interrupted", "исполнитель остановлен до получения stage", {})
+        elif reason:
             research.finish(conn, item, "cancelled", None, [reason], None, True)
         else:
             research.finish(conn, item, "finished", "interrupted", ["исполнитель остановлен до получения stage"], None)
@@ -170,8 +177,10 @@ def abandon(conn, item, reason=None):
 
 def keep_waiting(conn, waiting, take):
     item, _ = waiting
+    if isinstance(item, steps.Check):
+        return True
     try:
-        return research.poll_stage(conn, item, take)
+        return (agent.renew if isinstance(item, agent.AgentRun) else research.poll_stage)(conn, item, take)
     except research.Cancelled as error:
         abandon(conn, item, str(error))
     except research.Lost:

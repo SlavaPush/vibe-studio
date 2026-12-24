@@ -55,7 +55,7 @@ const answers = {
   provider: () => ({ ...base, outcome: 'provider_error', reason: 'Ошибка провайдера: overloaded.' }),
   reason: () => ({ ...base, outcome: 'failed', reason: 'Файл /Users/name/secret' }),
   plan: () => ({ ...base, plan_md: '# План' }),
-  generate: () => ({ ...base, test: `// ${request.plan_md} ${request.rejection}\n` }),
+  generate: () => ({ ...base, test: `// ${request.plan_md} ${request.rejection ?? 'test.skip'}\n` }),
   heal: () => ({ ...base, test: request.test.replace('старый', 'новый'), summary: `Исправлен локатор: ${request.error}` }),
   keep: () => ({ ...base, outcome: 'unchanged', test: request.test, summary: 'Продукт не соответствует критерию.' }),
 }

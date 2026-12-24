@@ -18,7 +18,8 @@ RunId = Annotated[str, Field(pattern=r"^run_[A-Za-z0-9_-]{1,64}$")]
 TestId = Annotated[str, Field(pattern=r"^tst_[A-Za-z0-9_-]{1,64}$")]
 FileId = Annotated[str, Field(pattern=r"^fil_[A-Za-z0-9_-]{1,64}$")]
 AttemptId = Annotated[str, Field(pattern=r"^att_[A-Za-z0-9_-]{1,64}$")]
-PublicationId = Annotated[str, Field(pattern=r"^pub_[A-Za-z0-9_-]{1,64}$")]
+AgentRunId = Annotated[str, Field(pattern=r"^agr_[A-Za-z0-9_-]{1,64}$")]
+PublicationId =Annotated[str, Field(pattern=r"^pub_[A-Za-z0-9_-]{1,64}$")]
 
 
 class Login(Model):
@@ -352,8 +353,33 @@ class Analysis(Model):
     explanation_reason: Annotated[str, Field(pattern=r"^[a-z][a-z_]{0,63}$")] | None
 
 
+class AgentRun(Model):
+    id: AgentRunId
+    task_id: TaskId
+    plan_version: PositiveInt
+    run_id: RunId | None
+    kind: Literal["planner", "generator", "healer"]
+    provider: Literal["anthropic", "openai"]
+    model: str
+    fallback_of: AgentRunId | None
+    status: Literal["waiting", "running", "finished", "cancelled"]
+    outcome: Literal["done", "unchanged", "rejected", "failed", "provider_error", "timeout", "interrupted"] | None
+    reason: str | None
+    created_at: AwareDatetime
+    started_at: AwareDatetime | None
+    finished_at: AwareDatetime | None
+    turns: int | None
+    cost_usd: float | None
+    plan_md: str | None
+    test_id: TestId | None
+    diff: str | None
+    summary: str | None
+    next_run_id: RunId | None
+
+
 class Report(Model):
     run_id: RunId
+    heal: AgentRun | None
     attempts: list[Attempt]
     results: list[ScenarioResult]
     files: list[Evidence]
@@ -480,7 +506,7 @@ class Event(Model):
     type: Literal[
         "task_created", "task_changed", "plan_changed", "test_changed", "run_created", "run_changed",
         "cancel_requested", "attempt_changed", "file_changed", "report_updated", "preview_changed",
-        "publication_changed",
+        "publication_changed", "agent_changed",
     ]
     object_id: str
     status: str | None

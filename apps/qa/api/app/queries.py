@@ -45,6 +45,16 @@ def public_test(row):
     return row
 
 
+async def agent_runs(conn, task_id):
+    rows = await many(conn, """
+        SELECT id, task_id, plan_version, run_id, kind, provider, model, fallback_of, status, outcome, reason, created_at,
+               started_at, finished_at, turns, cost_usd, plan_md, test_id, diff, summary, next_run_id
+        FROM qa.agent_runs WHERE task_id = %s ORDER BY created_at, id
+    """, (task_id,))
+    return [row | {key: REDACTED for key in ("reason", "plan_md", "diff", "summary") if row[key] and unsafe(row[key])}
+            for row in rows]
+
+
 RUNS = """
     SELECT r.id, r.task_id, r.test_id, r.plan_version, r.source_run_id,
            jsonb_build_object('id', r.initiator_id, 'display_name', r.initiator_name) AS initiator,
@@ -342,7 +352,7 @@ async def report(conn, run_id):
     costs = [call["cost_usd"] for call in calls]
     text = row["explanation_text"] if state == "ready" else None
     return Report(
-        run_id=run_id, attempts=attempts, results=results, files=files,
+        run_id=run_id, heal=None, attempts=attempts, results=results, files=files,
         explanation=REDACTED if text and unsafe(text) else text, analysis=analysis,
         usage={"calls": calls, "cost_usd": None if None in costs else sum(costs),
                "chat": chat if row["scenario_id"] == "chat-reply" else None},

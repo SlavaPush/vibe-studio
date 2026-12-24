@@ -11,10 +11,9 @@ from conftest import ORIGIN, ROOT
 
 CONTRACT = (ROOT / "apps/qa/contracts/api.md").read_text()
 EXAMPLES = re.findall(r"^<!-- example: (\S+) -->\n```json\n(.*?)^```$", CONTRACT, re.M | re.S)
-PLANNED = {"GET /api/tasks/{id}/agent-runs"}
 OPERATIONS = set(re.findall(r"`((?:GET|POST|DELETE) /api/[^ `]+)`", "\n".join(
     line for line in CONTRACT.split("## Примеры")[0].splitlines() if line.startswith("| ")
-))) - PLANNED
+)))
 
 
 @pytest.mark.parametrize("name,raw", EXAMPLES, ids=[name for name, _ in EXAMPLES])

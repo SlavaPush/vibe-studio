@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import files
 from .catalog import Scenario, agent_manifest, manifest
 from .checks import ARTIFACTS_MB, Blocked, HERE, RESULTS_MB, clean, unpack_artifacts, unpack_results
 
@@ -23,6 +24,7 @@ GATEWAY_PORT = 8080
 if GATEWAY and not re.fullmatch(r"/[\w./-]+|[a-z0-9.-]+:\d{1,5}", GATEWAY):
     raise ValueError("QA_GATEWAY должен содержать абсолютный путь сокета или узел и порт")
 TIME_LIMIT = 300
+CHECK_LIMIT = 60
 VERSION_INTERVAL = 0.5
 HOST = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"
 OUTPUT_LIMIT = 5 * 1024 * 1024
@@ -242,6 +244,23 @@ def start_proxy(attempt_id: str, image_id: str, environment: Environment, gatewa
         if time.monotonic() > deadline:
             raise Blocked("прокси не запустился")
         stop.wait(0.1)
+
+
+def check_file(ident: str, image_id: str, content: bytes) -> dict:
+    try:
+        done = subprocess.run(
+            ["docker", "run", "--rm", "-i", "--name", f"qa-{ident}-check", *limits(ident, "1g", "2", 128),
+             "--log-driver", "none", "--network", "none", "--entrypoint", "node", image_id, "agent/check.mjs"],
+            input=content, capture_output=True, timeout=CHECK_LIMIT, start_new_session=True,
+        )
+        result = files.decode(done.stdout)
+    except (OSError, subprocess.TimeoutExpired, files.Refused) as error:
+        cleanup(ident)
+        raise Blocked("проверка файла теста не выполнена") from error
+    if not isinstance(result, dict) or done.returncode != (0 if result.get("ok") is True else 1) \
+            or result.get("sha256") != files.digest(content) or not isinstance(result.get("reason"), str | None):
+        raise Blocked("проверка файла теста завершилась сбоем")
+    return result
 
 
 def copy_output(source, path: Path) -> None:

@@ -283,6 +283,22 @@ def test_planner_receives_runner_operations():
     assert all(any(item.startswith(f"{action}:") for item in data["operations"]) for action in protocol.ACTIONS)
 
 
+def test_agents_plan_without_operations(user, db, repos, stand, monkeypatch):
+    monkeypatch.setattr(planner.checks, "TEST_AUTHOR", "agents")
+    text = "Проверь, что в поле сообщения чата помещается 4500 символов"
+    criterion = CRITERION | {"requirement": "Поле сообщения вмещает 4500 символов.", "author_data": ["length", "label"]}
+    answer = plan(None, criteria=[criterion], data=[{"name": "length", "value": "4500"}])
+    transport, seen = recording([{"match": "4500", "answers": [{"answer": answer}]}])
+    with planning(repos, None, transport=transport):
+        task = wait_for(task_of(user, create(user, text, stand["version"])["id"]), settled)
+    assert (task["status"], task["question"]) == ("awaiting_approval", None)
+    assert user.request("GET", f"/api/tasks/{task['id']}/plans")[0]["data"] == {"length": "4500"}
+    assert "operations" not in seen[0]
+    instructions = providers.payload(providers.PRIMARY, planner.AGENT_PROMPT, {}, planner.SCHEMA, 1, None)["system"]
+    assert seen[0]["instructions"] == instructions and "operations" not in planner.AGENT_PROMPT
+    assert "нельзя выполнить в браузере" in planner.AGENT_PROMPT and "%(" not in planner.AGENT_PROMPT + planner.PROMPT
+
+
 def test_unsupported_revision_and_competing_decisions(user, clients, db, repos, stand):
     rules = [
         {"match": "убери smoke", "answers": [{"answer": plan()}]},
@@ -652,7 +668,7 @@ def test_migration_from_research_with_data(postgres):
                                       "SELECT count(*) FROM qa.explanations; "
                                       "SELECT count(*) FROM qa.previews; SELECT count(*) FROM qa.publications; "
                                       "SELECT count(*) FROM qa.publication_operations").split()
-        assert rows == ["{smoke,login}|t", "0018_agent_runs", "1", "verified|[]|t|t", "0", "0", "0", "0",
+        assert rows == ["{smoke,login}|t", "0019_agent_tests", "1", "verified|[]|t|t", "0", "0", "0", "0",
                         "0", "0", "0"]
     finally:
         with registry.connect("postgres") as admin:

@@ -8,12 +8,16 @@ from pathlib import Path
 
 import psycopg
 
-from . import attempt, files, registry, sandbox, verdict
+from . import attempt, files, generate, registry, sandbox, verdict
 from .checks import Blocked, DATA, clean, make_opener, read_version, wake
 from .research import Cancelled, Finished, Lost, STAGE_POLL, cancellation, one, rows, scalar
 
 AGENTS = DATA / "agents"
 KINDS = ("planner", "generator", "healer")
+STEPS = {"planner": "research", "generator": "generate"}
+FAILURES = {"failed": "agent_failed", "timeout": "agent_timeout", "interrupted": "agent_interrupted",
+            "provider_error": "model_unavailable"}
+REPLAN = "Версия среды изменилась после подтверждения плана. Нужен новый план и подтверждение."
 MODEL = "claude-sonnet-5-6"
 TIME_LIMIT = 900
 TEXT_LIMIT = 64 * 1024
@@ -35,6 +39,7 @@ class AgentRun:
     input: dict
     directory: Path = field(init=False)
     held: bool = False
+    replan: bool = False
 
     def __post_init__(self):
         self.directory = AGENTS / self.id
@@ -44,14 +49,47 @@ class AgentRun:
             SELECT 1 FROM qa.agent_runs a JOIN qa.tasks t ON t.id = a.task_id
             WHERE a.id = %s AND a.lease_no = %s AND a.status IN ('waiting', 'running')
               AND a.lease_until > clock_timestamp() AND t.plan_version = a.plan_version
-              AND CASE WHEN a.kind = 'healer' THEN t.status = 'ready'
-                       ELSE t.status = 'generating' AND t.step IN ('research', 'generate') END
+              AND CASE a.kind WHEN 'healer' THEN t.status = 'ready'
+                              WHEN 'planner' THEN t.status = 'generating' AND t.step = 'research'
+                              ELSE t.status = 'generating' AND t.step = 'generate' END
             FOR UPDATE OF a
         """, (self.id, self.lease_no)).fetchone() is not None
 
     def check(self, conn) -> None:
         if not self.lock(conn):
             raise Blocked("аренда запуска агента отозвана или истекла")
+
+
+def event(conn, kind: str, task_id: str, ident: str, status: str, detail: str) -> None:
+    conn.execute("SELECT qa.append_event(%s, %s, %s, %s, NULL, %s)", (task_id, kind, ident, status, detail))
+
+
+def next_step(conn, task_id: str, step: str, detail: str, test_id: str | None = None) -> None:
+    conn.execute("""
+        UPDATE qa.tasks SET step = %s, test_id = %s, version = version + 1, updated_at = clock_timestamp() WHERE id = %s
+    """, (step, test_id, task_id))
+    event(conn, "task_changed", task_id, task_id, "generating", detail)
+
+
+def fail_task(conn, task_id: str, reason: str) -> None:
+    conn.execute("""
+        UPDATE qa.tasks SET status = 'failed', reason = %s, version = version + 1, updated_at = clock_timestamp()
+        WHERE id = %s
+    """, (reason, task_id))
+    event(conn, "task_changed", task_id, task_id, "failed", reason)
+
+
+def replan_task(conn, task_id: str) -> None:
+    version = scalar(conn, """
+        UPDATE qa.plans p SET status = 'superseded' FROM qa.tasks t
+        WHERE t.id = %s AND p.task_id = t.id AND p.version = t.plan_version RETURNING p.version
+    """, (task_id,))
+    event(conn, "plan_changed", task_id, f"{task_id}/{version}", "superseded", REPLAN)
+    conn.execute("""
+        UPDATE qa.tasks SET status = 'planning', step = 'plan', plan_version = NULL, test_id = NULL, reason = NULL,
+               question = NULL, version = version + 1, updated_at = clock_timestamp() WHERE id = %s
+    """, (task_id,))
+    event(conn, "task_changed", task_id, task_id, "planning", REPLAN)
 
 
 def paid(conn) -> bool:
@@ -81,9 +119,16 @@ def build_input(conn, task: dict, plan: dict, kind: str, run_id: str | None, ext
         raise Blocked("у редакции нет плана теста")
     value["plan_md"] = planned["plan_md"]
     if kind == "generator":
-        value["file"] = f"tests/tst_{secrets.token_hex(12)}.generated.users.ts"
-        if extra.get("rejection"):
-            value["rejection"] = extra["rejection"]
+        try:
+            value["file"] = f"tests/{generate.task_scenario(plan, task['id'])}{generate.SUFFIX}"
+        except generate.Rejected as error:
+            raise Blocked(str(error)) from None
+        rejected = one(conn, """
+            SELECT review_reason FROM qa.tests WHERE task_id = %s AND plan_version = %s AND status = 'rejected'
+            ORDER BY checked_at DESC, id LIMIT 1
+        """, (task["id"], task["plan_version"]))
+        if rejected:
+            value["rejection"] = rejected["review_reason"]
         return value
     source = one(conn, """
         SELECT t.path, t.content FROM qa.runs r JOIN qa.tests t ON t.id = r.test_id
@@ -110,7 +155,7 @@ def begin(conn, task_id: str, kind: str, run_id: str | None = None, extra: dict 
         """, (task_id,))
         ready = task is not None and (
             task["status"] == "ready" if kind == "healer"
-            else task["status"] == "generating" and task["step"] in ("research", "generate"))
+            else (task["status"], task["step"]) == ("generating", STEPS[kind]))
         if not ready or task["kind"] != "text":
             raise Blocked("задача не ожидает запуска агента")
         if task["mode"] != "live":
@@ -121,7 +166,7 @@ def begin(conn, task_id: str, kind: str, run_id: str | None = None, extra: dict 
     ident = "agr_" + secrets.token_hex(12)
     with conn.transaction():
         plan = one(conn, """
-            SELECT status, target, test_sha, criteria, data FROM qa.plans WHERE task_id = %s AND version = %s
+            SELECT status, target, test_sha, criteria, checks, data FROM qa.plans WHERE task_id = %s AND version = %s
         """, (task_id, task["plan_version"]))
         if plan is None or plan["status"] != "approved":
             raise Blocked("план задачи не подтверждён")
@@ -138,6 +183,8 @@ def begin(conn, task_id: str, kind: str, run_id: str | None = None, extra: dict 
                 if target["environment"] == "stage":
                     request = scalar(conn, "SELECT environments.request_research(%s, %s)", (task_id, task["author_name"]))
                     conn.execute("UPDATE qa.agent_runs SET stage_request = %s WHERE id = %s", (request, ident))
+                event(conn, "agent_changed", task_id, ident, "waiting",
+                      f"{kind}: ожидание доступа к stage." if request is not None else f"{kind}: ожидание браузера.")
         except (psycopg.errors.UniqueViolation, psycopg.errors.ObjectInUse):
             raise Blocked("у задачи уже есть незавершённый запуск агента или исследование") from None
     return AgentRun(ident, task_id, kind, lease_no, target, plan["test_sha"], request, value)
@@ -168,6 +215,7 @@ def check_environment(conn, run: AgentRun, tick) -> None:
     environment = sandbox.ENVIRONMENTS[run.target["environment"]]
     current, url = registry.current(conn, run.target["environment"])
     if current != run.target:
+        run.replan = True
         raise Finished("failed", "запись среды в реестре изменилась после подтверждения плана")
     if url != f"https://{environment.host}":
         raise Finished("failed", "адрес реестра не соответствует настроенной среде")
@@ -217,6 +265,8 @@ def describe(run: AgentRun, result: dict) -> dict:
     values = {"turns": turns if type(turns) is int and turns >= 0 else None, "plan_md": None, "diff": None, "summary": None}
     if run.kind == "planner" and result["outcome"] == "done":
         values["plan_md"] = result["plan_md"]
+    if run.kind == "generator" and result["outcome"] == "done":
+        values["test"] = result["test"]
     if run.kind == "healer" and result["outcome"] in ("done", "unchanged"):
         values["summary"] = safe(result.get("summary") or "", SUMMARY_LIMIT)
     if run.kind == "healer" and result["outcome"] == "done":
@@ -231,11 +281,35 @@ def describe(run: AgentRun, result: dict) -> dict:
 def close(conn, ident: str, status: str, outcome: str | None, reason: str | None, values: dict) -> None:
     conn.execute("""
         UPDATE qa.agent_runs SET status = %s, outcome = %s, reason = %s, finished_at = clock_timestamp(),
-               turns = %s, plan_md = %s, diff = %s, summary = %s, lease_until = NULL, token_sha256 = NULL,
+               turns = %s, plan_md = %s, diff = %s, summary = %s, test_id = %s, lease_until = NULL, token_sha256 = NULL,
                cost_usd = (SELECT CASE WHEN count(*) = count(c.cost_usd) THEN coalesce(sum(c.cost_usd), 0) END
                            FROM qa.model_calls c WHERE c.agent_run_id = %s)
         WHERE id = %s
-    """, (status, outcome, reason, *(values.get(key) for key in ("turns", "plan_md", "diff", "summary")), ident, ident))
+    """, (status, outcome, reason, *(values.get(key) for key in ("turns", "plan_md", "diff", "summary", "test_id")),
+          ident, ident))
+
+
+def save_test(conn, run: AgentRun, content: bytes) -> str:
+    test_id = "tst_" + secrets.token_hex(16)
+    conn.execute("""
+        INSERT INTO qa.tests (id, task_id, plan_version, scenario_id, status, path, file_sha256, assertions, content)
+        SELECT %s, id, plan_version, %s, 'generated', %s, %s, '[]', %s FROM qa.tasks WHERE id = %s
+    """, (test_id, Path(run.input["file"]).name.removesuffix(generate.SUFFIX), run.input["file"],
+          files.digest(content), content, run.task_id))
+    event(conn, "test_changed", run.task_id, test_id, "generated", "Файл теста создан агентом.")
+    return test_id
+
+
+def settle(conn, run: AgentRun, outcome: str, test_id: str | None) -> None:
+    if outcome != "done":
+        if run.replan:
+            replan_task(conn, run.task_id)
+        else:
+            fail_task(conn, run.task_id, FAILURES.get(outcome, "agent_failed"))
+    elif run.kind == "planner":
+        next_step(conn, run.task_id, "generate", "План теста составлен, создаётся файл теста.")
+    else:
+        next_step(conn, run.task_id, "verify", "Файл теста создан, начата проверка.", test_id)
 
 
 def finish(conn, run: AgentRun, outcome: str, reason: str | None, values: dict) -> tuple[bool, str, str | None, str | None]:
@@ -250,7 +324,12 @@ def finish(conn, run: AgentRun, outcome: str, reason: str | None, values: dict) 
         else:
             permitted = run.lock(conn)
         if permitted:
+            if outcome == "done" and run.kind == "generator":
+                values["test_id"] = save_test(conn, run, values["test"].encode())
             close(conn, run.id, status, outcome, reason, values)
+            event(conn, "agent_changed", run.task_id, run.id, status, f"{run.kind}: {outcome or reason}.")
+            if status == "finished" and run.kind != "healer":
+                settle(conn, run, outcome, values.get("test_id"))
             if run.request is not None:
                 conn.execute("SELECT environments.release_research(%s)", (run.request,))
     return permitted, status, outcome, reason
@@ -284,6 +363,7 @@ def execute(conn, run: AgentRun, *, stop: threading.Event | None = None) -> dict
                 UPDATE qa.agent_runs SET status = 'running', started_at = clock_timestamp(), token_sha256 = %s
                 WHERE id = %s
             """, (hashlib.sha256(token.encode()).hexdigest(), run.id))
+            event(conn, "agent_changed", run.task_id, run.id, "running", f"{run.kind}: начата работа.")
         sandbox.start_proxy(run.id, image, environment, sandbox.GATEWAY)
         sandbox.docker(*sandbox.agent_args(run.id, image, environment), env={"ANTHROPIC_AUTH_TOKEN": token})
         users.extend(registry.create_users(conn, run.directory, run.target["environment"], 1, run))
@@ -334,7 +414,7 @@ def execute(conn, run: AgentRun, *, stop: threading.Event | None = None) -> dict
 
 
 EXPIRED = """
-    SELECT a.id, a.stage_request,
+    SELECT a.id, a.task_id, a.kind, a.stage_request,
            a.kind <> 'healer' AND EXISTS (SELECT FROM qa.cancellations c WHERE c.task_id = a.task_id)
     FROM qa.agent_runs a
     WHERE a.status IN ('waiting', 'running') AND (a.lease_until IS NULL OR a.lease_until <= clock_timestamp())
@@ -343,20 +423,25 @@ EXPIRED = """
 
 def recover(conn) -> list[str]:
     errors = []
-    for ident, _, _ in rows(conn, EXPIRED):
+    for ident, task_id, kind, *_ in rows(conn, EXPIRED):
         if found := sandbox.cleanup(ident):
             errors.extend(found)
             continue
         with conn.transaction():
+            step = one(conn, "SELECT status, step FROM qa.tasks WHERE id = %s FOR UPDATE", (task_id,))
             found = rows(conn, EXPIRED + " AND a.id = %s FOR UPDATE OF a SKIP LOCKED", (ident,))
             if not found:
                 continue
-            _, request, cancelled = found[0]
+            request, cancelled = found[0][3:]
             registry.revoke_pending(conn, ident)
             if request is not None:
                 conn.execute("SELECT environments.release_research(%s)", (request,))
             close(conn, ident, "cancelled" if cancelled else "finished", None if cancelled else "interrupted",
                   "задача отменена" if cancelled else "запуск агента прерван", {})
+            event(conn, "agent_changed", task_id, ident, "cancelled" if cancelled else "finished",
+                  f"{kind}: {'задача отменена' if cancelled else 'interrupted'}.")
+            if not cancelled and (step["status"], step["step"]) == ("generating", STEPS.get(kind)):
+                fail_task(conn, task_id, FAILURES["interrupted"])
         (AGENTS / ident / "result.json").unlink(missing_ok=True)
     for path in AGENTS.glob("*/users.json"):
         errors.extend(registry.update_copy(conn, path))
