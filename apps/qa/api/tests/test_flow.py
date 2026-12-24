@@ -127,18 +127,18 @@ def test_returned_test_starts_without_author(user, db, flow_repos):
     assert len(runs(db, task_id)) == 1 and len(model.requests) == 3
 
 
-def test_return_to_research_keeps_call_limit(user, db, flow_repos):
+def test_return_to_research_has_no_call_limit(user, db, flow_repos):
     task_id = draft_task(db, user, flow_repos)
     db.execute("""
         INSERT INTO qa.model_calls (task_id, task_version, participant_id, purpose, provider, model, price_version,
-                                    input_price, cached_price, output_price, reserved_input, reserved_output, state,
+                                    input_price, cached_price, output_price, state,
                                     finished_at, reason, input_tokens, cached_tokens, output_tokens)
-        SELECT %s, 1, %s, 'plan', 'anthropic', 'mock', 'x', 1, 1, 1, 1, 1, 'failed', now(), 'overloaded', 0, 0, 0
+        SELECT %s, 1, %s, 'plan', 'anthropic', 'mock', 'x', 1, 1, 1, 'failed', now(), 'overloaded', 0, 0, 0
         FROM generate_series(1, 7)
     """, (task_id, user.me["id"]))
     model = Model(REJECT, PROPOSAL)
-    assert advance(flow_repos, task_id, model)[:3] == ("failed", "research", "model_limit")
-    assert len(model.requests) == 1
+    assert advance(flow_repos, task_id, model)[:3] == ("generating", "research", None)
+    assert len(model.requests) == 2
 
 
 def test_rejected_decision_never_starts(user, db, flow_repos):

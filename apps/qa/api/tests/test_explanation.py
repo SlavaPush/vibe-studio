@@ -618,24 +618,15 @@ def test_disconnect_is_unknown_and_not_repeated(user, db, flow_repos, control, m
 
 
 @pytest.mark.parametrize("case,reason", [
-    ("paid", "paid_operations_stopped"), ("limit", "model_limit"), ("revoke", "decision_not_allowed"),
+    ("paid", "paid_operations_stopped"), ("revoke", "decision_not_allowed"),
 ])
-def test_stop_limit_and_access_before_send(user, clients, db, flow_repos, control, monkeypatch, case, reason):
+def test_stop_and_access_before_send(user, clients, db, flow_repos, control, monkeypatch, case, reason):
     task_id, run_id = failed_run(db, user, flow_repos, control, monkeypatch)
     reader = clients().login()
     model = Model(ANSWER)
     original = model_calls.reserve
     if case == "paid":
         db.execute("UPDATE access.settings SET paid_allowed = false")
-    elif case == "limit":
-        db.execute("""
-            INSERT INTO qa.model_calls (task_id, task_version, participant_id, purpose, provider, model, price_version,
-                                        input_price, cached_price, output_price, reserved_input, reserved_output,
-                                        state, finished_at, reason)
-            SELECT task_id, task_version, participant_id, 'research', provider, model, price_version, input_price,
-                   cached_price, output_price, reserved_input, reserved_output, 'failed', now(), 'invalid_response'
-            FROM qa.model_calls, generate_series(1, 7) WHERE task_id = %s
-        """, (task_id,))
     else:
         async def revoked(*args):
             registry.set_state(user.credentials["login"], "revoke")
@@ -903,7 +894,7 @@ def test_migration_from_flow_with_data(postgres):
         rows = psql("-A", "-t", "-c", "SELECT name FROM qa.migrations ORDER BY name DESC LIMIT 1; "
                                       "SELECT count(*) FROM qa.explanations; SELECT count(*) FROM qa.runs; "
                                       "SELECT status, conclusion FROM qa.runs WHERE id = 'run_1'").split()
-        assert rows == ["0017_video", "0", "2", "finished|fail"]
+        assert rows == ["0018_agent_runs", "0", "2", "finished|fail"]
         privileges = psql("-A", "-t", "-c", """
             SELECT has_table_privilege('qa_api', 'qa.explanations', 'SELECT'),
                    has_table_privilege('qa_api', 'qa.explanations', 'INSERT'),

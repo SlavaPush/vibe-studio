@@ -11,9 +11,10 @@ from conftest import ORIGIN, ROOT
 
 CONTRACT = (ROOT / "apps/qa/contracts/api.md").read_text()
 EXAMPLES = re.findall(r"^<!-- example: (\S+) -->\n```json\n(.*?)^```$", CONTRACT, re.M | re.S)
+PLANNED = {"GET /api/tasks/{id}/agent-runs"}
 OPERATIONS = set(re.findall(r"`((?:GET|POST|DELETE) /api/[^ `]+)`", "\n".join(
     line for line in CONTRACT.split("## Примеры")[0].splitlines() if line.startswith("| ")
-)))
+))) - PLANNED
 
 
 @pytest.mark.parametrize("name,raw", EXAMPLES, ids=[name for name, _ in EXAMPLES])
@@ -57,7 +58,7 @@ def test_empty_overview_example(user, db):
     example, = [json.loads(raw) for name, raw in EXAMPLES if name == "Overview" and '"offline"' in raw]
     overview = user.request("GET", "/api/overview")
     assert overview["limits"]["paid_allowed"] is True
-    assert overview["limits"]["tasks"] == {"participant_remaining": 20, "total_remaining": 20}
+    assert overview["limits"]["tasks"] == {"participant_remaining": None, "total_remaining": None}
     assert overview | {"limits": None} == example
     db.execute("DELETE FROM access.settings")
     try:

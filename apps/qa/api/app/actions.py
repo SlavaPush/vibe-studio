@@ -3,7 +3,6 @@ import os
 from uuid import uuid4
 
 from fastapi import Request, Response
-from psycopg.errors import CheckViolation
 from psycopg.types.json import Jsonb
 
 from app import queries
@@ -43,12 +42,7 @@ async def perform(request: Request, body: Action, operation):
                     if (prior["method"], prior["path"], prior["body"]) != (request.method, path, data):
                         raise Error("idempotency_conflict")
                     return Response(prior["response"], prior["http_status"], media_type="application/json")
-                try:
-                    result = await operation(conn, user, object_id, body)
-                except CheckViolation as exc:
-                    if exc.diag.constraint_name != "task_quota":
-                        raise
-                    raise Error("quota_exceeded", int(exc.diag.message_detail)) from None
+                result = await operation(conn, user, object_id, body)
                 response = result.model_dump_json()
                 await conn.execute("""
                     INSERT INTO qa.accepted_actions

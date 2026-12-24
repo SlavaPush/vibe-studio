@@ -459,13 +459,8 @@ def test_paid_stop_quota_registry_and_target_change(user, db, repos, stand):
     assert ready["status"] == "awaiting_approval" and ready["target"]["version_no"] == changed
     assert user.request("GET", f"/api/tasks/{task['id']}/plans")[0]["target"]["commit_sha"] == repos["store"]
     assert ("task_changed", "planning") in events(db, task["id"])[-4:]
-    for _ in range(19):
+    for _ in range(20):
         create(user, "вопрос", changed)
-    user.request("POST", "/api/tasks", {
-        "kind": "text", "text": "вопрос", "environment": "prod", "version_no": changed,
-        "idempotency_key": secrets.token_hex(8),
-    }, status=429, error="quota_exceeded")
-    assert user.request("GET", "/api/overview")["limits"]["tasks"]["participant_remaining"] == 0
 
 
 def run_planner(repos, rules, scratch):
@@ -657,7 +652,7 @@ def test_migration_from_research_with_data(postgres):
                                       "SELECT count(*) FROM qa.explanations; "
                                       "SELECT count(*) FROM qa.previews; SELECT count(*) FROM qa.publications; "
                                       "SELECT count(*) FROM qa.publication_operations").split()
-        assert rows == ["{smoke,login}|t", "0017_video", "1", "verified|[]|t|t", "0", "0", "0", "0",
+        assert rows == ["{smoke,login}|t", "0018_agent_runs", "1", "verified|[]|t|t", "0", "0", "0", "0",
                         "0", "0", "0"]
     finally:
         with registry.connect("postgres") as admin:
@@ -976,7 +971,7 @@ def test_mode_mismatch_is_refused(user, db, repos, stand, monkeypatch):
 
 
 BLOCKERS = {
-    "reserve": ("reserve", "SELECT pg_advisory_xact_lock(hashtext('qa.model_calls'))"),
+    "reserve": ("reserve", "LOCK TABLE qa.model_calls IN SHARE MODE"),
     "paid": ("before_send", "LOCK TABLE access.settings IN ACCESS EXCLUSIVE MODE"),
     "update": ("before_send", "SELECT id FROM qa.model_calls WHERE task_id = %(task)s AND state = 'reserved' FOR UPDATE"),
 }

@@ -142,7 +142,7 @@ def test_success_and_first_report(db, user):
         assert [item["role"] for item in body["messages"]] == ["user"]
         assert json.loads(body["messages"][0]["content"]) == DATA and body["max_tokens"] == 500
         assert body["output_config"] == {"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}}
-        assert db.execute("SELECT state, reserved_output FROM qa.model_calls").fetchall() == [("sent", 500)]
+        assert db.execute("SELECT state, reserved_output FROM qa.model_calls").fetchall() == [("sent", None)]
         return anthropic(content=[THINKING, text_block()])
 
     answer, record = call(task, user, send)
@@ -279,10 +279,10 @@ async def parallel(jobs):
     return await asyncio.gather(*jobs, return_exceptions=True)
 
 
-def test_concurrent_last_call_and_ninth(db, user):
+def test_calls_are_not_limited_but_not_concurrent(db, user):
     task = create(db, user)
-    for _ in range(7):
-        call(task, user, lambda _: anthropic())
+    for _ in range(9):
+        call(task, user, lambda _: anthropic(), data={"data": "x" * 86000})
     started = []
 
     async def send(request):
@@ -291,101 +291,18 @@ def test_concurrent_last_call_and_ninth(db, user):
         return anthropic()
 
     results = asyncio.run(parallel([invoke(task, user.me["id"], send) for _ in range(4)]))
-    assert started == [1] and len(records(db)) == 8
-    assert [e.code for e in results if isinstance(e, Error)] == ["model_limit"] * 3
-    rejected("model_limit", task, user, lambda _: pytest.fail())
+    assert started == [1] and len(records(db)) == 10
+    assert [e.code for e in results if isinstance(e, Error)] == ["decision_not_allowed"] * 3
 
 
-@pytest.mark.parametrize("scope", ["total"])
-def test_daily_last_task(db, user, clients, scope):
-    users = [user]
-    if scope == "total":
-        users.extend(clients().login() for _ in range(4))
-        for other in users[1:4]:
-            for _ in range(5):
-                create(db, other)
-    for _ in range(4):
-        create(db, user)
-    sent = []
-
-    async def start(participant):
-        task = "tsk_" + uuid4().hex
-        async with await connection("qa_api") as conn, conn.transaction():
-            await conn.execute(CREATE, (task, Jsonb(TARGET), "mock", participant))
-            await asyncio.sleep(0.05)
-        return await invoke(task, participant, lambda _: sent.append(task) or anthropic())
-
-    results = asyncio.run(parallel([start(users[i % len(users)].me["id"]) for i in (0, -1, 0, -1)]))
-    assert len(sent) == 1 and len(records(db)) == 1
-    errors = [e for e in results if isinstance(e, Exception)]
-    assert len(errors) == 3
-    for error in errors:
-        assert isinstance(error, psycopg.errors.CheckViolation) and error.diag.constraint_name == "task_quota"
-        assert 0 < int(error.diag.message_detail) <= 86400
-    limits = user.request("GET", "/api/overview")["limits"]
-    assert limits["tasks"][scope + "_remaining"] == 0
-    assert limits["chat_reply"] == {"participant_remaining": 5, "total_remaining": 20}
-
-
-@pytest.mark.parametrize("scope", ["task", "total"])
-def test_concurrent_token_reservations(db, user, clients, scope):
-    participants = [user]
-    if scope == "total":
-        participants.extend(clients().login() for _ in range(4))
-    jobs, started = [], []
-    gate = asyncio.Event()
-    allowed = {"task": 1, "total": 14}[scope]
-
-    async def send(request):
-        started.append(request.url.host)
-        await gate.wait()
-        return anthropic()
-
-    for person in participants:
-        for index in range(4):
-            if index == 0 or scope != "task":
-                task = create(db, person)
-            jobs.append(invoke(task, person.me["id"], send, data={"data": "x" * 86000}))
-
-    async def check():
-        pending = [asyncio.create_task(job) for job in jobs]
-        try:
-            async with asyncio.timeout(10):
-                while sum(t.done() for t in pending) + len(started) < len(jobs):
-                    await asyncio.sleep(0.01)
-        finally:
-            gate.set()
-        return await asyncio.gather(*pending, return_exceptions=True)
-
-    results = asyncio.run(check())
-    assert len(started) == allowed
-    assert [e.code for e in results if isinstance(e, Error)] == ["model_limit"] * (len(jobs) - allowed)
-    call(task, person, lambda _: anthropic(), data={"data": "x" * 86000})
-
-
-def test_midnight_and_paid(db, user, clients):
-    other = clients().login()
-    create(db, other)
-    task = create(db, user)
+def test_midnight_and_paid(db, user):
     now = db.execute("SELECT statement_timestamp()").fetchone()[0].astimezone(timezone.utc)
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    db.execute("UPDATE qa.tasks SET created_at = %s WHERE id = %s", (midnight - timedelta(microseconds=1), task))
     db.execute("UPDATE access.settings SET paid_allowed = false")
     limits = user.request("GET", "/api/overview")["limits"]
-    assert limits["tasks"] == {"participant_remaining": 20, "total_remaining": 19}
+    assert limits["tasks"] == {"participant_remaining": None, "total_remaining": None}
+    assert limits["chat_reply"] == {"participant_remaining": 5, "total_remaining": 20}
     assert not limits["paid_allowed"] and datetime.fromisoformat(limits["resets_at"]) == midnight + timedelta(days=1)
-    db.execute("UPDATE qa.tasks SET created_at = %s WHERE id = %s", (midnight, task))
-    assert user.request("GET", "/api/overview")["limits"]["tasks"] == {"participant_remaining": 19, "total_remaining": 18}
-    db.execute("SET TIME ZONE 'Asia/Bangkok'")
-    try:
-        assert db.execute("SELECT * FROM qa.task_quota(%s, %s)", (user.me["id"], midnight)).fetchone() == (
-            19, 18, midnight + timedelta(days=1),
-        )
-        assert db.execute("SELECT * FROM qa.task_quota(%s, %s)", (user.me["id"], midnight + timedelta(days=1))).fetchone() == (
-            20, 20, midnight + timedelta(days=2),
-        )
-    finally:
-        db.execute("RESET TIME ZONE")
 
 
 @pytest.mark.parametrize("stage", ["before", "reserved", "retry", "fallback"])
@@ -446,8 +363,7 @@ def test_unknown_and_reconciliation(db, user, monkeypatch, cause):
     with db.transaction():
         db.execute("SET LOCAL ROLE qa_owner")
         db.execute("UPDATE qa.model_calls SET reconciled_at = now()")
-    rejected("model_limit", task, user, lambda _: pytest.fail(), data={"text": "b" * 71000})
-    call(task, user, lambda _: anthropic())
+    call(task, user, lambda _: anthropic(), data={"text": "b" * 71000})
 
 
 def crash(port, password, task, participant, started):
@@ -544,23 +460,6 @@ def test_configuration_secrets_and_owner(db, user, clients, monkeypatch, caplog)
         values.append(str(db.execute(f"SELECT * FROM qa.{table}").fetchall()))
     for value in values:
         assert secret not in value and PROMPT not in value and DATA["author"] not in value
-
-
-def test_task_quota_api_error(db, user, monkeypatch):
-    for _ in range(20):
-        create(db, user)
-
-    async def create_task(conn, session, object_id, body):
-        await conn.execute(CREATE, ("tsk_excess", Jsonb(TARGET), "mock", session.actor.id))
-
-    monkeypatch.setattr(actions, "create_task", create_task)
-    with user.connect("POST", "/api/tasks", {
-        "kind": "text", "environment": "stage", "version_no": 2, "text": "Тест", "idempotency_key": "new-task",
-    }) as response:
-        assert response.status == 429 and json.loads(response.read())["code"] == "quota_exceeded"
-        assert 0 < int(response.getheader("Retry-After")) <= 86400
-    assert db.execute("SELECT count(*) FROM qa.tasks").fetchone() == (20,)
-    assert db.execute("SELECT result, reason FROM qa.action_log").fetchone() == ("denied", "quota_exceeded")
 
 
 def test_unavailable_before_send(db, user, monkeypatch):
@@ -854,7 +753,6 @@ def test_damaged_provider_envelope(db, user, monkeypatch, provider, response):
     rejected("outcome_unknown", task, user, send)
     assert requests == [providers.ENDPOINTS[provider]]
     assert records(db) == [("unknown", "outcome_unknown", None, None, None)]
-    assert db.execute("SELECT reserved_input > 0, reserved_output FROM qa.model_calls").fetchone() == (True, 500)
     assert db.execute("SELECT status, reason FROM qa.tasks").fetchone() == ("failed", "outcome_unknown")
 
 
