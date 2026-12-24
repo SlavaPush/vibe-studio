@@ -79,6 +79,16 @@ class Settings(unittest.TestCase):
             for args in (values["test"], values["research"]):
                 self.assertIn("type=bind,source=/etc/vibe/ca.pem,target=/rootCA.pem,readonly", args)
 
+    def test_agent_settings(self):
+        for name, value in (("QA_TEST_AUTHOR", "agent"), ("QA_GATEWAY", "http://host:8005"), ("QA_GATEWAY", "../socket")):
+            with self.subTest(value):
+                done = launch("-c", PROGRAM, **{name: value})
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(name, done.stderr)
+        for settings in ({"QA_TEST_AUTHOR": "agents", "QA_GATEWAY": "/run/qa-gateway/gateway.sock"},
+                         {"QA_TEST_AUTHOR": "", "QA_GATEWAY": "host.docker.internal:8005"}):
+            load(**settings)
+
     def test_invalid_hosts(self):
         for stage, prod in (
             ("a.example.com", ""), ("", "a.example.com"), ("a.example.com", "a.example.com"),

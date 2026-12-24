@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .catalog import Scenario, manifest
+from .catalog import Scenario, agent_manifest, manifest
 from .checks import ARTIFACTS_MB, Blocked, HERE, RESULTS_MB, clean, unpack_artifacts, unpack_results
 
 EGRESS_NETWORK = os.environ.get("QA_EGRESS_NETWORK") or "qa-stand_default"
@@ -18,11 +18,19 @@ IMAGE_REPOSITORY = "vibe-chat-e2e"
 LABEL = "vibe.qa.runner"
 RUNNER_USER = "1001:1001"
 PROXY_PORT = 3128
+GATEWAY = os.environ.get("QA_GATEWAY")
+GATEWAY_PORT = 8080
+if GATEWAY and not re.fullmatch(r"/[\w./-]+|[a-z0-9.-]+:\d{1,5}", GATEWAY):
+    raise ValueError("QA_GATEWAY должен содержать абсолютный путь сокета или узел и порт")
 TIME_LIMIT = 300
 VERSION_INTERVAL = 0.5
 HOST = r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"
 OUTPUT_LIMIT = 5 * 1024 * 1024
 stop = threading.Event()
+
+
+class TimedOut(Blocked):
+    pass
 
 
 @dataclass(frozen=True)
@@ -45,7 +53,7 @@ if os.environ.get("QA_ROOT_CA"):
     ROOT_CA = Path(os.environ["QA_ROOT_CA"])
 
 
-def docker(*args: str, timeout: float = 60) -> str:
+def docker(*args: str, timeout: float = 60, env: dict | None = None) -> str:
     try:
         done = subprocess.run(
             ["docker", *args],
@@ -55,6 +63,7 @@ def docker(*args: str, timeout: float = 60) -> str:
             errors="replace",
             timeout=timeout,
             start_new_session=True,
+            env=os.environ | env if env else None,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Blocked(f"команда docker {args[0]} не выполнена: {clean(error)}") from error
@@ -71,6 +80,14 @@ def find_image(test_sha: str) -> tuple[dict, dict]:
     if found["Id"] != image_id or variables.get("TEST_SHA") != test_sha or found["Config"].get("Volumes"):
         raise Blocked("идентификатор, SHA тестов или тома образа не соответствуют разрешённым")
     return {"name": name, "id": image_id, "playwright_image": variables.get("PLAYWRIGHT_IMAGE")}, files
+
+
+def find_agent_image(test_sha: str) -> str:
+    image_id = agent_manifest(test_sha)
+    config = json.loads(docker("image", "inspect", f"{IMAGE_REPOSITORY}-agent:{test_sha}"))[0]
+    if config["Id"] != image_id or f"TEST_SHA={test_sha}" not in config["Config"]["Env"] or config["Config"].get("Volumes"):
+        raise Blocked("идентификатор, SHA тестов или тома образа агента не соответствуют разрешённым")
+    return image_id
 
 
 def limits(attempt_id: str, memory: str, cpus: str, pids: int) -> list[str]:
@@ -98,7 +115,18 @@ def root_ca_args() -> list[str]:
     ]
 
 
-def proxy_args(attempt_id: str, image_id: str, environment: Environment) -> list[str]:
+def gateway_args(gateway: str | None) -> list[str]:
+    if gateway is None:
+        return []
+    mount = []
+    if gateway.startswith("/"):
+        path = Path(gateway)
+        mount = ["--mount", f"type=bind,source={path.parent},target=/gateway,readonly"]
+        gateway = f"/gateway/{path.name}"
+    return ["--env", f"GATEWAY={gateway}", "--env", f"GATEWAY_PORT={GATEWAY_PORT}", *mount]
+
+
+def proxy_args(attempt_id: str, image_id: str, environment: Environment, gateway: str | None = None) -> list[str]:
     return [
         "create",
         "--name", f"qa-{attempt_id}-proxy",
@@ -112,6 +140,7 @@ def proxy_args(attempt_id: str, image_id: str, environment: Environment) -> list
         "--env", f"TARGET={environment.host}:443",
         "--env", f"UPSTREAM={environment.host}:{environment.port}",
         "--env", f"PORT={PROXY_PORT}",
+        *gateway_args(gateway),
         "--mount", f"type=bind,source={HERE / 'proxy.mjs'},target=/proxy.mjs,readonly",
         "--entrypoint", "node",
         image_id,
@@ -161,12 +190,35 @@ def research_args(research_id: str, image_id: str, environment: Environment) -> 
     ]
 
 
+def agent_args(run_id: str, image_id: str, environment: Environment) -> list[str]:
+    owner = "uid=1001,gid=1001,mode=0700"
+    return [
+        "create", "-i",
+        "--name", f"qa-{run_id}-test",
+        *limits(run_id, "3g", "2", 512),
+        "--security-opt", f"seccomp={HERE / 'seccomp.json'}",
+        "--log-driver", "none",
+        "--network", f"qa-{run_id}",
+        "--tmpfs", f"/tmp:rw,noexec,nosuid,nodev,size=1g,{owner}",
+        "--tmpfs", f"/e2e/results:rw,noexec,nosuid,nodev,size=256m,{owner}",
+        "--tmpfs", f"/e2e/tests:rw,noexec,nosuid,nodev,size=8m,{owner}",
+        "--tmpfs", f"/e2e/specs:rw,noexec,nosuid,nodev,size=8m,{owner}",
+        "--env", "HOME=/tmp", "--env", "TMPDIR=/tmp",
+        "--env", f"BASE_URL=https://{environment.host}",
+        "--env", f"PROXY_SERVER=http://proxy:{PROXY_PORT}",
+        "--env", f"ANTHROPIC_BASE_URL=http://proxy:{GATEWAY_PORT}",
+        "--env", "ANTHROPIC_AUTH_TOKEN",
+        *root_ca_args(),
+        image_id,
+    ]
+
+
 def check_stop() -> None:
     if stop.is_set():
         raise Blocked("запуск прерван")
 
 
-def start_proxy(attempt_id: str, image_id: str, environment: Environment) -> None:
+def start_proxy(attempt_id: str, image_id: str, environment: Environment, gateway: str | None = None) -> None:
     name = f"qa-{attempt_id}-proxy"
     docker(
         "network", "create", "--internal",
@@ -181,7 +233,7 @@ def start_proxy(attempt_id: str, image_id: str, environment: Environment) -> Non
             "--opt", f"o=size={size}m,nr_inodes={inodes},uid=1001,gid=1001,mode=0700,noexec,nosuid,nodev",
             volume,
         )
-    docker(*proxy_args(attempt_id, image_id, environment))
+    docker(*proxy_args(attempt_id, image_id, environment, gateway))
     docker("network", "connect", EGRESS_NETWORK, name)
     docker("start", name)
     deadline = time.monotonic() + 15
@@ -200,12 +252,14 @@ def copy_output(source, path: Path) -> None:
             left -= len(chunk[:left])
 
 
-def run_test(name: str, output: Path, watch, users: list[dict]) -> int:
+def run_test(name: str, output: Path, watch, users: list[dict], *, payload: bytes | None = None,
+             limit: float | None = None) -> int:
+    limit = limit or TIME_LIMIT
     process = subprocess.Popen(
         ["docker", "start", "-ai", name],
         stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL if users else subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stdout=subprocess.DEVNULL if users and payload is None else subprocess.PIPE,
+        stderr=subprocess.STDOUT if payload is None else subprocess.DEVNULL,
         start_new_session=True,
     )
     expired = threading.Event()
@@ -216,7 +270,7 @@ def run_test(name: str, output: Path, watch, users: list[dict]) -> int:
             with contextlib.suppress(Blocked):
                 docker("kill", name, timeout=10)
 
-    timer = threading.Timer(TIME_LIMIT, timeout)
+    timer = threading.Timer(limit, timeout)
     timer.start()
     reader = None
     try:
@@ -224,8 +278,8 @@ def run_test(name: str, output: Path, watch, users: list[dict]) -> int:
             reader = threading.Thread(target=copy_output, args=(process.stdout, output), daemon=True)
             reader.start()
         with process.stdin:
-            if users:
-                process.stdin.write(json.dumps(users).encode())
+            if users or payload:
+                process.stdin.write(payload or json.dumps(users).encode())
         while process.poll() is None and not expired.is_set():
             stop.wait(VERSION_INTERVAL)
             check_stop()
@@ -245,7 +299,7 @@ def run_test(name: str, output: Path, watch, users: list[dict]) -> int:
             reader.join(10)
             process.stdout.close()
     if expired.is_set():
-        raise Blocked(f"истекло время выполнения, предел {TIME_LIMIT} секунд")
+        raise TimedOut(f"истекло время выполнения, предел {limit} секунд")
     state = json.loads(docker("inspect", "--format", "{{json .State}}", name))
     if state["Error"] or state["Status"] != "exited":
         raise Blocked(f"контейнер с тестом не запустился или прерван: {clean(state['Error'] or state['Status'])}")

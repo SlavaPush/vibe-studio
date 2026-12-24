@@ -112,4 +112,17 @@ server.on('connect', (request, client, head) => {
 })
 
 server.on('clientError', (error, client) => client.destroy())
-server.listen(Number(process.env.PORT), () => console.log('ready'))
+const listen = () => server.listen(Number(process.env.PORT), () => console.log('ready'))
+
+const { GATEWAY, GATEWAY_PORT } = process.env
+if (GATEWAY) {
+  const [, gatewayHost, gatewayPort] = GATEWAY.match(/^([^/:]+):(\d+)$/) ?? []
+  const address = gatewayHost ? { host: gatewayHost, port: Number(gatewayPort) } : { path: GATEWAY }
+  net.createServer(client => {
+    const upstream = net.connect(address)
+    client.on('error', () => {}).on('close', () => upstream.destroy())
+    upstream.on('error', () => {}).on('close', () => client.destroySoon())
+    client.pipe(upstream)
+    upstream.pipe(client)
+  }).listen(Number(GATEWAY_PORT), listen)
+} else listen()

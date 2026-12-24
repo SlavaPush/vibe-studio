@@ -53,6 +53,8 @@ class BuildTests(unittest.TestCase):
             done = subprocess.run(["bash", local / "build-tests.sh", sha], env=env, capture_output=True, text=True)
             record = local / "images" / sha
             lines = record.read_text().splitlines() if record.exists() else None
+            agent = local / "images" / f"{sha}.agent"
+            self.agent = agent.read_text().strip() if agent.exists() else None
             digests = {name: hashlib.sha256(f"test('{name}')\n".encode()).hexdigest() for name in files}
             return done.returncode, lines, digests
 
@@ -70,6 +72,13 @@ class BuildTests(unittest.TestCase):
         code, lines, digests = self.build(BASE + PERMANENT + RESEARCH)
         self.assertEqual(code, 0)
         self.assertEqual(lines, [IMAGE] + [f"{digests[name]}  {name}" for name in BASE + PERMANENT + RESEARCH])
+
+    def test_agent_image(self):
+        self.assertEqual(self.build(BASE + PERMANENT)[0], 0)
+        self.assertIsNone(self.agent)
+        code, lines, digests = self.build(BASE + PERMANENT + ["agent/Dockerfile"])
+        self.assertEqual((code, self.agent), (0, IMAGE))
+        self.assertEqual(lines, [IMAGE] + [f"{digests[name]}  {name}" for name in BASE + PERMANENT])
 
     def test_partial_research_rejected(self):
         for present in RESEARCH:

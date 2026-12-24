@@ -203,11 +203,12 @@ async def overview(conn, participant_id):
                    (SELECT jsonb_build_object('kind', kind, 'object_id', object_id, 'initiator', initiator,
                                               'waiting_for', NULL) FROM stage WHERE state = 'held') AS stage_holder,
                    ARRAY(SELECT to_jsonb(s) FROM saved s) AS saved,
-                   access.paid_operations_allowed() AS paid_allowed, q.resets_at,
-                   to_jsonb(q) - 'resets_at' AS tasks, to_jsonb(c) - 'reserved_at' - 'remaining' AS chat_reply
-            FROM qa.runner, qa.task_quota(%s, statement_timestamp()) q, ({CHAT_QUOTA}) c
+                   access.paid_operations_allowed() AS paid_allowed,
+                   date_trunc('day', statement_timestamp(), 'UTC') + interval '24 hours' AS resets_at,
+                   to_jsonb(c) - 'reserved_at' - 'remaining' AS chat_reply
+            FROM qa.runner, ({CHAT_QUOTA}) c
             LIMIT 1
-        """, (os.getenv("QA_COMPARISON_RUN_ID"), participant_id, participant_id))
+        """, (os.getenv("QA_COMPARISON_RUN_ID"), participant_id))
     for saved in row["saved"]:
         for item in saved["latest"]:
             item["result"] = verdict.scenario_result(saved["scenario_id"], item.pop("attempts"), finished=True)["result"]
@@ -216,8 +217,8 @@ async def overview(conn, participant_id):
         runner=row["runner"], queue=row["queue"], stage_holder=row["stage_holder"], saved=row["saved"],
         examples=EXAMPLES, comparison=row["comparison"], coverage=row["coverage"],
         limits=None if row["paid_allowed"] is None else {
-            key: row[key] for key in ("paid_allowed", "resets_at", "tasks", "chat_reply")
-        },
+            key: row[key] for key in ("paid_allowed", "resets_at", "chat_reply")
+        } | {"tasks": {"participant_remaining": None, "total_remaining": None}},
     )
 
 

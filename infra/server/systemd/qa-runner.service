@@ -1,6 +1,6 @@
 [Unit]
 Description=QA Studio browser runner
-After=network-online.target docker.service qa-api.service
+After=network-online.target docker.service qa-api.service qa-gateway.service
 Wants=network-online.target docker.service
 
 [Service]
@@ -11,6 +11,7 @@ WorkingDirectory=/opt/vibe/vibe-studio
 Environment=HOME=/var/lib/vibe/qa
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=QA_GATEWAY=/run/qa-gateway/gateway.sock
 EnvironmentFile=/etc/vibe/qa-runner.env
 ExecStart=/opt/vibe/vibe-studio/apps/qa/api/.venv/bin/python -B infra/local/run_attempt.py queue
 Restart=always

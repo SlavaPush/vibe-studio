@@ -104,3 +104,9 @@ SELECT NOT EXISTS (SELECT FROM qa.migrations WHERE name = '0017_video') AS pendi
 \ir 0017_video.sql
 INSERT INTO qa.migrations (name) VALUES ('0017_video');
 \endif
+
+SELECT NOT EXISTS (SELECT FROM qa.migrations WHERE name = '0018_agent_runs') AS pending \gset
+\if :pending
+\ir 0018_agent_runs.sql
+INSERT INTO qa.migrations (name) VALUES ('0018_agent_runs');
+\endif

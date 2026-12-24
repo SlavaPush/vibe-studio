@@ -1,5 +1,4 @@
 import asyncio
-import json
 import re
 from contextlib import suppress
 
@@ -108,16 +107,14 @@ async def allowed(conn, task, guard):
     return guard is None or await guard(conn, task)
 
 
-async def reserve(conn, task_id, participant_id, purpose, model, body, max_tokens, transport, version, guard=None):
+async def reserve(conn, task_id, participant_id, purpose, model, transport, version, guard=None):
     try:
-        return await reserve_once(conn, task_id, participant_id, purpose, model, body, max_tokens, transport,
-                                  version, guard)
+        return await reserve_once(conn, task_id, participant_id, purpose, model, transport, version, guard)
     except Expired:
         return None
 
 
-async def reserve_once(conn, task_id, participant_id, purpose, model, body, max_tokens, transport, version, guard):
-    reserved_input = len(json.dumps(body, ensure_ascii=False, allow_nan=False).encode()) + 1024
+async def reserve_once(conn, task_id, participant_id, purpose, model, transport, version, guard):
     async with conn.transaction():
         task = await queries.task(conn, task_id, lock=True)
         if task.author.id != participant_id:
@@ -127,46 +124,30 @@ async def reserve_once(conn, task_id, participant_id, purpose, model, body, max_
         if not await allowed(conn, task, guard) or not await check_access(conn, task):
             return None
         await actions.check_paid(conn)
-        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('qa.model_calls'))")
-        limits = await one(conn, """
-            WITH usage AS (
-                SELECT task_id = %s AS same_task, participant_id, purpose,
-                       created_at >= date_trunc('day', statement_timestamp(), 'UTC') AS today,
-                       state IN ('reserved', 'sent') AS pending, state = 'unknown' AND reconciled_at IS NULL AS unresolved,
-                       coalesce(input_tokens, reserved_input)::bigint + coalesce(output_tokens, reserved_output) AS tokens
-                FROM qa.model_calls WHERE state <> 'cancelled'
-                  AND (task_id = %s OR created_at >= date_trunc('day', statement_timestamp(), 'UTC'))
-            )
-            SELECT l.calls_per_task - count(*) FILTER (WHERE same_task) AS calls,
-                   bool_or(pending AND same_task) AS pending,
-                   bool_or(unresolved AND same_task) AS unresolved,
-                   bool_or(purpose = 'explain' AND same_task) AS explained,
-                   least(l.task_tokens - coalesce(sum(tokens) FILTER (WHERE same_task), 0),
-                         l.participant_tokens - coalesce(sum(tokens) FILTER (WHERE today AND participant_id = %s), 0),
-                         l.total_tokens - coalesce(sum(tokens) FILTER (WHERE today), 0)) AS remaining
-            FROM qa.model_limits l LEFT JOIN usage ON true
-            GROUP BY l.calls_per_task, l.task_tokens, l.participant_tokens, l.total_tokens
-        """, (task_id, task_id, participant_id))
-        if limits["unresolved"]:
+        calls = await one(conn, """
+            SELECT bool_or(state IN ('reserved', 'sent')) AS pending,
+                   bool_or(state = 'unknown' AND reconciled_at IS NULL) AS unresolved,
+                   bool_or(purpose = 'explain') AS explained
+            FROM qa.model_calls WHERE task_id = %s AND state <> 'cancelled'
+        """, (task_id,))
+        if calls["unresolved"]:
             raise Error("outcome_unknown")
         if purpose == "explain":
-            if task.status != "ready" or limits["explained"]:
+            if task.status != "ready" or calls["explained"]:
                 raise Error("decision_not_allowed")
         elif task.status not in ("planning", "generating") or task.step != purpose:
             raise Error("decision_not_allowed")
-        if limits["calls"] <= 0 or limits["remaining"] < reserved_input + max_tokens:
-            raise Error("model_limit")
-        if limits["pending"]:
+        if calls["pending"]:
             raise Error("decision_not_allowed")
         if task.mode == "mock" and not isinstance(transport, httpx.MockTransport):
             raise Error("model_configuration")
         key = model.key(task.mode == "mock")
         call = await one(conn, """
             INSERT INTO qa.model_calls (task_id, task_version, participant_id, purpose, provider, model,
-                                        price_version, input_price, cached_price, output_price, reserved_input, reserved_output)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, client_id
+                                        price_version, input_price, cached_price, output_price)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, client_id
         """, (task_id, task.version, participant_id, purpose, model.provider, model.name, providers.PRICE_VERSION,
-              model.input_price, model.cached_price, model.output_price, reserved_input, max_tokens))
+              model.input_price, model.cached_price, model.output_price))
         if not await allowed(conn, task, guard):
             raise Expired
         await conn.execute("SELECT pg_advisory_lock(-%s::bigint)", (call["id"],))
@@ -240,8 +221,7 @@ async def call_model(conn, purpose, task_id, participant_id, prompt, schema, max
     model, correction = providers.PRIMARY, None
     while True:
         body = providers.payload(model, prompt, data, schema, max_tokens, correction)
-        reservation = await reserve(conn, task_id, participant_id, purpose, model, body, max_tokens, transport,
-                                    version, guard)
+        reservation = await reserve(conn, task_id, participant_id, purpose, model, transport, version, guard)
         if not reservation:
             raise Error("decision_not_allowed")
         call_id, client_id, version, key = reservation

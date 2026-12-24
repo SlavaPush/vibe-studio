@@ -54,8 +54,9 @@ build() {
   docker build -t factory-python-sandbox:p5 "$STUDIO/apps/factory/docker/sandbox-python"
   docker image inspect postgres:17-alpine >/dev/null 2>&1 || docker pull postgres:17-alpine
   local manifest=$STUDIO/infra/local/images/$tests_sha
-  if [[ ! -e $manifest ]] || ! docker image inspect "vibe-chat-e2e:$tests_sha" >/dev/null 2>&1; then
-    rm -f "$manifest"
+  if [[ ! -e $manifest ]] || ! docker image inspect "vibe-chat-e2e:$tests_sha" >/dev/null 2>&1 \
+    || { [[ -e $TESTS/agent ]] && ! docker image inspect "vibe-chat-e2e-agent:$tests_sha" >/dev/null 2>&1; }; then
+    rm -f "$manifest" "$manifest.agent"
     "$STUDIO/infra/local/build-tests.sh" "$tests_sha"
   fi
 }
@@ -120,7 +121,7 @@ main() {
     [[ -z $changed ]] || fail "миграции отличаются, укажите --migrate или --migrations-applied:"$'\n'"$changed"
   fi
   [[ -n $force ]] || check_idle
-  for unit in qa-api qa-planner qa-runner factory-api; do
+  for unit in qa-api qa-gateway qa-planner qa-runner factory-api; do
     ! enabled "$unit" || services+=("$unit")
   done
 

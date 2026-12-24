@@ -245,6 +245,7 @@ def test_permissions_and_migration(db):
         ("0006_planning",), ("0007_tests",), ("0008_flow",), ("0009_explanations",), ("0010_publications",),
         ("0011_publication_operations",), ("0012_rejection_detail",), ("0013_chat_reply",), ("0014_prod_rename",),
         ("0015_reconcile_call",), ("0016_participant_limits",), ("0017_video",),
+        ("0018_agent_runs",),
     ]
     assert db.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'qa_owner'").fetchone() == (False,)
     assert db.execute("""
@@ -299,6 +300,11 @@ def test_permissions_and_migration(db):
         ("qa_runner", "DELETE FROM qa.explanations"), ("qa_runner", "UPDATE qa.explanations SET created_at = now()"),
         ("qa_runner", "UPDATE qa.explanations SET run_id = 'run_x'"),
         ("qa_runner", "INSERT INTO qa.explanations (run_id, task_id, status) VALUES ('run_x', 'tsk_x', 'accepted')"),
+        ("qa_api", "SELECT token_sha256 FROM qa.agent_runs"), ("qa_api", "SELECT lease_until FROM qa.agent_runs"),
+        ("qa_api", "INSERT INTO qa.agent_runs DEFAULT VALUES"), ("qa_api", "UPDATE qa.agent_runs SET status = 'finished'"),
+        ("qa_api", "DELETE FROM qa.agent_runs"), ("qa_runner", "DELETE FROM qa.agent_runs"),
+        ("qa_runner", "UPDATE qa.agent_runs SET task_id = 'tsk_x'"), ("qa_runner", "UPDATE qa.agent_runs SET kind = 'healer'"),
+        ("qa_api", "SELECT agent_run_id FROM qa.model_calls"),
     ):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             registry.run(role, query)

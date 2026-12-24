@@ -448,8 +448,8 @@ class Coverage(Model):
 
 
 class Remaining(Model):
-    participant_remaining: int
-    total_remaining: int
+    participant_remaining: int | None
+    total_remaining: int | None
 
 
 class Limits(Model):
