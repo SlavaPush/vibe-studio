@@ -63,9 +63,15 @@ NOTES = {
     **STALE,
 }
 SENDING = "SELECT FROM qa.publication_operations o WHERE o.publication_id = b.id AND o.step = 'pull'"
+FIELDS = """
+    r.id AS run_id, r.task_id, r.test_id, r.file_sha256, t.path, t.scenario_id, t.content, t.assertions,
+    t.observations, p.criteria, p.data, p.test_sha, k.text, k.history, t.research_id IS NULL AS by_agent, (
+        SELECT a.plan_md FROM qa.agent_runs a WHERE a.task_id = t.task_id AND a.plan_version = t.plan_version
+          AND a.kind = 'planner' AND a.outcome = 'done' ORDER BY a.created_at DESC, a.id LIMIT 1
+    ) AS plan_md
+"""
 CANDIDATES = f"""
-    SELECT r.id AS run_id, r.task_id, r.test_id, r.file_sha256, t.path, t.scenario_id, t.content, t.assertions,
-           t.observations, p.criteria, p.data, p.test_sha, k.text, k.history, c.catalog_sha AS base_sha
+    SELECT {FIELDS}, c.catalog_sha AS base_sha
     {queries.PUBLICATION_SOURCE} CROSS JOIN qa.catalog c
     WHERE {queries.PUBLISHABLE}
       AND NOT EXISTS (SELECT FROM qa.previews w WHERE w.run_id = r.id AND w.base_sha = c.catalog_sha)
@@ -95,8 +101,7 @@ PUBLICATION = """
     WHERE b.id = %s
 """
 SOURCE = f"""
-    SELECT r.id AS run_id, r.task_id, r.test_id, r.file_sha256, t.path, t.scenario_id, t.content, t.assertions,
-           t.observations, p.criteria, p.data, p.test_sha, k.text, k.history, %s::text AS base_sha,
+    SELECT {FIELDS}, %s::text AS base_sha,
            coalesce(({queries.PUBLISHABLE}), false) AS publishable
     {queries.PUBLICATION_SOURCE} WHERE r.id = %s
 """
@@ -182,17 +187,31 @@ def copied(sources, known, published):
     return False
 
 
+def plan_path(item):
+    return f"specs/{item['scenario_id']}.plan.md"
+
+
+def contents(item):
+    result = {item["path"]: item["content"]}
+    if item["by_agent"]:
+        result[plan_path(item)] = item["plan_md"].strip().encode() + b"\n"
+    return result
+
+
 def texts(item, title, publishing):
     report_url = f"{publishing.origin}/qa/#/tasks/{item['task_id']}/runs/{item['run_id']}"
     subject = f"QA {item['task_id']}: {' '.join(title.split())[:TITLE_LENGTH]}"
     message = "\n".join([subject, "", f"Сценарий: {item['scenario_id']}", f"Файл: {item['path']}",
                          f"SHA-256 файла: {item['file_sha256']}", ""])
+    origin = "Тест написан агентами Playwright по подтверждённым критериям. Проверка файла пройдена." \
+        if item["by_agent"] else "Сверка с подтверждённым критерием пройдена."
+    source = "" if item["by_agent"] else " из проверенных операций исследования"
     body = "\n".join([
-        f"Тест создан QA Studio по задаче `{item['task_id']}` из проверенных операций исследования. "
-        "Сверка с подтверждённым критерием пройдена.",
+        f"Тест создан QA Studio по задаче `{item['task_id']}`{source}. {origin}",
         "",
         f"- Сценарий: `{item['scenario_id']}`",
         f"- Файл: `{item['path']}`",
+        *([f"- План: `{plan_path(item)}`"] if item["by_agent"] else []),
         f"- SHA-256 файла: `{item['file_sha256']}`",
         f"- Базовый commit: `{item['base_sha']}`",
         f"- Отчёт: {report_url}",
@@ -215,6 +234,10 @@ def check_file(context, item):
         raise Withheld("check_failed") from None
     except safety.Refused:
         raise Withheld("unsafe") from None
+    if item["by_agent"]:
+        if not item["plan_md"]:
+            raise Withheld("composition")
+        return "\n".join([text, item["plan_md"]]), []
     try:
         result = files.check_file(content, item["base_sha"], context.repositories)
         steps = files.parsed_steps(result) if result["ok"] else None
@@ -242,8 +265,10 @@ def labels(steps):
 def check_diff(diff, path, old, blob, text):
     lines = diff.split("\n")
     head = [f"diff --git a/{path} b/{path}"]
+    *added, tail = text.split("\n")
+    added = [f"+{line}" for line in added] + ([f"+{tail}", "\\ No newline at end of file"] if tail else [])
     if old is None:
-        count = text.count("\n")
+        count = len(added) - bool(tail)
         head += ["new file mode 100644", f"index {'0' * 40}..{blob}", "--- /dev/null", f"+++ b/{path}",
                  f"@@ -0,0 +1,{count} @@" if count != 1 else "@@ -0,0 +1 @@"]
     else:
@@ -251,8 +276,7 @@ def check_diff(diff, path, old, blob, text):
     body = lines[len(head):-1]
     if lines[:len(head)] != head or lines[-1] != "" or "\ndiff --git " in diff:
         raise Withheld("composition")
-    if old is None and (not all(line.startswith("+") for line in body)
-                        or "".join(line[1:] + "\n" for line in body) != text):
+    if old is None and body != added:
         raise Withheld("composition")
 
 
@@ -269,25 +293,30 @@ def duplicate(workspace, base, path, blob):
 
 
 def prepare_commit(context, item, message, committed_at, directory):
-    content, path, base = item["content"], item["path"], item["base_sha"]
+    base = item["base_sha"]
     workspace = Path(directory) / "repository"
     workspace.mkdir()
     git(workspace, "init", "--quiet", "--bare")
     git(workspace, *FETCH, str(context.repositories._paths[reader.TESTS]), base)
     if git(workspace, "cat-file", "-t", base) != b"commit\n":
         raise Deferred("commit_missing")
-    old = None
-    if listed := git(workspace, "ls-tree", "-z", "--full-tree", base, "--", path):
-        meta, _, name = listed.removesuffix(b"\0").partition(b"\t")
-        mode, kind, old = meta.decode().split()
-        if name != path.encode() or (mode, kind) != ("100644", "blob"):
-            raise Withheld("composition")
-    blob = git(workspace, "hash-object", "-w", "--no-filters", "--stdin", stdin=content).decode().strip()
-    if existing := duplicate(workspace, base, path, blob):
-        return None, None, existing
+    changed = {}
+    for path, content in contents(item).items():
+        old = None
+        if listed := git(workspace, "ls-tree", "-z", "--full-tree", base, "--", path):
+            meta, _, name = listed.removesuffix(b"\0").partition(b"\t")
+            mode, kind, old = meta.decode().split()
+            if name != path.encode() or (mode, kind) != ("100644", "blob"):
+                raise Withheld("composition")
+        blob = git(workspace, "hash-object", "-w", "--no-filters", "--stdin", stdin=content).decode().strip()
+        if path == item["path"] and (existing := duplicate(workspace, base, path, blob)):
+            return None, None, existing
+        if blob != old:
+            changed[path] = old, blob, content
     index = {"GIT_INDEX_FILE": str(Path(directory) / "index")}
     git(workspace, "read-tree", base, env=index)
-    git(workspace, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=index)
+    for path, (_, blob, _) in changed.items():
+        git(workspace, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=index)
     tree = git(workspace, "write-tree", env=index).decode().strip()
     stamp = f"{int(committed_at.timestamp())} +0000"
     identity = {"GIT_AUTHOR_NAME": AUTHOR[0], "GIT_AUTHOR_EMAIL": AUTHOR[1], "GIT_AUTHOR_DATE": "@" + stamp,
@@ -299,13 +328,16 @@ def prepare_commit(context, item, message, committed_at, directory):
     if git(workspace, "cat-file", "commit", commit) != expected:
         raise Withheld("composition")
     raw = git(workspace, "diff-tree", "-r", "-z", "--no-renames", "--raw", base, commit).split(b"\0")
-    if len(raw) != 3 or raw[1] != path.encode() or raw[2]:
+    paths = sorted(changed)
+    if raw.pop() or raw[1::2] != [path.encode() for path in paths]:
         raise Withheld("composition")
-    old_mode, new_mode, _, new_blob, status = raw[0].decode().removeprefix(":").split()
-    if (new_mode, new_blob) != ("100644", blob) or (status, old_mode) not in (("A", "000000"), ("M", "100644")):
-        raise Withheld("composition")
-    if git(workspace, "cat-file", "blob", f"{commit}:{path}") != content:
-        raise Withheld("composition")
+    for path, meta in zip(paths, raw[::2], strict=True):
+        _, blob, content = changed[path]
+        old_mode, new_mode, _, new_blob, status = meta.decode().removeprefix(":").split()
+        if (new_mode, new_blob) != ("100644", blob) or (status, old_mode) not in (("A", "000000"), ("M", "100644")):
+            raise Withheld("composition")
+        if git(workspace, "cat-file", "blob", f"{commit}:{path}") != content:
+            raise Withheld("composition")
     data = git(workspace, *DIFF, base, commit)
     if len(data) > DIFF_LIMIT:
         raise Withheld("composition")
@@ -313,7 +345,12 @@ def prepare_commit(context, item, message, committed_at, directory):
         diff = data.decode("utf-8")
     except UnicodeDecodeError:
         raise Withheld("composition") from None
-    check_diff(diff, path, old, blob, content.decode())
+    first, *sections = re.split(r"^(?=diff --git )", diff, flags=re.M)
+    if first or len(sections) != len(paths):
+        raise Withheld("composition")
+    for path, section in zip(paths, sections, strict=True):
+        old, blob, content = changed[path]
+        check_diff(section, path, old, blob, content.decode())
     return commit, diff, None
 
 
@@ -338,8 +375,8 @@ def build(context, item, directory, committed_at):
             safety.scan(value.encode())
     except safety.Refused:
         raise Withheld("unsafe") from None
-    template = texts(dict.fromkeys(("task_id", "run_id", "scenario_id", "path", "file_sha256", "base_sha"), ""),
-                     NEW_SCENARIO, Publishing("", ""))
+    template = texts(dict.fromkeys(("task_id", "run_id", "scenario_id", "path", "file_sha256", "base_sha"), "")
+                     | {"by_agent": item["by_agent"]}, NEW_SCENARIO, Publishing("", ""))
     known = [entry.get("question") for entry in item["history"]] + [catalog["product"], *template.values()] + [
         value for entry in scenarios.values() for value in (entry["title"], entry["criterion"])] + list(labels(steps))
     sources = [item["text"], *(entry.get("text") for entry in item["history"])]

@@ -11,7 +11,7 @@ from unittest.mock import patch
 from psycopg.types.json import Jsonb
 
 from access.tests import test_registry as db
-from apps.qa.runner import agent, checks, registry, sandbox, worker
+from apps.qa.runner import agent, checks, registry, sandbox, steps, worker
 from apps.qa.runner.tests import test_research as base
 from apps.qa.runner.tests.test_docker import TESTS, docker, waker
 
@@ -55,8 +55,29 @@ class Arguments(unittest.TestCase):
         self.assertIn("type=bind,source=/run/qa-gateway,target=/gateway,readonly", args)
 
     def test_old_pipeline_stops_with_agents(self):
-        with patch.object(checks, "TEST_AUTHOR", "agents"):
+        with patch.object(checks, "TEST_AUTHOR", "agents"), patch.object(steps, "claim", side_effect=["шаг", None]):
+            self.assertEqual(worker.claim_research(None), ("шаг", None))
             self.assertIsNone(worker.claim_research(None))
+
+    def test_error_category(self):
+        cases = (
+            ("Error: expect(locator).toHaveValue(expected) failed\n\nLocator: getByRole('textbox')\n"
+             "Expected: \"a\"\nReceived: \"b\"\nTimeout: 5000ms", "assertion"),
+            ("Error: expect(received).toHaveLength(expected)\n\nExpected length: 4500\nReceived length: 4000", "assertion"),
+            ("Error: expect(locator).toBeVisible() failed\n\nLocator: getByText('x')\nExpected: visible\n"
+             "Error: element(s) not found", "test"),
+            ("TimeoutError: locator.click: Timeout 5000ms exceeded.\nCall log:\n  - waiting for getByText('x')", "test"),
+            ("Error: locator.click: Error: strict mode violation: getByRole('button') resolved to 3 elements", "test"),
+            ("ReferenceError: value is not defined", "unknown"),
+        )
+        for message, category in cases:
+            with self.subTest(message.splitlines()[0]):
+                details = checks.failure_details({"status": "failed", "error": {"message": message}}, {})
+                self.assertEqual(details["category"], category)
+        details = checks.failure_details({"status": "failed", "error": {"message": cases[1][0]}}, {})
+        self.assertEqual((details["expected"], details["actual"]), ("4500", "4000"))
+        details = checks.failure_details({"status": "timedOut", "error": {"message": "Test timeout of 60000ms exceeded."}}, {})
+        self.assertEqual(details["category"], "test")
 
 
 class AgentCase(base.ResearchCase):
@@ -74,7 +95,7 @@ class AgentCase(base.ResearchCase):
         cls.enterClassContext(patch.object(sandbox, "GATEWAY", "gateway:8005"))
         cls.start("--network-alias", "gateway", "node:24-alpine", "node", "-e", GATEWAY)
         name = f"{sandbox.IMAGE_REPOSITORY}-agent:{cls.sha}"
-        recipe = f"FROM {sandbox.IMAGE_REPOSITORY}:{cls.sha}\nCOPY agent.mjs ./\nENTRYPOINT [\"node\", \"agent.mjs\"]\n"
+        recipe = f"FROM {sandbox.IMAGE_REPOSITORY}:{cls.sha}\nCOPY agent.mjs ./\nCOPY check.mjs ./agent/\nENTRYPOINT [\"node\", \"agent.mjs\"]\n"
         subprocess.run(["docker", "build", "--network=none", "--pull=false", "--quiet", "-t", name, "-f", "-", TESTS],
                        input=recipe, text=True, check=True, stdout=subprocess.DEVNULL)
         cls.addClassCleanup(docker, "image", "rm", name)
@@ -83,7 +104,35 @@ class AgentCase(base.ResearchCase):
     def live(self, mode, environment="prod", profile=None):
         task = self.task(environment, {"mode": mode}, profile)
         db.run("postgres", "UPDATE qa.tasks SET mode = 'live' WHERE id = %s", (task,))
+        db.run("postgres", "UPDATE qa.plans SET checks = %s WHERE task_id = %s",
+               (Jsonb([{"scenario_id": task, "selection": "required", "reason": "Новый тест.", "has_test": False}]), task))
         return task
+
+    def state(self, task):
+        return self.conn.execute("SELECT status, step, reason FROM qa.tasks WHERE id = %s", (task,)).fetchone()
+
+    def saved_test(self, task):
+        return self.conn.execute("""
+            SELECT status, structure_ok, review_ok, review_reason FROM qa.tests WHERE task_id = %s
+            ORDER BY created_at DESC LIMIT 1
+        """, (task,)).fetchone()
+
+    def events(self, task):
+        return [row[0] for row in self.conn.execute(
+            "SELECT concat_ws(' ', type, status) FROM qa.events WHERE task_id = %s ORDER BY seq", (task,))]
+
+    def retry(self, task):
+        db.run("postgres", "UPDATE qa.tasks SET status = 'generating', step = 'generate', reason = NULL, test_id = NULL"
+                           " WHERE id = %s", (task,))
+
+    def step(self, task):
+        db.run("postgres", "UPDATE qa.tasks SET updated_at = '2020-01-01' WHERE id = %s", (task,))
+        item = steps.claim(self.conn)
+        self.assertTrue(item is None or item.task_id == task)
+        if item:
+            worker.explore(self.conn, item, None)
+            self.assert_clean()
+        return item
 
     def set_mode(self, task, mode):
         db.run("postgres", "UPDATE qa.plans SET data = %s WHERE task_id = %s", (Jsonb({"mode": mode}), task))
@@ -128,10 +177,14 @@ class AgentCase(base.ResearchCase):
                 done = self.execute(self.live(mode))
                 self.assertEqual((done["outcome"], done["plan_md"]), (outcome, None))
                 self.assertIn(reason, done["reason"])
+                task = self.conn.execute("SELECT task_id FROM qa.agent_runs WHERE id = %s", (done["id"],)).fetchone()[0]
+                self.assertEqual(self.state(task), ("failed", "research", agent.FAILURES[outcome]))
 
     def test_timeout_leaves_nothing(self):
+        task = self.live("hang", "stage")
         with patch.object(agent, "TIME_LIMIT", 5):
-            done = self.execute(self.live("hang", "stage"))
+            done = self.execute(task)
+        self.assertEqual(self.state(task), ("failed", "research", "agent_timeout"))
         self.assertEqual((done["status"], done["outcome"]), ("finished", "timeout"))
         self.assertIn("предел 5 секунд", done["reason"])
         self.assertEqual(self.saved(done["id"])[4:], (None, None, True))
@@ -159,6 +212,98 @@ class AgentCase(base.ResearchCase):
         self.during(task, stop.set)
         done = self.execute(task, stop=stop)
         self.assertEqual((done["status"], done["outcome"]), ("finished", "interrupted"))
+        self.assertEqual(self.state(task), ("failed", "research", "agent_interrupted"))
+
+    def test_lost_access_cancels_agent(self):
+        login, profile = self.author()
+        task = self.live("hang", "stage", profile)
+        self.during(task, lambda: db.set_state(login, "suspend"))
+        done = self.execute(task)
+        self.assertEqual((done["status"], done["outcome"], done["reason"]), ("cancelled", None, "access_suspended"))
+
+    def test_steps_of_task(self):
+        task = self.live("plan")
+        self.assertEqual(self.step(task).kind, "planner")
+        self.assertEqual(self.state(task), ("generating", "generate", None))
+        self.set_mode(task, "generate")
+        self.assertEqual(self.step(task).kind, "generator")
+        self.assertEqual(self.state(task), ("generating", "verify", None))
+        self.assertIsInstance(self.step(task), steps.Check)
+        self.assertEqual(self.state(task), ("failed", "verify", "test_rejected"))
+        status, structure, review, reason = self.saved_test(task)
+        self.assertEqual((status, structure, review), ("rejected", False, None))
+        self.assertIn("forbidden_modifier, строка 1. Модификатор запрещён.", reason)
+        self.assertEqual(self.conn.execute(
+            "SELECT outcome, test_id, reason FROM qa.agent_runs WHERE task_id = %s AND kind = 'generator'", (task,)
+        ).fetchone(), ("rejected", None, reason))
+
+        self.retry(task)
+        self.assertEqual(self.step(task).input["rejection"], reason)
+        self.assertIsInstance(self.step(task), steps.Check)
+        self.assertEqual(self.state(task), ("generating", "start", None))
+        self.assertEqual(self.saved_test(task), ("verified", True, True, "agent_check"))
+        content, path = self.conn.execute("""
+            SELECT convert_from(x.content, 'UTF8'), x.path FROM qa.tests x JOIN qa.tasks t ON t.test_id = x.id WHERE t.id = %s
+        """, (task,)).fetchone()
+        self.assertEqual((content, path), (f"// # План {reason}\n", f"tests/{task}.generated.users.ts"))
+        self.assertEqual(self.events(task), [
+            "agent_changed waiting", "agent_changed running", "agent_changed finished", "task_changed generating",
+            "agent_changed waiting", "agent_changed running", "test_changed generated", "agent_changed finished",
+            "task_changed generating", "test_changed rejected", "agent_changed finished", "task_changed failed",
+            "agent_changed waiting", "agent_changed running", "test_changed generated", "agent_changed finished",
+            "task_changed generating", "test_changed verified", "task_changed generating",
+        ])
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM qa.model_calls WHERE task_id = %s", (task,)).fetchone())
+
+    def test_failed_file_check(self):
+        task = self.live("plan")
+        self.step(task)
+        self.set_mode(task, "generate")
+        self.step(task)
+        with patch.object(sandbox, "check_file", side_effect=checks.Blocked("сбой")):
+            self.step(task)
+        self.assertEqual(self.state(task), ("failed", "verify", "check_unavailable"))
+        self.assertEqual(self.saved_test(task)[0], "generated")
+        image = sandbox.find_agent_image(self.sha)
+        with self.assertRaisesRegex(checks.Blocked, "завершилась сбоем|не выполнена"):
+            sandbox.check_file("tst_broken", image, "сбой".encode())
+        self.assert_clean()
+        db.run("postgres", "UPDATE qa.tasks SET status = 'generating', reason = NULL WHERE id = %s", (task,))
+        with patch.object(steps.files, "scan", side_effect=steps.files.Refused("unsafe")):
+            self.step(task)
+        self.assertEqual(self.saved_test(task)[3], steps.UNSAFE)
+
+    def test_cancelled_check_changes_nothing(self):
+        task = self.live("plan")
+        self.step(task)
+        self.set_mode(task, "generate")
+        self.step(task)
+        db.run("postgres", "UPDATE qa.tasks SET updated_at = '2020-01-01' WHERE id = %s", (task,))
+        item = steps.claim(self.conn)
+        db.run("postgres", "INSERT INTO qa.cancellations (task_id, actor, reason) VALUES (%s, %s, 'user_cancelled')",
+               (task, Jsonb({"id": self.profile, "display_name": "Автор"})))
+        worker.explore(self.conn, item, None)
+        self.assertEqual((self.state(task), self.saved_test(task)[0]), (("generating", "verify", None), "generated"))
+
+    def test_refused_start_and_changed_environment(self):
+        for change, reason in (("mock", "model_configuration"), ("paid", "paid_operations_stopped"),
+                               ("plan", "agent_failed")):
+            with self.subTest(reason):
+                task = self.live("plan")
+                if change == "mock":
+                    db.run("postgres", "UPDATE qa.tasks SET mode = 'mock' WHERE id = %s", (task,))
+                if change == "plan":
+                    db.run("postgres", "UPDATE qa.tasks SET step = 'generate' WHERE id = %s", (task,))
+                with patch.object(agent, "paid", return_value=change != "paid"):
+                    self.assertIsNone(self.step(task))
+                self.assertEqual(self.state(task)[::2], ("failed", reason))
+        task = self.live("plan")
+        current, url = registry.current(self.conn, "prod")
+        with patch.object(registry, "current", return_value=(current | {"version_no": current["version_no"] + 1}, url)):
+            self.step(task)
+        self.assertEqual(self.state(task), ("planning", "plan", None))
+        self.assertEqual(self.conn.execute("SELECT status FROM qa.plans WHERE task_id = %s", (task,)).fetchone(),
+                         ("superseded",))
 
     def test_recovery(self):
         task = self.live("hang", "stage")
@@ -178,18 +323,19 @@ class AgentCase(base.ResearchCase):
         self.assertEqual(agent.recover(self.conn), [])
         self.assertEqual(self.saved(item.id), ("finished", "interrupted", None, 0, None, None, True))
         self.assert_clean()
+        self.assertEqual(self.state(task), ("failed", "research", "agent_interrupted"))
         with self.assertRaises(agent.Lost):
             agent.renew(self.conn, item)
 
     def test_generator_and_healer(self):
         task = self.live("plan")
-        with self.assertRaisesRegex(checks.Blocked, "нет плана"):
+        with self.assertRaisesRegex(checks.Blocked, "не ожидает"):
             agent.begin(self.conn, task, "generator")
         self.assertEqual(self.execute(task)["plan_md"], "# План")
         self.set_mode(task, "generate")
-        done = self.execute(task, "generator", extra={"rejection": "лишний импорт"})
-        self.assertEqual((done["outcome"], done["test"]), ("done", "// # План лишний импорт\n"))
-        self.assertRegex(done["test_path"], r"^tests/tst_[0-9a-f]{24}\.generated\.users\.ts$")
+        done = self.execute(task, "generator")
+        self.assertEqual((done["outcome"], done["test"]), ("done", "// # План test.skip\n"))
+        self.assertEqual(done["test_path"], f"tests/{task}.generated.users.ts")
 
         run_id = self.finished_run(task)
         for run, extra, reason in ((None, {}, "только для healer"), (run_id, {}, "описание ошибки"),

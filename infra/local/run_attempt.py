@@ -45,8 +45,7 @@ def load_input(path: Path | None) -> dict:
         if path.stat().st_size > 65536:
             raise ValueError
         data = json.loads(path.read_bytes())
-        if not isinstance(data, dict) or not set(data) <= {"error", "rejection"} \
-                or not all(isinstance(value, str) for value in data.values()):
+        if not isinstance(data, dict) or set(data) != {"error"} or not isinstance(data["error"], str):
             raise ValueError
         return data
     except (OSError, ValueError, RecursionError):
@@ -83,7 +82,7 @@ def main() -> int:
     step.add_argument("kind", choices=agent.KINDS)
     step.add_argument("--task", required=True)
     step.add_argument("--run", help="запуск с ошибкой теста, только для healer")
-    step.add_argument("--input", type=Path, help="файл JSON: error для healer, rejection для generator")
+    step.add_argument("--input", type=Path, help="файл JSON с полем error, только для healer")
     for environment in sandbox.ENVIRONMENTS:
         command = commands.add_parser(environment, allow_abbrev=False, help="выполнить одну попытку")
         command.add_argument("--test-sha", required=True)

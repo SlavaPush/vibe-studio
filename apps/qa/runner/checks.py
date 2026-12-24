@@ -23,6 +23,7 @@ WAKE_INTERVAL = 1
 RESULTS_MB = 64
 ARTIFACTS_MB = 256
 REPORT_LIMIT = files.LIMITS["report"]
+MESSAGE_LIMIT = 128 * 1024
 ORDER = ("stale", "blocked", "failed")
 
 
@@ -144,16 +145,18 @@ def step_titles(steps):
 
 def failure_details(result, notes):
     error = result.get("error") or next(iter(items(result.get("errors", []))), {})
-    message = clean(text(error.get("message", "")), 2000)
+    message = clean(text(error.get("message", "")), MESSAGE_LIMIT)
     details = {}
     for field, label in (("expected", "Expected"), ("actual", "Received|Actual")):
-        match = re.search(rf"^(?:{label})(?: string| pattern| substring)?:[ \t]*(.+)$", message, re.M)
+        match = re.search(rf"^(?:{label})(?: string| pattern| substring| length)?:[ \t]*(.+)$", message, re.M)
         value = error.get(field, notes.get(field, match[1] if match else None))
         if value is not None:
             details[field] = clean(value)
-    if result["status"] == "timedOut" or "Locator:" in message or "TimeoutError:" in message:
+    missing = "element(s) not found" in message
+    if result["status"] == "timedOut" or missing or "TimeoutError:" in message or "strict mode violation" in message \
+            or "Locator:" in message and "expect(" not in message:
         details["category"] = "test"
-        if "element(s) not found" in message:
+        if missing:
             details["actual"] = "Элемент не найден."
     elif "expect(" in message or "assertion_id" in notes or "assertion_id" in error:
         details["category"] = "assertion"
