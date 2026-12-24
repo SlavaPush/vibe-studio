@@ -214,6 +214,13 @@ class AgentCase(base.ResearchCase):
         self.assertEqual((done["status"], done["outcome"]), ("finished", "interrupted"))
         self.assertEqual(self.state(task), ("failed", "research", "agent_interrupted"))
 
+    def test_lost_access_cancels_agent(self):
+        login, profile = self.author()
+        task = self.live("hang", "stage", profile)
+        self.during(task, lambda: db.set_state(login, "suspend"))
+        done = self.execute(task)
+        self.assertEqual((done["status"], done["outcome"], done["reason"]), ("cancelled", None, "access_suspended"))
+
     def test_steps_of_task(self):
         task = self.live("plan")
         self.assertEqual(self.step(task).kind, "planner")
