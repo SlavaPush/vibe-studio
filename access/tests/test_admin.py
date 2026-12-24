@@ -282,7 +282,7 @@ class ListAndLog(AdminCase):
         test_login, test_id = create_test_record("stage")
         run("registry_owner", "UPDATE access.accounts SET created_at = '2025-06-01 08:00:00+00' WHERE id = %s", (first_id,))
         expected = []
-        for number, role in enumerate(("chat_stage", "chat_prod", "factory", "qa_api"), 1):
+        for number, role in enumerate(("chat_stage", "chat_prod", "factory"), 1):
             for at in (f"2026-01-01 10:0{number}:0{number}+00", "2025-12-31 09:00:00+00"):
                 last = last_event_id()
                 finish(role, first_id, 1, True)
@@ -291,19 +291,19 @@ class ListAndLog(AdminCase):
         last = last_event_id()
         finish("factory", first_id, 1, False)
         set_event_time(last, "2027-01-01 00:00:00+00")
-        finish("qa_api", second_id, 1, False)
+        finish("factory", second_id, 1, False)
         finish("chat_stage", test_id, 1, True)
         registry.set_state(second, "suspend")
         done = self.admin("list")
         self.assertEqual(done.stdout.splitlines()[0].split(), [
-            "логин", "имя", "состояние", "создана", "chat", "stage", "chat", "prod", "factory", "qa",
+            "логин", "имя", "состояние", "создана", "chat", "stage", "chat", "prod", "factory",
         ])
         listed = {row[0]: row for row in rows_of(done.stdout)}
         self.assertNotIn(test_login, listed)
         self.assertEqual(list(listed), sorted(listed))
         self.assertEqual(listed[first], [first, "Первый", "active", "2025-06-01 08:00:00", *expected])
         self.assertEqual(listed[second][1:3], [second, "suspended"])
-        self.assertEqual(listed[second][4:], ["—"] * 4)
+        self.assertEqual(listed[second][4:], ["—"] * 3)
 
     def test_log(self):
         login, participant = registry.create_participant()
@@ -327,7 +327,7 @@ class ListAndLog(AdminCase):
         self.assertEqual(rows_of(self.admin("log", test_login).stdout), [])
         self.assertEqual(
             [row[4:6] for row in rows_of(self.admin("log", test_login, "--tests").stdout)],
-            [["login", test_login], ["create", test_login]],
+            [["login", test_login]],
         )
         latest = rows_of(self.admin("log", "--tests", "--limit", "1").stdout)
         self.assertEqual([int(row[0]) for row in latest], [last_event_id()])
@@ -347,7 +347,7 @@ class Paid(AdminCase):
         self.assertIn("остановлены", self.admin("paid", "stop").stderr)
         self.assertIn("уже были остановлены", self.admin("paid", "stop").stderr)
         self.assertEqual(self.admin("paid").stdout, "Платные операции остановлены.\n")
-        self.assertEqual(run("qa_runner", "SELECT access.paid_operations_allowed()"), [(False,)])
+        self.assertEqual(run("factory", "SELECT access.paid_operations_allowed()"), [(False,)])
         self.assertIn("разрешены", self.admin("paid", "allow").stderr)
         self.admin("paid", "pause", code=2)
         self.assertEqual(
@@ -534,7 +534,7 @@ class Connection(AdminCase):
         self.assertIn("База: внешняя, TLS с проверкой сертификата", done.stderr)
 
     def test_other_role(self):
-        for role in ("chat_stage", "qa_runner"):
+        for role in ("chat_stage", "factory"):
             with self.subTest(role):
                 url = f"postgresql://{role}:{PASSWORDS[role]}@127.0.0.1:{registry.STAND['port']}/vibe"
                 done = self.admin("paid", url=url, code=8)
@@ -575,7 +575,7 @@ class Connection(AdminCase):
             "host=localhost user=chat_stage",
             "host=localhost user=registry_admin_x",
             "host=localhost user=registry_admin.abcdef",
-            "host=pooler.example.test user=qa_runner.abcdef",
+            "host=pooler.example.test user=factory.abcdef",
             "host=pooler.example.test user=registry_admin.",
             "host=pooler.example.test user=registry_admin.abc.def",
             "host=pooler.example.test user=registry_admin.ABC",

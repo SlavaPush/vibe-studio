@@ -15,7 +15,7 @@ import { ConfirmButton, DecisionMessage, StaleConfirmation, useConfirmation } fr
 import { AuthorTime, RecordedDecision, ReleaseOrigin } from '@/components/factory/DecisionHistory'
 import { Icon } from '@/components/factory/Icon'
 import { MergeQueueSummary } from '@/components/factory/MergeQueue'
-import { confirmedSha, focusWhenUnavailable, qaBuildUrl, stageHolder, stageReleasing, taskUrl, verifiedSha } from '@/lib/factory-state'
+import { confirmedSha, focusWhenUnavailable, stageHolder, stageReleasing, taskUrl, verifiedSha } from '@/lib/factory-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -104,39 +104,6 @@ function verifyText(verify: VerifyResult, sha: string): string {
   }
   const fault = verify.fault ? 'управляемый сбой FACTORY_VERIFY_FAULT; ' : ''
   return `не пройдена: ${fault}${verify.error ?? 'нет данных'}`
-}
-
-function unconfirmedReason(release: ReleaseCandidate): string {
-  if (release.verify?.ok) return 'Сервис отвечает, но совпадение сборки с этим commit не подтверждено.'
-  if (release.verify) return 'Проверка после деплоя не подтвердила эту версию.'
-  if (release.status === 'superseded') return `Отдельно не публиковался: вошёл в ${release.superseded_by ?? 'новый выпуск'}.`
-  if (release.status === 'revoked') return 'Кандидат отозван до деплоя.'
-  if (!release.deploy) return 'Деплоя этой версии не было.'
-  return 'Версия ещё не подтверждена проверкой после деплоя.'
-}
-
-export function QaBuildLink({ sha, label = 'Проверки этой сборки' }: { sha: string; label?: string }) {
-  const href = qaBuildUrl(sha)
-  if (!href) return <span className="text-muted-foreground">Полный SHA неизвестен.</span>
-  return (
-    <a className="tap-target underline" href={href} title={sha}>
-      {label} <code>{sha.slice(0, 7)}</code>
-    </a>
-  )
-}
-
-function QaChecks({ release }: { release: ReleaseCandidate }) {
-  const sha = confirmedSha(release)
-  const restored = release.rollback ? verifiedSha(release.rollback.verify, release.rollback.target_sha) : null
-  return (
-    <>
-      <dt className="text-muted-foreground">Проверки в QA Studio</dt>
-      <dd className="grid gap-1">
-        {sha ? <QaBuildLink sha={sha} /> : <span className="text-muted-foreground">Ссылки нет. {unconfirmedReason(release)}</span>}
-        {restored && <QaBuildLink sha={restored} label="Версия после отката" />}
-      </dd>
-    </>
-  )
 }
 
 function stageLabel(release: ReleaseCandidate): string | null {
@@ -315,7 +282,6 @@ function ReleaseItem({
           </>
         )}
         <Composition release={release} releases={releases} tasks={tasks} onOpenTask={onOpenTask} />
-        <QaChecks release={release} />
         {release.deploy && (
           <>
             <dt className="text-muted-foreground">Деплой Render</dt>
@@ -715,9 +681,7 @@ export function ReleaseSummary({ releases, tasks, queue, updatedAt, mergeQueue =
       {published && (
         <div className="external">
           Опубликовано сейчас <code title={published.commit_sha}>{published.commit_sha.slice(0, 7)}</code>
-          {confirmedSha(published)
-            ? <QaBuildLink sha={published.commit_sha} label="Проверки в QA Studio" />
-            : published.verify && <span>Сборка не подтверждена проверкой</span>}
+          {published.verify && !confirmedSha(published) && <span>Сборка не подтверждена проверкой</span>}
         </div>
       )}
       <MergeQueueSummary queue={mergeQueue} tasks={tasks} updatedAt={updatedAt} />

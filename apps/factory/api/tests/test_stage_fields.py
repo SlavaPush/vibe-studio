@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 from test_contract import examples_of
 from test_release_queue import admit, published, q  # noqa: F401
-from test_stage_queue import QA, factory, freed_once, local, new_release, requests  # noqa: F401
+from test_stage_queue import OtherRelease, factory, freed_once, local, new_release, requests  # noqa: F401
 
 from app import schemas
 from app.schemas import ReleaseKind
@@ -37,8 +37,8 @@ def test_candidate_without_request_has_null_stage_fields(q):
 
 
 def test_stage_fields_follow_waiting_held_and_released(q):
-    qa = QA(q, "run")
-    assert qa.take() is True
+    holder = OtherRelease(q, "release")
+    assert holder.take() is True
     release, sha = new_release(q)
     worker = q.worker()
     q.settle(worker)
@@ -47,9 +47,9 @@ def test_stage_fields_follow_waiting_held_and_released(q):
     assert waiting["stage_state"] == "waiting"
     assert waiting["stage_initiator"] == "Vibe Factory"
     assert waiting["stage_wait"].startswith("stage удерживает обращение №")
-    assert f"run {qa.object_id}, Мария" in waiting["stage_wait"]
+    assert f"release {holder.object_id}, Мария" in waiting["stage_wait"]
     assert api(q, release.id)["status"] == "pending" and api(q, release.id)["blocked_reason"] is None
-    qa.release()
+    holder.release()
     q.settle(worker)
     assert stage(q, release.id) == {"stage_state": "held", "stage_wait": None, "stage_initiator": "Vibe Factory"}
     assert api(q, release.id)["status"] == "deploying"
@@ -88,14 +88,14 @@ def test_manual_rollback_initiator_matches_decision_author(q):
 
 def test_lost_release_of_orphan_keeps_stale_wait_until_next_release_finishes(q):
     registry = q.factory.registry
-    qa = QA(q, "run")
-    assert qa.take() is True
+    holder = OtherRelease(q, "release")
+    assert holder.take() is True
     orphan, _ = new_release(q)
     worker = q.worker()
     q.settle(worker)
     assert stage(q, orphan.id)["stage_state"] == "waiting"
     follower, sha = new_release(q, "export const a = 2\n")
-    qa.release()
+    holder.release()
     registry.lose.add("release_stage")
     q.settle(worker)
     registry.lose.clear()
@@ -117,14 +117,14 @@ def test_lost_release_of_orphan_keeps_stale_wait_until_next_release_finishes(q):
 
 
 def test_stage_fields_need_session_and_are_same_for_every_participant(q):
-    qa = QA(q, "run")
-    assert qa.take() is True
+    holder = OtherRelease(q, "release")
+    assert holder.take() is True
     release, _ = new_release(q)
     q.settle(q.worker())
     other, _ = q.factory.login("Пётр", app=q.app)
     assert stage(q, release.id, other) == stage(q, release.id)
     assert q.factory.client(q.app).get("/api/releases").status_code == 401
-    qa.release()
+    holder.release()
 
 
 def test_contract_examples_show_stage_fields():

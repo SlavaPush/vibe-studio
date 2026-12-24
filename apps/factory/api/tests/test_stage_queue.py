@@ -147,27 +147,22 @@ def admin_register_refused(q, sha: str) -> str:
     return refused.value.sqlstate
 
 
-class QA:
+class OtherRelease:
     def __init__(self, q, kind: str) -> None:
         self.stand = stand_of(q)
         self.kind = kind
-        self.object_id = f"{'run' if kind == 'run' else 'tsk'}_{secrets.token_hex(6)}"
+        self.object_id = f"rel_{secrets.token_hex(6)}"
         self.number = None
 
     def take(self) -> bool:
-        if self.kind == "run":
-            return self.stand.run("qa_runner", "SELECT environments.take_stage(%s, 'Мария')", (self.object_id,))[0][0]
         if self.number is None:
             self.number = self.stand.run(
-                "qa_runner", "SELECT environments.request_research(%s, 'Мария')", (self.object_id,)
+                "factory", "SELECT environments.request_factory_stage(%s, %s, 'Мария')", (self.kind, self.object_id)
             )[0][0]
-        return self.stand.run("qa_runner", "SELECT environments.take_research(%s)", (self.number,))[0][0]
+        return self.stand.run("factory", "SELECT environments.take_factory_stage(%s)", (self.number,))[0][0]
 
     def release(self) -> None:
-        if self.kind == "run":
-            self.stand.run("qa_runner", "SELECT environments.release_stage(%s)", (self.object_id,))
-        else:
-            self.stand.run("qa_runner", "SELECT environments.release_research(%s)", (self.number,))
+        self.stand.run("factory", "SELECT environments.release_factory_stage(%s)", (self.number,))
 
 
 def new_release(q, content: str = "export const a = 1\n", base: str | None = None):
@@ -231,16 +226,16 @@ def test_release_holds_stage_from_request_to_registration(q):
     assert requests(q, release.id)[0]["initiator"] == "Vibe Factory"
     assert local(q, release.id)["stage_initiator"] == "Vibe Factory"
     assert admin_register_refused(q, sha) == "55006"
-    qa = QA(q, "run")
-    assert qa.take() is False
+    other = OtherRelease(q, "release")
+    assert other.take() is False
     q.render.set("dep-2", "live")
     q.settle(worker)
     assert q.release(release.id).status == "released"
     freed_once(q, release.id, [("release", sha)])
     assert current_stage(q) == (sha, release.id)
     assert local(q, release.id)["stage_request"] == number
-    assert qa.take() is True
-    qa.release()
+    assert other.take() is True
+    other.release()
     q.settle(q.worker())
     assert posted(q) == ["/deploys"]
     assert versions(q, release.id) == [("release", sha)]
@@ -272,7 +267,7 @@ def test_auto_rollback_uses_release_request_until_rollback_is_checked(q):
     worker, release, sha = failed_verification(q)
     assert q.release(release.id).status == "rolling_back"
     held_only(q, release.id)
-    assert QA(q, "run").take() is False
+    assert OtherRelease(q, "release").take() is False
     q.settle(q.worker())
     held_only(q, release.id)
     q.render.set("dep-3", "live")
@@ -284,10 +279,10 @@ def test_auto_rollback_uses_release_request_until_rollback_is_checked(q):
     assert q.factory.registry.locked == []
 
 
-@pytest.mark.parametrize("kind", ["run", "research"])
-def test_release_waits_for_qa_holder_without_render_request(q, kind):
-    qa = QA(q, kind)
-    assert qa.take() is True
+@pytest.mark.parametrize("kind", ["release", "rollback"])
+def test_release_waits_for_other_holder_without_render_request(q, kind):
+    other = OtherRelease(q, kind)
+    assert other.take() is True
     release, sha = new_release(q)
     worker = q.worker()
     q.settle(worker)
@@ -296,12 +291,12 @@ def test_release_waits_for_qa_holder_without_render_request(q, kind):
     assert posted(q) == []
     stage = local(q, release.id)
     assert stage["stage_state"] == "waiting"
-    assert "stage удерживает обращение" in stage["stage_wait"] and qa.object_id in stage["stage_wait"]
+    assert "stage удерживает обращение" in stage["stage_wait"] and other.object_id in stage["stage_wait"]
     q.settle(q.worker())
     assert local(q, release.id)["stage_request"] == stage["stage_request"]
     assert len(requests(q, release.id)) == 1
     assert q.task(release.task_id).status == "awaiting_release"
-    qa.release()
+    other.release()
     q.settle(worker)
     assert q.release(release.id).status == "deploying"
     assert held_only(q, release.id) == stage["stage_request"]
@@ -312,23 +307,23 @@ def test_release_waits_for_qa_holder_without_render_request(q, kind):
     assert posted(q) == ["/deploys"]
 
 
-@pytest.mark.parametrize("kind", ["run", "research"])
-def test_qa_request_waits_for_release_until_registration(q, kind):
+@pytest.mark.parametrize("kind", ["release", "rollback"])
+def test_other_request_waits_for_release_until_registration(q, kind):
     release, sha = new_release(q)
     worker = q.worker()
     q.settle(worker)
-    qa = QA(q, kind)
-    assert qa.take() is False
+    other = OtherRelease(q, kind)
+    assert other.take() is False
     q.render.set("dep-2", "live")
-    assert qa.take() is False
+    assert other.take() is False
     q.settle(worker)
     freed_once(q, release.id, [("release", sha)])
-    assert qa.take() is True
+    assert other.take() is True
     second, _ = new_release(q, "export const a = 2\n", sha)
     q.settle(worker)
     assert q.release(second.id).status == "pending"
     assert "stage удерживает обращение" in local(q, second.id)["stage_wait"]
-    qa.release()
+    other.release()
     q.settle(worker)
     assert q.release(second.id).status == "deploying"
 
@@ -349,11 +344,11 @@ def test_unknown_deploy_answer_keeps_stage_and_is_not_repeated(q, kind):
     assert current.status == "deploying" and "не установлен" in current.blocked_reason
     assert len(q.render.posts()) == 1
     held_only(q, release.id)
-    qa = QA(q, "run")
-    assert qa.take() is False
     assert admin_register_refused(q, sha) == "55006"
+    other = OtherRelease(q, "release")
+    assert other.take() is False
     q.settle(q.worker())
-    assert qa.take() is False
+    assert other.take() is False
     assert len(q.render.posts()) == 1
     assert versions(q, release.id) == []
 
@@ -412,7 +407,7 @@ def test_lost_answer_not_found_is_released_after_resume_without_second_deploy(q)
     freed_once(q, release.id, [])
     q.settle(q.worker())
     assert len(q.render.posts()) == 1
-    assert QA(q, "run").take() is True
+    assert OtherRelease(q, "release").take() is True
 
 
 @pytest.mark.parametrize("found", [True, False])
@@ -439,7 +434,7 @@ def test_lost_rollback_answer_keeps_release_request(q, found):
         ]
         q.settle(q.worker())
         held_only(q, release.id)
-        assert QA(q, "research").take() is False
+        assert OtherRelease(q, "rollback").take() is False
         assert q.decide(release.id, "resume_releases", "resume-rollback").status_code == 200
         held_only(q, release.id)
         q.settle(q.current)
@@ -487,8 +482,8 @@ def test_interrupted_request_is_freed_when_candidate_is_not_continued(q, point, 
     [orphan] = requests(q, release.id)
     assert orphan["state"] == ("waiting" if name == "request" else "held")
     assert local(q, release.id)["stage_request"] == (None if name == "request" else orphan["request_no"])
-    qa = QA(q, "run")
-    assert qa.take() is False
+    other = OtherRelease(q, "release")
+    assert other.take() is False
     if fate == "newer":
         follower, _ = new_release(q, "export const a = 3\n", base)
     elif fate == "halted":
@@ -502,11 +497,11 @@ def test_interrupted_request_is_freed_when_candidate_is_not_continued(q, point, 
     assert [row["state"] for row in requests(q, release.id)] == ["released"]
     assert local(q, release.id)["stage_state"] == "released"
     assert posted(q) == deploys
-    assert qa.take() is True
+    assert other.take() is True
     if follower is not None:
         assert q.release(follower.id).status == "pending"
-        assert qa.object_id in local(q, follower.id)["stage_wait"]
-    qa.release()
+        assert other.object_id in local(q, follower.id)["stage_wait"]
+    other.release()
     q.settle(q.worker())
     if follower is not None:
         assert q.release(follower.id).status == "deploying"
@@ -597,7 +592,7 @@ def test_restart_after_result_registers_then_releases_once(q, boundary):
     assert q.release(release.id).status == "released"
     held_only(q, release.id)
     assert versions(q, release.id) == ([] if boundary == "register_before" else [("release", sha)])
-    assert QA(q, "run").take() is False
+    assert OtherRelease(q, "release").take() is False
     q.settle(q.worker())
     freed_once(q, release.id, [("release", sha)])
     assert posted(q) == ["/deploys"]
@@ -636,9 +631,9 @@ def test_release_repeat_is_safe_and_stale_number_does_not_free_new_request(q):
 @pytest.mark.parametrize("step", ["request_stage", "take_stage", "stage_queue"])
 def test_unavailable_registry_before_access_does_not_start_deploy(q, step):
     registry = q.factory.registry
-    qa = QA(q, "run")
+    other = OtherRelease(q, "release")
     if step == "stage_queue":
-        assert qa.take() is True
+        assert other.take() is True
     release, sha = new_release(q)
     registry.down.add(step)
     q.settle(q.worker())
@@ -649,7 +644,7 @@ def test_unavailable_registry_before_access_does_not_start_deploy(q, step):
     assert "Реестр сред недоступен" in local(q, release.id)["stage_wait"]
     registry.down.clear()
     if step == "stage_queue":
-        qa.release()
+        other.release()
     worker = q.worker()
     q.settle(worker)
     held_only(q, release.id)
@@ -673,7 +668,7 @@ def test_unavailable_registry_after_result_keeps_stage_held(q, step):
     held_only(q, release.id)
     assert "Реестр сред недоступен" in local(q, release.id)["stage_wait"]
     assert versions(q, release.id) == ([] if step == "register_stage" else [("release", sha)])
-    assert QA(q, "research").take() is False
+    assert OtherRelease(q, "rollback").take() is False
     registry.down.clear()
     q.settle(q.worker())
     freed_once(q, release.id, [("release", sha)])

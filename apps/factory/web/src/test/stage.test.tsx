@@ -14,7 +14,7 @@ const pending = releases.find((release) => release.status === 'pending') as Rele
 const freeQueue: ReleaseQueueState = { ...releaseQueue, release_blocked_by: null, blocked_reason: null }
 const direct: Run = (operation) => operation()
 const NOW = '2026-12-21T12:00:00Z'
-const WAIT = 'stage удерживает обращение №42 (run run_5c1d2e3f4a5b, Мария): деплой не начат.'
+const WAIT = 'stage удерживает обращение №42 (rollback rel_5, Мария): деплой не начат.'
 const RELEASING = 'Реестр сред недоступен, шаг «освобождение доступа» не выполнен: доступ к stage удерживается.'
 const REGISTERING = 'Реестр сред недоступен, шаг «регистрация версии» не выполнен: доступ к stage удерживается.'
 
@@ -100,7 +100,7 @@ describe('кто держит stage в сводке очереди выпуск�
 })
 
 describe('исправность сервиса и точный SHA', () => {
-  it('подтверждённая версия: проверка пройдена и есть ссылка', () => {
+  it('подтверждённая версия: проверка пройдена', () => {
     renderReleases([published])
     expect(verifyCell(published.id)).toHaveTextContent('пройдена (попыток: 2)')
   })
@@ -126,7 +126,6 @@ describe('исправность сервиса и точный SHA', () => {
   it('сводка не обещает проверенную сборку без подтверждения', () => {
     summary([{ ...published, verify: { ...published.verify!, version: 'ffffff0' } }])
     expect(within(aside()).getByText('Сборка не подтверждена проверкой')).toBeInTheDocument()
-    expect(within(aside()).queryByRole('link', { name: /Проверки в QA Studio/ })).not.toBeInTheDocument()
   })
 })
 
@@ -200,7 +199,7 @@ describe('периодическое перечитывание выпусков
     fireEvent.click(screen.getByRole('button', { name: /^Профиль,/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Выйти' }))
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Выйти' }))
-    await screen.findByRole('heading', { name: 'Вход в Vibe Studio' })
+    await screen.findByRole('heading', { name: 'Вход в Vibe Factory' })
     const before = api.count('GET /api/releases')
     await tick()
     await tick()

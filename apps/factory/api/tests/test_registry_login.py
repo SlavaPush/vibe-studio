@@ -100,34 +100,34 @@ def test_parallel_first_logins_give_one_profile(access):
     assert results == [(200, profiles[0]["id"], 200)] * 4
 
 
-def test_session_of_other_panel_opens_factory(database_url, tmp_path, registry_stand):
+def test_session_opened_in_registry_works_in_factory(database_url, tmp_path, registry_stand):
     stand = registry_stand.stand
     factory = Factory(database_url, tmp_path, registry=Registry(registry_stand.url), admin=PgAdmin(stand))
     try:
         _, account_id = factory.admin.create(display_name="Мария")
-        stand.run("qa_api", "SELECT access.session_open(%s, %s, 1, NULL)", (token_hash("from-qa"), account_id))
-        client = factory.client(cookies={COOKIE: "from-qa"})
+        stand.run("factory", "SELECT access.session_open(%s, %s, 1, NULL)", (token_hash("from-registry"), account_id))
+        client = factory.client(cookies={COOKIE: "from-registry"})
         me = client.get("/api/me").json()
         assert me["display_name"] == "Мария"
         assert factory.post_task(client).json()["owner_id"] == me["id"]
         assert client.delete("/api/factory-session").status_code == 204
-        assert stand.run("qa_api", "SELECT * FROM access.session_status(%s)", (token_hash("from-qa"),)) == []
+        assert stand.run("factory", "SELECT * FROM access.session_status(%s)", (token_hash("from-registry"),)) == []
     finally:
         factory.close()
 
 
-def test_failures_in_qa_spend_factory_limit(database_url, tmp_path, registry_stand):
+def test_failures_in_registry_spend_factory_limit(database_url, tmp_path, registry_stand):
     stand = registry_stand.stand
     factory = Factory(database_url, tmp_path, registry=Registry(registry_stand.url), admin=PgAdmin(stand))
 
-    def begin_in_qa(login):
+    def begin_in_registry(login):
         return stand.run(
-            "qa_api", "SELECT * FROM access.login_begin(%s, %s)",
+            "factory", "SELECT * FROM access.login_begin(%s, %s)",
             (token_hash("192.0.2.7"), token_hash(f"192.0.2.7\n{login}")),
         )[0]
 
-    def fail_in_qa(login):
-        stand.run("qa_api", "SELECT access.login_end(%s, 'denied')", (begin_in_qa(login)[0],))
+    def fail_in_registry(login):
+        stand.run("factory", "SELECT access.login_end(%s, 'denied')", (begin_in_registry(login)[0],))
 
     try:
         client = factory.client(factory.new_app(trust_proxy_headers=True, proxy_hops=1))
@@ -139,13 +139,13 @@ def test_failures_in_qa_spend_factory_limit(database_url, tmp_path, registry_sta
 
         login, _ = factory.admin.create()
         for _ in range(4):
-            fail_in_qa(login)
+            fail_in_registry(login)
         assert attempt(f" {login.upper()} ", "wrong-password") == 401
         assert attempt(login) == 429
-        assert begin_in_qa(login)[0] is None
+        assert begin_in_registry(login)[0] is None
         assert attempt(login, forwarded="192.0.2.8") == 200
         for _ in range(25):
-            fail_in_qa(new_login())
+            fail_in_registry(new_login())
         assert attempt(factory.admin.create()[0]) == 429
         assert attempt(factory.admin.create()[0], forwarded="192.0.2.7, 192.0.2.8") == 200
     finally:

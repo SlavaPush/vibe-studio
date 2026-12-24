@@ -42,8 +42,6 @@
         "required_status_checks": [
           { "context": "factory-api", "integration_id": 15368 },
           { "context": "factory-web", "integration_id": 15368 },
-          { "context": "qa-api", "integration_id": 15368 },
-          { "context": "qa-web", "integration_id": 15368 },
           { "context": "access", "integration_id": 15368 }
         ]
       }

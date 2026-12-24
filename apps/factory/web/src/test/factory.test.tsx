@@ -203,7 +203,6 @@ describe('TaskCard: PR задачи', () => {
     const { rerender } = renderCard(maria, server)
     expect(screen.getByText('Агент одобрил изменения')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Нужно решение владельца' })).toBeInTheDocument()
-    expect(screen.getByText('Нет данных о проверке этой сборки.')).toBeInTheDocument()
     rerender({ ...server, head_sha: 'c'.repeat(40), version: server.version + 1 })
     expect(screen.queryByText('Агент одобрил изменения')).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Нужно решение владельца' })).not.toBeInTheDocument()

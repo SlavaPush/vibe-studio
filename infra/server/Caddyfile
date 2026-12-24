@@ -16,17 +16,7 @@ https://{$VIBE_DOMAIN} {
 		}
 	}
 	redir / /factory/
-	redir /qa /qa/
 	redir /factory /factory/
-	handle_path /qa/* {
-		handle /api/* {
-			reverse_proxy 127.0.0.1:8003
-		}
-		handle {
-			root * /opt/vibe/vibe-studio/apps/qa/web/dist
-			file_server
-		}
-	}
 	handle_path /factory/* {
 		reverse_proxy 127.0.0.1:8001
 	}

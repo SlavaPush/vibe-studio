@@ -6,7 +6,6 @@ import App from '@/App'
 import { MergeQueueSummary } from '@/components/factory/MergeQueue'
 import { ReleaseQueue, ReleaseSummary } from '@/components/factory/ReleaseQueue'
 import { TaskCard } from '@/components/factory/TaskCard'
-import { qaBuildUrl } from '@/lib/factory-state'
 import { mergeQueue, participants, releaseQueue, releases, tasks } from '@/mocks/data'
 import {
   FakeEventSource,
@@ -27,7 +26,6 @@ const pending = releases.find((release) => release.status === 'pending') as Rele
 const freeQueue: ReleaseQueueState = { ...releaseQueue, release_blocked_by: null, blocked_reason: null }
 const direct: Run = (operation) => operation()
 const NOW = '2026-12-21T12:00:00Z'
-const FULL = published.commit_sha
 
 const ownQueue: MergeQueueState = {
   slot_task_id: awaiting.id,
@@ -124,42 +122,12 @@ describe('состав версии', () => {
     fireEvent.click(within(list).getByRole('button', { name: awaiting.title }))
     expect(onOpenTask).toHaveBeenCalledWith(awaiting.id)
     expect(within(item('rel_5')).queryByText('Состав версии')).not.toBeInTheDocument()
-    expect(item('rel_5')).toHaveTextContent('Ссылки нет. Отдельно не публиковался: вошёл в rel_6.')
+    expect(within(item('rel_5')).getByText('В составе').nextElementSibling).toHaveTextContent('rel_6')
   })
 })
 
-const UNCONFIRMED = 'Ссылки нет. Сервис отвечает, но совпадение сборки с этим commit не подтверждено.'
-
-const qaCell = (id: string) => within(item(id)).getByText('Проверки в QA Studio').nextElementSibling as HTMLElement
-
-describe('ссылки в QA Studio по SHA', () => {
-  it('формирует ссылку только для полного SHA', () => {
-    expect(qaBuildUrl(FULL)).toBe(`/qa/#/?sha=${FULL}`)
-    expect(qaBuildUrl(FULL.slice(0, 7))).toBeNull()
-    expect(qaBuildUrl(FULL.toUpperCase())).toBeNull()
-  })
-
-  it('выпуск с подтверждённой проверкой ведёт к проверкам этой сборки', () => {
-    renderReleases([published])
-    const link = within(qaCell(published.id)).getByRole('link', { name: 'Проверки этой сборки a1b2c3d' })
-    expect(link).toHaveAttribute('href', `/qa/#/?sha=${FULL}`)
-    expect(link).toHaveAttribute('title', FULL)
-  })
-
-  it.each([
-    ['кандидат ждёт деплоя', pending, 'Ссылки нет. Деплоя этой версии не было.'],
-    ['проверка не пройдена', { ...published, verify: { ...published.verify!, ok: false } }, 'Ссылки нет. Проверка после деплоя не подтвердила эту версию.'],
-    ['проверка другой версии', { ...published, verify: { ...published.verify!, expected_sha: pending.commit_sha } }, UNCONFIRMED],
-    ['деплой идёт', { ...pending, status: 'deploying' as const, deploy: published.deploy }, 'Ссылки нет. Версия ещё не подтверждена проверкой после деплоя.'],
-    ['кандидат отозван', { ...pending, status: 'revoked' as const }, 'Ссылки нет. Кандидат отозван до деплоя.'],
-  ])('без подтверждённого SHA ссылки нет и причина названа: %s', (_name, release, text) => {
-    renderReleases([release])
-    const cell = qaCell(release.id)
-    expect(within(cell).queryByRole('link')).not.toBeInTheDocument()
-    expect(cell).toHaveTextContent(text)
-  })
-
-  it('после проверенного автоматического отката ведёт к восстановленной версии', () => {
+describe('подтверждение опубликованной версии', () => {
+  it('после автоматического отката показывает результат проверки восстановленной версии', () => {
     const target = pending.commit_sha
     const failed: ReleaseCandidate = {
       ...published,
@@ -174,19 +142,19 @@ describe('ссылки в QA Studio по SHA', () => {
       },
     }
     renderReleases([failed])
-    const cell = qaCell('rel_9')
-    expect(cell).toHaveTextContent('Ссылки нет. Проверка после деплоя не подтвердила эту версию.')
-    expect(within(cell).getByRole('link', { name: `Версия после отката ${target.slice(0, 7)}` }))
-      .toHaveAttribute('href', `/qa/#/?sha=${target}`)
+    const own = within(item('rel_9'))
+    expect(own.getByText('Проверка после деплоя').nextElementSibling).toHaveTextContent('не пройдена')
+    expect(own.getByText('Состояние отката').nextElementSibling)
+      .toHaveTextContent(`к ${target.slice(0, 7)}, Render: live, проверка пройдена`)
   })
 
-  it('сводка очереди выпусков ведёт к проверкам опубликованной версии только при подтверждении', () => {
+  it('сводка очереди выпусков предупреждает, только если опубликованная версия не подтверждена', () => {
     const view = render(<ReleaseSummary releases={[published]} tasks={tasks} queue={freeQueue} updatedAt={NOW} />)
     const aside = screen.getByRole('complementary', { name: 'Очередь выпусков на stage' })
-    expect(within(aside).getByRole('link', { name: 'Проверки в QA Studio a1b2c3d' })).toHaveAttribute('href', `/qa/#/?sha=${FULL}`)
+    expect(within(aside).queryByText('Сборка не подтверждена проверкой')).not.toBeInTheDocument()
     const unconfirmed = { ...published, verify: { ...published.verify!, expected_sha: pending.commit_sha } }
     view.rerender(<ReleaseSummary releases={[unconfirmed]} tasks={tasks} queue={freeQueue} updatedAt={NOW} />)
-    expect(within(aside).queryByRole('link', { name: /Проверки в QA Studio/ })).not.toBeInTheDocument()
+    expect(within(aside).getByText('Сборка не подтверждена проверкой')).toBeInTheDocument()
     expect(within(aside).getByText('Опубликовано сейчас', { exact: false })).toBeInTheDocument()
   })
 })
@@ -285,7 +253,7 @@ describe('очередь слияний в панели', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Профиль,/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Выйти' }))
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Выйти' }))
-    expect(await screen.findByRole('heading', { name: 'Вход в Vibe Studio' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Вход в Vibe Factory' })).toBeInTheDocument()
     expect(screen.queryByText('Место слияния занято задачей tsk_102.')).not.toBeInTheDocument()
     expect(FakeEventSource.instances.every((source) => source.closed)).toBe(true)
 

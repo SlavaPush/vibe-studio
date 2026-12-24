@@ -140,7 +140,7 @@ describe('выпуск на prod в панели', () => {
     })
     fireEvent.click(button)
     expect(await within(block()).findByRole('alert')).toHaveTextContent(message)
-    expect(await within(block()).findByRole('link', { name: /b2c3d4e/ })).toBeInTheDocument()
+    expect(await within(block()).findByTitle(NEXT_SHA)).toHaveTextContent('b2c3d4e')
     expect(releaseButton()).toBeEnabled()
     const reason = 'Выпуск или откат stage ещё не завершён.'
     api.on(GET, { ...prodState, stage_sha: NEXT_SHA, can_release: false, unavailable_reason: reason })
@@ -176,7 +176,7 @@ describe('выпуск на prod в панели', () => {
     await act(async () => answers[0].resolve(json(200, prodState)))
     await waitFor(() => expect(api.count(GET)).toBe(2))
     await act(async () => answers[1].resolve(json(200, { ...prodState, stage_sha: NEXT_SHA })))
-    expect(await within(block()).findByRole('link', { name: /b2c3d4e/ })).toBeInTheDocument()
+    expect(await within(block()).findByTitle(NEXT_SHA)).toHaveTextContent('b2c3d4e')
     expect(api.count(GET)).toBe(2)
   })
 

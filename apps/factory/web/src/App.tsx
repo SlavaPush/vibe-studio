@@ -487,10 +487,6 @@ function App() {
       <header className="masthead">
         <div className="wrap" id="header">
           <Brand />
-          <nav aria-label="Приложения">
-            <a href="/qa/"><Icon name="qa" />QA Studio</a>
-            <a href="#/" aria-current="page"><Icon name="factory" />Factory</a>
-          </nav>
           <div className="tools">
             <span role="status" className={`connection ${state.stream}`}>{STREAM_LABELS[state.stream]}</span>
             <ThemeToggle />
@@ -517,7 +513,7 @@ function App() {
                     <AlertDialogHeader>
                       <AlertDialogTitle>Выйти из панели?</AlertDialogTitle>
                       <AlertDialogDescription>
-                        Сеанс Factory и QA Studio в этом браузере завершится. Для повторного входа понадобятся логин и пароль.
+                        Сеанс Vibe Factory в этом браузере завершится. Для повторного входа понадобятся логин и пароль.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

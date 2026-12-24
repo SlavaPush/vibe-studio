@@ -168,7 +168,3 @@ export function verifiedSha(verify: VerifyResult | null | undefined, sha: string
 export function confirmedSha(release: ReleaseCandidate): string | null {
   return verifiedSha(release.verify, release.commit_sha)
 }
-
-export function qaBuildUrl(sha: string): string | null {
-  return /^[0-9a-f]{40}$/.test(sha) ? `/qa/#/?sha=${sha}` : null
-}

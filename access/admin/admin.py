@@ -186,7 +186,7 @@ def show_password(password, login):
 def command_list(args):
     with connect() as conn:
         rows = call(conn, "list")
-    table(["логин", "имя", "состояние", "создана", "chat stage", "chat prod", "factory", "qa"], rows)
+    table(["логин", "имя", "состояние", "создана", "chat stage", "chat prod", "factory"], rows)
 
 
 def command_create(args):
@@ -323,7 +323,7 @@ def log_limit(value):
 
 
 def parser():
-    root = argparse.ArgumentParser(prog="admin.py", description="Админка реестра доступа QA Studio")
+    root = argparse.ArgumentParser(prog="admin.py", description="Админка реестра доступа Vibe Factory и чата")
     commands = root.add_subparsers(dest="command", required=True, metavar="команда")
     item = commands.add_parser("list", help="участники и последний вход")
     item.set_defaults(run=command_list)

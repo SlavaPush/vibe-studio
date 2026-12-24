@@ -1,4 +1,0 @@
-node_modules/
-dist/
-*.tsbuildinfo
-src/mocks/contract-examples.json

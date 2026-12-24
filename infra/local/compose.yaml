@@ -43,14 +43,10 @@ services:
       CHAT_PROD_PASSWORD: ${CHAT_PROD_PASSWORD:?}
       REGISTRY_ADMIN_PASSWORD: ${REGISTRY_ADMIN_PASSWORD:?}
       FACTORY_DB_PASSWORD: ${FACTORY_DB_PASSWORD:-}
-      QA_API_PASSWORD: ${QA_API_PASSWORD:?}
-      QA_RUNNER_PASSWORD: ${QA_RUNNER_PASSWORD:-}
     volumes:
       - ./prepare-db.sql:/prepare-db.sql:ro
-      - ./prepare-qa.sql:/prepare-qa.sql:ro
       - ../../access/migrations:/migrations:ro
-      - ../../apps/qa/api/migrations:/qa:ro
-    command: ["psql", "-X", "-f", "/prepare-db.sql", "-f", "/prepare-qa.sql"]
+    command: ["psql", "-X", "-f", "/prepare-db.sql"]
 
   stage:
     <<: *chat
@@ -79,13 +75,8 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./certs/caddy:/certs:ro
-      - ../../apps/qa/web/dist:/srv/qa:ro
     environment:
-      QA_API_PORT: ${QA_API_PORT:-8003}
       FACTORY_API_PORT: ${FACTORY_API_PORT:-8001}
-    networks:
-      default:
-        aliases: [stage.test, prod.test]
     healthcheck:
       test: ["CMD", "nc", "-z", "127.0.0.1", "443"]
       interval: 2s

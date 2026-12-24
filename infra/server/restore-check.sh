@@ -8,22 +8,12 @@ IMAGE=postgres:17-alpine
 
 ROLES_SQL="
 CREATE ROLE registry_owner NOLOGIN;
-CREATE ROLE qa_owner NOLOGIN;
 CREATE ROLE registry_admin NOLOGIN;
 CREATE ROLE factory NOLOGIN;
-CREATE ROLE qa_api NOLOGIN;
-CREATE ROLE qa_runner NOLOGIN;
 CREATE ROLE chat_stage LOGIN PASSWORD :'password';
 CREATE ROLE chat_prod LOGIN PASSWORD :'password';
 ALTER ROLE chat_stage SET search_path = chat_stage;
 ALTER ROLE chat_prod SET search_path = chat_prod;"
-
-EVIDENCE_SQL="
-SELECT source_sha256 || '  ./' || attempt_id || '/' || CASE kind
-  WHEN 'attempt' THEN 'attempt.json'
-  WHEN 'report' THEN 'results/report.json'
-  ELSE 'results/artifacts/' || artifact END
-FROM qa.evidence WHERE status IN ('pending', 'available') ORDER BY 1;"
 
 CHAT_CHECK='
 import asyncio, os, sys
@@ -40,10 +30,10 @@ async def main():
             rows = await (await conn.execute("""
                 SELECT n.nspname AS schema, c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                 WHERE c.relkind IN (%s, %s) AND n.nspname = ANY(%s) ORDER BY 1, 2
-            """, ("r", "p", ["access", "environments", "qa", "chat_stage", "chat_prod"]))).fetchall()
+            """, ("r", "p", ["access", "environments", "chat_stage", "chat_prod"]))).fetchall()
         own = [row["name"] for row in rows if row["schema"] == role]
         foreign = [row for row in rows if row["schema"] != role]
-        if not own or {row["schema"] for row in foreign} | {role} != {"access", "environments", "qa", "chat_stage", "chat_prod"}:
+        if not own or {row["schema"] for row in foreign} | {role} != {"access", "environments", "chat_stage", "chat_prod"}:
             sys.exit("в восстановленной базе нет таблиц одной из схем")
         for name in own:
             async with pool.connection() as conn:
@@ -165,14 +155,6 @@ main() {
   query <<<"$COUNTS_SQL" >"$work/postgres.counts"
   same "$data/postgres.counts" "$work/postgres.counts" "число строк PostgreSQL не совпадает"
   printf 'Таблиц с верным числом строк: %s\n' "$(wc -l <"$work/postgres.counts" | tr -d ' ')"
-
-  log "Доказательства QA Studio"
-  query <<<"$EVIDENCE_SQL" >"$work/evidence"
-  if [[ -s $work/evidence ]]; then
-    (cd "$data/qa/attempts" && sha256sum -c "$work/evidence" >"$work/evidence.result" 2>&1) \
-      || { grep -v ': OK$' "$work/evidence.result" >&2; fail "доказательства не совпадают с записями базы"; }
-  fi
-  printf 'Файлов, совпавших с записями qa.evidence: %s\n' "$(wc -l <"$work/evidence" | tr -d ' ')"
 
   log "Роли чатов"
   for environment in stage prod; do

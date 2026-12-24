@@ -18,7 +18,7 @@ afterEach(() => {
 })
 
 describe('theme', () => {
-  it('хранит выбор под ключом, общим с QA Studio', () => {
+  it('хранит выбор под ключом vibe-theme', () => {
     expect(THEME_KEY).toBe('vibe-theme')
   })
 

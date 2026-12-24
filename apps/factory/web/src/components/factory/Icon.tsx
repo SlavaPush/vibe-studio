@@ -7,14 +7,12 @@ export function Brand() {
         <path fill="currentColor" d="M14.2 29.8 26.5 3.6q.7-1.4 2.2-1.4h5.6q1.8 0 .9 1.8L22.8 28.1q-.9 1.7-2.7 1.7z"/>
         <path fill="var(--mark-accent)" d="M14.5 3.9q-.8-1.6 1-1.6h5.7q1.5 0 .9 1.5l-3.4 7.3q-.5 1-1 0z"/>
       </svg>
-      Vibe
+      Vibe Factory
     </div>
   )
 }
 
 const graphics = {
-  qa: <path d="M7 2h6M8 2v5l-5.4 8.6A1.6 1.6 0 0 0 4 18h12a1.6 1.6 0 0 0 1.4-2.4L12 7V2M6 11c3-2 5.2 2.2 8.3.6"/>,
-  factory: <path d="m10 2 8.3 4.4L10 11 1.7 6.4zM2 10.1l8 4.4 8-4.4M2 13.8l8 4.3 8-4.3"/>,
   system: <><rect x="2" y="3" width="16" height="11.5" rx="1.7"/><path d="M10 15v2M6.5 17.5h7"/></>,
   light: <><circle cx="10" cy="10" r="3.6"/><path d="M10 1v2m0 14v2M1 10h2m14 0h2M3.6 3.6 5 5m10 10 1.4 1.4m0-12.8L15 5M5 15l-1.4 1.4"/></>,
   dark: <path d="M9.2 2a8 8 0 1 0 8.8 9.7A6.3 6.3 0 0 1 9.2 2Z"/>,

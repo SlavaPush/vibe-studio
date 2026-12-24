@@ -4,8 +4,6 @@ umask 077
 
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 FACTORY_DATA=/var/lib/vibe/factory
-QA_DATA=/var/lib/vibe/qa
-REPOS=/var/lib/vibe/repos
 DEST=/var/backups/vibe
 
 SQLITE_COPY='
@@ -50,9 +48,9 @@ usage() {
   cat <<'EOF'
 Использование: backup.sh [параметры]
 
-Копирует пять схем PostgreSQL, данные фабрики и доказательства QA Studio в один
-архив. На время копирования останавливает factory-api и qa-runner, затем
-запускает их снова. Запускать от пользователя deploy.
+Копирует четыре схемы PostgreSQL и данные фабрики в один архив. На время
+копирования останавливает factory-api, затем запускает службу снова.
+Запускать от пользователя deploy.
 
 Окружение:
   BACKUP_DATABASE_URL   подключение ролью postgres, без пароля
@@ -60,16 +58,15 @@ usage() {
 
 Параметры:
   --dest <каталог>   каталог архива, по умолчанию /var/backups/vibe
-  --force            не проверять активные задачи и запуски
+  --force            не проверять незавершённую работу фабрики
   -h, --help         показать эту справку
 EOF
 }
 
 finish() {
   local code=$?
-  if [[ ${#stopped[@]} -gt 0 ]]; then
-    sudo systemctl start "${stopped[@]}" \
-      || { printf 'Ошибка: службы не запущены: %s\n' "${stopped[*]}" >&2; code=1; }
+  if [[ -n $stopped ]]; then
+    sudo systemctl start factory-api || { printf 'Ошибка: служба factory-api не запущена\n' >&2; code=1; }
   fi
   rm -rf "$stage" "$archive.partial"
   exit "$code"
@@ -113,17 +110,14 @@ copy_postgres() {
 }
 
 versions() {
-  local value tests repo image
+  local value image
   printf 'copied_at\t%s\n' "$(date -u +%FT%TZ)"
   value=$(git -C "$STUDIO" rev-parse HEAD)
-  tests=$(git -C "$TESTS" rev-parse HEAD)
-  printf '%s\t%s\n' vibe-studio "$value" vibe-chat-e2e "$tests"
-  for repo in vibe-chat-app vibe-chat-e2e; do
-    value=$(sudo -u qa-planner git -C "$REPOS/$repo" rev-parse origin/main)
-    printf 'origin/main %s\t%s\n' "$repo" "$value"
-  done
+  printf 'vibe-studio\t%s\n' "$value"
+  value=$(git -C "$CHAT" rev-parse origin/main)
+  printf 'origin/main vibe-chat-app\t%s\n' "$value"
   sed 's/^/chat /' "$stage/environments.txt"
-  for image in vibe-factory-sandbox:p4 factory-python-sandbox:p5 postgres:17-alpine "vibe-chat-e2e:$tests"; do
+  for image in vibe-factory-sandbox:p4 factory-python-sandbox:p5 postgres:17-alpine; do
     value=$(docker image inspect -f '{{.Id}}' "$image")
     printf 'image %s\t%s\n' "$image" "$value"
   done
@@ -154,18 +148,17 @@ main() {
   [[ -d $DEST ]] || sudo install -d -o deploy -g deploy -m 0700 "$DEST"
   [[ $(stat -c '%U %a' "$DEST") == 'deploy 700' ]] || fail "для $DEST нужны владелец deploy и права 0700"
   psql "$BACKUP_DATABASE_URL" -X -q -At -c 'SELECT 1' >/dev/null || fail "нет подключения к базе"
+  git -C "$CHAT" fetch --quiet origin || fail "не удалось обновить $CHAT"
   [[ -n $force ]] || check_idle
 
   stage=$(mktemp -d "$DEST/.stage-XXXXXX")
   archive=$DEST/vibe-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
-  stopped=()
+  stopped=''
   trap finish EXIT
-  for unit in factory-api qa-runner; do
-    ! systemctl is-active --quiet "$unit" || stopped+=("$unit")
-  done
-  if [[ ${#stopped[@]} -gt 0 ]]; then
-    log "Остановка служб: ${stopped[*]}"
-    sudo systemctl stop "${stopped[@]}"
+  if systemctl is-active --quiet factory-api; then
+    log "Остановка factory-api"
+    stopped=1
+    sudo systemctl stop factory-api
   fi
 
   log "Данные фабрики"
@@ -176,9 +169,6 @@ main() {
   done
   sudo -u factory python3 -I -c "$SQLITE_COUNTS" "${databases[@]}" >"$stage/sqlite.counts"
 
-  log "Доказательства QA Studio"
-  copy_tree qa-runner "$QA_DATA" "$stage/qa" attempts researches
-
   log "PostgreSQL"
   copy_postgres
 
@@ -187,10 +177,10 @@ main() {
   rm "$stage/environments.txt"
   cp "$LOG" "$stage/deploys.log"
 
-  if [[ ${#stopped[@]} -gt 0 ]]; then
-    log "Запуск служб: ${stopped[*]}"
-    sudo systemctl start "${stopped[@]}"
-    stopped=()
+  if [[ -n $stopped ]]; then
+    log "Запуск factory-api"
+    sudo systemctl start factory-api
+    stopped=''
   fi
 
   log "Поиск секретов"

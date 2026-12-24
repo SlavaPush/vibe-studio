@@ -1365,7 +1365,15 @@ class PgAdmin:
         return login, rows[0][0]
 
     def create_test_record(self) -> str:
-        return self.stand.run("qa_runner", "SELECT login FROM access.create_test_user('stage', 0, %s)", (TEST_HASH,))[0][0]
+        login = new_login("test")
+        self.stand.run(
+            "registry_owner",
+            "INSERT INTO access.accounts"
+            " (login, display_name, kind, password_hash, environment, expires_at, messages_allowed, created_by)"
+            " VALUES (%s, %s, 'test', %s, 'stage', now() + interval '30 minutes', 0, 'qa_runner')",
+            (login, login, TEST_HASH),
+        )
+        return login
 
     def set_state(self, login: str, action: str) -> str:
         return self.stand.run("registry_admin", "SELECT access.admin_set_state(%s, %s)", (login, action))[0][0]

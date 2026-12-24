@@ -4,7 +4,6 @@ import type { ProdRelease, ProdReleaseState, ReleaseCandidate, Task } from '@/ap
 import { ConfirmButton, DecisionMessage, StaleConfirmation, useConfirmation } from '@/components/factory/DecisionControls'
 import { AuthorTime } from '@/components/factory/DecisionHistory'
 import { Icon } from '@/components/factory/Icon'
-import { QaBuildLink } from '@/components/factory/ReleaseQueue'
 import { taskUrl } from '@/lib/factory-state'
 import { formatDateTime, prodReleaseView, unverifiedProd } from '@/lib/labels'
 import { newDecision, useDecision } from '@/lib/use-decision'
@@ -41,7 +40,7 @@ function Version({ name, sha, unverified, children }: VersionProps) {
         {!sha ? <span className="muted">Нет данных</span>
           : unverified ? <span className="signal warn mt-1">{unverified}</span>
           : <code title={sha}>{sha.slice(0, 7)}</code>}
-        {sha && <span className="summary">{children}<QaBuildLink sha={sha} label="Проверки в QA Studio" /></span>}
+        {sha && <span className="summary">{children}</span>}
       </dd>
     </div>
   )

@@ -1,20 +1,19 @@
 #!/usr/bin/env bash
 ROOT=/opt/vibe
 STUDIO=$ROOT/vibe-studio
-TESTS=$ROOT/vibe-chat-e2e
+CHAT=$ROOT/vibe-chat-app
 SERVER=$STUDIO/infra/server
-QA_PYTHON=$STUDIO/apps/qa/api/.venv/bin/python
 FACTORY_PYTHON=$STUDIO/apps/factory/api/.venv/bin/python
 FACTORY_DATABASE=/var/lib/vibe/factory/factory.sqlite
 LOG=$ROOT/deploys.log
-SCHEMAS=(access environments qa chat_stage chat_prod)
+SCHEMAS=(access environments chat_stage chat_prod)
 SECRET_FILES=('*.pem' '*.key' '.env' '*.env' '.env.local' '.env.*.local' 'users.json')
 
 COUNTS_SQL="
 SELECT format('SELECT %L, count(*) FROM %I.%I', n.nspname || '.' || c.relname, n.nspname, c.relname)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p') AND c.relname <> 'sessions'
-  AND n.nspname IN ('access', 'environments', 'qa', 'chat_stage', 'chat_prod')
+  AND n.nspname IN ('access', 'environments', 'chat_stage', 'chat_prod')
 ORDER BY n.nspname COLLATE \"C\", c.relname COLLATE \"C\" \\gexec"
 
 SQLITE_COUNTS='
@@ -52,14 +51,6 @@ secret_files() {
   find "$1" \( "${args[@]:1}" \) -print
 }
 
-run_as() {
-  local name=$1
-  shift
-  sudo systemd-run --quiet --pipe --wait --collect --uid="$name" \
-    -p "EnvironmentFile=/etc/vibe/$name.env" -p "WorkingDirectory=$STUDIO" \
-    -E PYTHONDONTWRITEBYTECODE=1 -- "${@}"
-}
-
 enabled() {
   systemctl is-enabled --quiet "$1" 2>/dev/null
 }
@@ -69,9 +60,5 @@ check_idle() {
   if enabled factory-api; then
     sudo -u factory "$FACTORY_PYTHON" "$SERVER/active.py" "$FACTORY_DATABASE" || code=$?
     [[ $code -eq 0 ]] || fail "в фабрике есть незавершённая работа или проверка не выполнена (код $code)"
-  fi
-  if enabled qa-planner; then
-    run_as qa-planner "$QA_PYTHON" "$SERVER/active.py" || code=$?
-    [[ $code -eq 0 ]] || fail "в QA Studio есть незавершённая работа или проверка не выполнена (код $code)"
   fi
 }

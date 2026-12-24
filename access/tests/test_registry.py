@@ -7,7 +7,6 @@ import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
 from pathlib import Path
 
 import psycopg
@@ -17,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = json.loads((ROOT / "access" / "contracts" / "password-examples.json").read_text(encoding="utf-8"))
 HASH = EXAMPLES["verify"][0]["hash"]
 OTHER_HASH = EXAMPLES["verify"][1]["hash"]
-APP_ROLES = ("chat_stage", "chat_prod", "factory", "qa_api", "qa_runner", "registry_admin")
+APP_ROLES = ("chat_stage", "chat_prod", "factory", "registry_admin")
+QA_ROLES = ("qa_api", "qa_runner")
 PASSWORDS = {role: secrets.token_hex(16) for role in ("postgres", "registry_owner", *APP_ROLES)}
 RESTRICT_KEY = secrets.token_hex(16)
 PROD = "prod"
@@ -25,7 +25,6 @@ APP_OF = {
     "chat_stage": ("chat", "stage"),
     "chat_prod": ("chat", "prod"),
     "factory": ("factory", None),
-    "qa_api": ("qa", None),
 }
 USED_LOGINS = set()
 STAND = {}
@@ -82,7 +81,7 @@ def prepare(admin_password=None, dbname="vibe", script="/prepare-db.sql", factor
 
 def grant_logins():
     with connect("postgres") as conn:
-        for role in ("registry_owner", "factory", "qa_api", "qa_runner"):
+        for role in ("registry_owner", "factory"):
             conn.execute(
                 sql.SQL("ALTER ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(role), sql.Literal(PASSWORDS[role]))
             )
@@ -131,18 +130,26 @@ def create_participant(login=None, display_name=None):
     return login, rows[0][0]
 
 
-def create_test_record(environment, expired=False):
-    account_id, login, _ = run(
-        "qa_runner", "SELECT * FROM access.create_test_user(%s, 0, %s)", (environment, HASH)
-    )[0]
-    USED_LOGINS.add(login)
-    if expired:
-        run("registry_owner", "UPDATE access.accounts SET expires_at = now() WHERE id = %s", (account_id,))
-    return login, account_id
+def create_test_record(environment, expired=False, dbname="vibe"):
+    login = new_login("test")
+    rows = run(
+        "registry_owner",
+        "INSERT INTO access.accounts"
+        " (login, display_name, kind, password_hash, environment, expires_at, messages_allowed, created_by)"
+        " VALUES (%s, %s, 'test', %s, %s, now() + %s * interval '30 minutes', 0, 'qa_runner') RETURNING id",
+        (login, login, HASH, environment, 0 if expired else 1),
+        dbname=dbname,
+    )
+    return login, rows[0][0]
 
 
 def revoke_test_record(account_id):
-    return run("qa_runner", "SELECT access.revoke_test_user(%s)", (account_id,))[0][0]
+    run(
+        "registry_owner",
+        "UPDATE access.accounts SET state = 'revoked', access_version = access_version + 1,"
+        " suspension_seq = suspension_seq + 1 WHERE id = %s",
+        (account_id,),
+    )
 
 
 def last_event_id():
@@ -227,8 +234,8 @@ class Preparation(RegistryCase):
 
     def test_repeat_keeps_state(self):
         try:
-            self.assertTrue(run("qa_runner", "SELECT environments.take_stage('run_repeat', 'QA')")[0][0])
-            request_release("rel_repeat")
+            self.assertTrue(take_release(request_release("rel_repeat")))
+            request_release("rel_repeatback", "rollback")
             prepare()
             login, account_id = create_participant()
             self.assertEqual(len(finish("chat_stage", account_id, 1, True)), 1)
@@ -241,9 +248,9 @@ class Preparation(RegistryCase):
             grant_logins()
             run("registry_owner", "UPDATE environments.stage_requests SET state = 'released', lease_until = NULL"
                                   " WHERE state <> 'released'")
-        self.assertIn("0007_stage_factory", before["dump"])
-        self.assertIn("run_repeat", after["dump"])
-        self.assertIn("rel_repeat", after["dump"])
+        self.assertIn("0011_remove_qa", before["dump"])
+        self.assertIn("rel_repeat\t", after["dump"])
+        self.assertIn("rel_repeatback\t", after["dump"])
         for part in before:
             with self.subTest(part):
                 self.assertEqual(before[part], after[part])
@@ -257,8 +264,6 @@ class Preparation(RegistryCase):
                 "chat_stage": True,
                 "chat_prod": True,
                 "factory": False,
-                "qa_api": False,
-                "qa_runner": False,
             },
         )
 
@@ -269,8 +274,6 @@ class Preparation(RegistryCase):
                 ("chat_prod", "chat", "prod"),
                 ("chat_stage", "chat", "stage"),
                 ("factory", "factory", None),
-                ("qa_api", "qa", None),
-                ("qa_runner", "qa_runner", None),
                 ("registry_admin", "admin", None),
             ],
         )
@@ -296,7 +299,7 @@ class Preparation(RegistryCase):
 
 
 CHAT = {"chat_stage", "chat_prod"}
-PANELS = {"factory", "qa_api"}
+PANELS = {"factory"}
 READERS = CHAT | PANELS
 ADMIN = {"registry_admin"}
 INTERNAL = {
@@ -314,9 +317,7 @@ def permission_calls():
             "SELECT * FROM access.login_finish(NULL, NULL, false)", None, READERS,
         ),
         "access.record_logout(uuid)": ("SELECT access.record_logout(%s)", (uuid.uuid4(),), READERS),
-        "access.account_status(uuid)": (
-            "SELECT * FROM access.account_status(%s)", (uuid.uuid4(),), READERS | {"qa_runner"},
-        ),
+        "access.account_status(uuid)": ("SELECT * FROM access.account_status(%s)", (uuid.uuid4(),), READERS),
         "access.session_open(bytea,uuid,integer,bytea)": (
             "SELECT access.session_open(%s, %s, 1, NULL)", (secrets.token_bytes(32), uuid.uuid4()), PANELS,
         ),
@@ -329,10 +330,6 @@ def permission_calls():
         ),
         "access.login_end(uuid,text)": ("SELECT access.login_end(%s, 'denied')", (uuid.uuid4(),), PANELS),
         "access.paid_operations_allowed()": ("SELECT access.paid_operations_allowed()", None, set(APP_ROLES)),
-        "access.create_test_user(text,integer,text)": (
-            "SELECT * FROM access.create_test_user('stage', 1, %s)", (HASH,), {"qa_runner"},
-        ),
-        "access.revoke_test_user(uuid)": ("SELECT access.revoke_test_user(%s)", (uuid.uuid4(),), {"qa_runner"}),
         "access.admin_create(text,text,text)": (
             "SELECT access.admin_create(%s, NULL, %s)", (new_login(), HASH), ADMIN,
         ),
@@ -341,28 +338,13 @@ def permission_calls():
         "access.admin_list()": ("SELECT * FROM access.admin_list()", None, ADMIN),
         "access.admin_log(text,boolean,integer)": ("SELECT * FROM access.admin_log(NULL, true, 1)", None, ADMIN),
         "access.admin_set_paid(boolean)": ("SELECT access.admin_set_paid(true)", None, ADMIN),
-        "environments.current()": (
-            "SELECT * FROM environments.current()", None, {"factory", "qa_api", "qa_runner", "registry_admin"},
-        ),
-        "environments.stage_queue()": (
-            "SELECT * FROM environments.stage_queue()", None, {"qa_api", "qa_runner", "factory"},
-        ),
+        "environments.current()": ("SELECT * FROM environments.current()", None, {"factory", "registry_admin"}),
+        "environments.stage_queue()": ("SELECT * FROM environments.stage_queue()", None, {"factory"}),
         "environments.request_factory_stage(text,text,text)": (
             "SELECT environments.request_factory_stage('release', 'rel_test', 'Участник')", None, {"factory"},
         ),
         "environments.take_factory_stage(bigint)": ("SELECT environments.take_factory_stage(0)", None, {"factory"}),
         "environments.release_factory_stage(bigint)": ("SELECT environments.release_factory_stage(0)", None, {"factory"}),
-        "environments.take_stage(text,text)": (
-            "SELECT environments.take_stage('run_test', 'Участник')", None, {"qa_runner"},
-        ),
-        "environments.renew_stage(text)": ("SELECT environments.renew_stage('run_test')", None, {"qa_runner"}),
-        "environments.release_stage(text)": ("SELECT environments.release_stage('run_test')", None, {"qa_runner"}),
-        "environments.request_research(text,text)": (
-            "SELECT environments.request_research('tsk_test', 'Участник')", None, {"qa_runner"},
-        ),
-        "environments.take_research(bigint)": ("SELECT environments.take_research(0)", None, {"qa_runner"}),
-        "environments.renew_research(bigint)": ("SELECT environments.renew_research(0)", None, {"qa_runner"}),
-        "environments.release_research(bigint)": ("SELECT environments.release_research(0)", None, {"qa_runner"}),
         "environments.register(text,text,text,text,text,text)": (
             "SELECT environments.register('prod', 'https://prod.test', %s, %s, 'register', NULL)",
             (sha(), sha()),
@@ -472,7 +454,7 @@ class Visibility(RegistryCase):
 
     def test_test_record_of_other_environment(self):
         login, account_id = create_test_record("prod")
-        for role in ("chat_stage", "factory", "qa_api"):
+        for role in ("chat_stage", "factory"):
             with self.subTest(role):
                 self.assertEqual(run(role, "SELECT * FROM access.login_lookup(%s)", (login,)), [])
                 self.assertEqual(run(role, "SELECT * FROM access.account_status(%s)", (account_id,)), [])
@@ -481,9 +463,8 @@ class Visibility(RegistryCase):
                 run(role, "SELECT access.record_logout(%s)", (account_id,))
                 self.assertEqual(events_after(last), [])
         self.assertEqual(run("chat_prod", "SELECT * FROM access.login_lookup(%s)", (login,)), [(account_id, HASH, 1)])
-        for role in ("chat_prod", "qa_runner"):
-            rows = run(role, "SELECT account_id, state, is_test, environment, messages_allowed FROM access.account_status(%s)", (account_id,))
-            self.assertEqual(rows, [(account_id, "active", True, "prod", 0)], role)
+        rows = run("chat_prod", "SELECT account_id, state, is_test, environment, messages_allowed FROM access.account_status(%s)", (account_id,))
+        self.assertEqual(rows, [(account_id, "active", True, "prod", 0)])
         last = last_event_id()
         self.assertEqual(len(finish("chat_prod", account_id, 1, True)), 1)
         run("chat_prod", "SELECT access.record_logout(%s)", (account_id,))
@@ -504,7 +485,7 @@ class Visibility(RegistryCase):
 
     def test_expired_test_record(self):
         login, account_id = create_test_record("stage", expired=True)
-        rows = run("qa_runner", "SELECT state FROM access.account_status(%s)", (account_id,))
+        rows = run("chat_stage", "SELECT state FROM access.account_status(%s)", (account_id,))
         self.assertEqual(rows, [("expired",)])
         self.assertEqual(run("chat_stage", "SELECT access_version FROM access.login_lookup(%s)", (login,)), [(1,)])
         self.assertDenied("chat_stage", (account_id, 1, True), account_id, "expired")
@@ -522,40 +503,35 @@ class PanelSessions(RegistryCase):
         )
         return rows[0] if rows else None
 
-    def test_session_is_shared_by_panels(self):
+    def test_session_is_opened_and_closed(self):
         _, account_id = create_participant()
-        for opener, closer in (("factory", "qa_api"), ("qa_api", "factory")):
-            with self.subTest(opener):
-                token, expires_at = self.open(opener, account_id)
-                self.assertIsNotNone(expires_at)
-                for role in PANELS:
-                    self.assertEqual(self.status(role, token), (account_id, "active", 1, 1))
-                self.assertEqual(run(closer, "SELECT access.session_close(%s)", (token,)), [(account_id,)])
-                self.assertEqual(run(opener, "SELECT access.session_close(%s)", (token,)), [(None,)])
-                for role in PANELS:
-                    self.assertIsNone(self.status(role, token))
+        token, expires_at = self.open("factory", account_id)
+        self.assertIsNotNone(expires_at)
+        self.assertEqual(self.status("factory", token), (account_id, "active", 1, 1))
+        self.assertEqual(run("factory", "SELECT access.session_close(%s)", (token,)), [(account_id,)])
+        self.assertEqual(run("factory", "SELECT access.session_close(%s)", (token,)), [(None,)])
+        self.assertIsNone(self.status("factory", token))
 
     def test_state_changes_are_visible_and_block_opening(self):
         login, account_id = create_participant()
         token, _ = self.open("factory", account_id)
         reset(login)
-        self.assertEqual(self.status("qa_api", token), (account_id, "active", 1, 2))
-        self.assertIsNone(self.open("qa_api", account_id)[1])
+        self.assertEqual(self.status("factory", token), (account_id, "active", 1, 2))
+        self.assertIsNone(self.open("factory", account_id)[1])
         set_state(login, "suspend")
-        self.assertEqual(self.status("qa_api", token), (account_id, "suspended", 1, 3))
-        self.assertIsNone(self.open("qa_api", account_id, 3)[1])
+        self.assertEqual(self.status("factory", token), (account_id, "suspended", 1, 3))
+        self.assertIsNone(self.open("factory", account_id, 3)[1])
         set_state(login, "resume")
         token, _ = self.open("factory", account_id, 3)
         set_state(login, "revoke")
-        self.assertEqual(self.status("qa_api", token), (account_id, "revoked", 3, 4))
-        self.assertIsNone(self.open("qa_api", account_id, 4)[1])
+        self.assertEqual(self.status("factory", token), (account_id, "revoked", 3, 4))
+        self.assertIsNone(self.open("factory", account_id, 4)[1])
 
     def test_test_record_has_no_session(self):
         _, account_id = create_test_record("stage")
-        for role in PANELS:
-            token, expires_at = self.open(role, account_id)
-            self.assertIsNone(expires_at)
-            self.assertIsNone(self.status(role, token))
+        token, expires_at = self.open("factory", account_id)
+        self.assertIsNone(expires_at)
+        self.assertIsNone(self.status("factory", token))
 
     def test_opening_removes_previous_and_own_expired_sessions(self):
         _, account_id = create_participant()
@@ -563,10 +539,10 @@ class PanelSessions(RegistryCase):
         expired, _ = self.open("factory", account_id)
         foreign, _ = self.open("factory", other_id)
         run("registry_owner", "UPDATE access.sessions SET expires_at = now() WHERE token_hash IN (%s, %s)", (expired, foreign))
-        self.assertIsNone(self.status("qa_api", expired))
+        self.assertIsNone(self.status("factory", expired))
         kept, _ = self.open("factory", account_id)
         previous, _ = self.open("factory", account_id)
-        current, _ = self.open("qa_api", account_id, previous=previous)
+        current, _ = self.open("factory", account_id, previous=previous)
         rows = run("registry_owner", "SELECT token_hash FROM access.sessions WHERE account_id IN (%s, %s)", (account_id, other_id))
         self.assertEqual({row[0] for row in rows}, {foreign, kept, current})
 
@@ -593,111 +569,46 @@ class LoginAttempts(RegistryCase):
             self.assertIsNone(attempt_id)
             self.assertTrue(1 <= retry_after <= 900)
 
-    def test_panels_share_pair_limit(self):
-        for role in ("factory", "qa_api", "factory", "factory", "qa_api"):
-            self.deny(role)
+    def test_pair_limit(self):
+        for _ in range(5):
+            self.deny("factory")
         self.assertLimited()
-        self.assertIsNotNone(self.begin("qa_api", secrets.token_bytes(32))[0])
+        self.assertIsNotNone(self.begin("factory", secrets.token_bytes(32))[0])
         run("registry_owner", "UPDATE access.login_attempts SET at = at - interval '15 minutes' WHERE pair_hash = %s",
             (self.pair,))
         self.assertIsNotNone(self.begin("factory")[0])
 
-    def test_panels_share_source_limit(self):
-        for index in range(30):
-            self.deny(("factory", "qa_api")[index % 2], secrets.token_bytes(32))
+    def test_source_limit(self):
+        for _ in range(30):
+            self.deny("factory", secrets.token_bytes(32))
         self.assertLimited(secrets.token_bytes(32))
 
     def test_success_clears_pair_but_not_source(self):
         for _ in range(4):
             self.deny("factory")
-        self.end("qa_api", self.begin("qa_api")[0], "ok")
+        self.end("factory", self.begin("factory")[0], "ok")
         for _ in range(5):
             self.deny("factory")
         self.assertLimited()
         for _ in range(21):
-            self.deny("qa_api", secrets.token_bytes(32))
+            self.deny("factory", secrets.token_bytes(32))
         self.assertLimited(secrets.token_bytes(32))
 
     def test_success_keeps_failures_of_other_login(self):
         for _ in range(4):
             self.deny("factory")
-        self.end("qa_api", self.begin("qa_api", secrets.token_bytes(32))[0], "ok")
+        self.end("factory", self.begin("factory", secrets.token_bytes(32))[0], "ok")
         self.deny("factory")
         self.assertLimited()
 
     def test_simultaneous_attempts_take_places(self):
         with ThreadPoolExecutor(8) as workers:
-            rows = list(workers.map(self.begin, ["factory", "qa_api"] * 4))
+            rows = list(workers.map(self.begin, ["factory"] * 8))
         held = [row[0] for row in rows if row[0]]
         self.assertEqual(len(held), 5)
         self.assertEqual([row[1] for row in rows if not row[0]], [1] * 3)
         self.end("factory", held[0], "released")
-        self.assertIsNotNone(self.begin("qa_api")[0])
-
-
-class TestUsers(RegistryCase):
-    def test_creation_and_revocation(self):
-        last = last_event_id()
-        account_id, login, expires = run(
-            "qa_runner", "SELECT * FROM access.create_test_user('stage', 1, %s)", (HASH,)
-        )[0]
-        USED_LOGINS.add(login)
-        self.assertRegex(login, r"^test-[0-9a-f]{16}$")
-        self.assertEqual(
-            run("registry_owner", "SELECT login, display_name, kind, password_hash, environment, messages_allowed,"
-                " created_by, expires_at, expires_at - created_at FROM access.accounts WHERE id = %s", (account_id,)),
-            [(login, login, "test", HASH, "stage", 1, "qa_runner", expires, timedelta(minutes=30))],
-        )
-        self.assertEqual(account(account_id), ("active", 1, 0))
-        self.assertTrue(revoke_test_record(account_id))
-        self.assertFalse(revoke_test_record(account_id))
-        self.assertEqual(account(account_id), ("revoked", 2, 1))
-        self.assertEqual(events_after(last), [
-            ("qa_runner", "stage", event, account_id, "ok", None) for event in ("create", "revoke")
-        ])
-
-    def test_participant_and_unknown(self):
-        _, participant = create_participant()
-        last = last_event_id()
-        self.assertFalse(revoke_test_record(participant))
-        self.assertFalse(revoke_test_record(uuid.uuid4()))
-        self.assertEqual(events_after(last), [])
-        self.assertEqual(run("qa_runner", "SELECT * FROM access.account_status(%s)", (participant,)),
-                         [(participant, "active", 1, 0, False, None, None, None)])
-        self.assertSqlstate("42501", "qa_runner", "INSERT INTO access.accounts DEFAULT VALUES")
-
-    def test_invalid_arguments(self):
-        last = last_event_id()
-        invalid = [(None, 0, HASH), ("production", 0, HASH), ("stage", None, HASH), ("stage", -1, HASH),
-                   ("stage", 2, HASH), ("stage", 0, None)]
-        invalid.extend(("stage", 0, example["hash"]) for example in EXAMPLES["rejected_hashes"])
-        for args in invalid:
-            self.assertSqlstate("22023", "qa_runner", "SELECT * FROM access.create_test_user(%s, %s, %s)", args)
-        self.assertSqlstate("22023", "qa_runner", "SELECT access.revoke_test_user(NULL)")
-        self.assertEqual(events_after(last), [])
-
-    def test_parallel_creation_and_revocation(self):
-        barrier = threading.Barrier(8)
-
-        def create(_):
-            barrier.wait(timeout=5)
-            return create_test_record("prod")
-
-        def revoke(account_id):
-            barrier.wait(timeout=5)
-            return revoke_test_record(account_id)
-
-        last = last_event_id()
-        with ThreadPoolExecutor(8) as pool:
-            records = list(pool.map(create, range(8)))
-            self.assertEqual(len({login for login, _ in records}), 8)
-            account_id = records[0][1]
-            results = list(pool.map(revoke, [account_id] * 8))
-        self.assertEqual(sorted(results), [False] * 7 + [True])
-        self.assertEqual(account(account_id), ("revoked", 2, 1))
-        self.assertCountEqual(events_after(last), [
-            ("qa_runner", "prod", "create", record_id, "ok", None) for _, record_id in records
-        ] + [("qa_runner", "prod", "revoke", account_id, "ok", None)])
+        self.assertIsNotNone(self.begin("factory")[0])
 
 
 class Constraints(RegistryCase):
@@ -730,7 +641,9 @@ class Constraints(RegistryCase):
             ("factory", "stage", "login", account_id, "ok", None),
             ("chat", None, "login", account_id, "ok", None),
             ("admin", None, "paid_stop", account_id, "ok", None),
-            ("qa_runner", "stage", "reset", account_id, "ok", None),
+            ("factory", None, "create", account_id, "ok", None),
+            ("qa", None, "login", account_id, "ok", None),
+            ("qa_runner", "stage", "create", account_id, "ok", None),
         ]
         for row in rejected:
             with self.subTest(row):
@@ -741,6 +654,17 @@ class Constraints(RegistryCase):
                     " VALUES (%s, %s, %s, %s, %s, %s)",
                     row,
                 )
+
+    def test_qa_values_rejected(self):
+        for app in ("qa", "qa_runner"):
+            self.assertSqlstate(
+                "23514", "registry_owner", "INSERT INTO access.applications (role_name, app) VALUES (%s, %s)", (app, app)
+            )
+        for kind in ("run", "research"):
+            self.assertSqlstate(
+                "23514", "registry_owner",
+                "INSERT INTO environments.stage_requests (kind, object_id, initiator) VALUES (%s, 'x', 'QA')", (kind,),
+            )
 
     def test_parallel_create(self):
         login = new_login()
@@ -883,8 +807,8 @@ class LoginFinish(RegistryCase):
 
     def test_denials(self):
         login, account_id = create_participant()
-        self.assertDenied("qa_api", (account_id, 1, False), account_id, "wrong_password")
-        self.assertDenied("qa_api", (account_id, None, True), account_id, "changed")
+        self.assertDenied("factory", (account_id, 1, False), account_id, "wrong_password")
+        self.assertDenied("factory", (account_id, None, True), account_id, "changed")
         set_state(login, "suspend")
         self.assertDenied("chat_stage", (account_id, 2, False), account_id, "wrong_password")
         self.assertDenied("chat_stage", (account_id, 1, True), account_id, "suspended")
@@ -898,8 +822,8 @@ class LoginFinish(RegistryCase):
 
     def test_revoked_expired_test_record(self):
         login, account_id = create_test_record("stage", expired=True)
-        self.assertTrue(revoke_test_record(account_id))
-        self.assertEqual(run("qa_runner", "SELECT state FROM access.account_status(%s)", (account_id,)), [("revoked",)])
+        revoke_test_record(account_id)
+        self.assertEqual(run("chat_stage", "SELECT state FROM access.account_status(%s)", (account_id,)), [("revoked",)])
         self.assertDenied("chat_stage", (account_id, 1, True), account_id, "revoked")
 
     def test_null_password_flag(self):
@@ -912,9 +836,9 @@ class LoginFinish(RegistryCase):
         login, account_id = create_participant()
         set_state(login, "revoke")
         last = last_event_id()
-        run("qa_api", "SELECT access.record_logout(%s)", (account_id,))
-        run("qa_api", "SELECT access.record_logout(%s)", (uuid.uuid4(),))
-        self.assertEqual(events_after(last), [("qa", None, "logout", account_id, "ok", None)])
+        run("factory", "SELECT access.record_logout(%s)", (account_id,))
+        run("factory", "SELECT access.record_logout(%s)", (uuid.uuid4(),))
+        self.assertEqual(events_after(last), [("factory", None, "logout", account_id, "ok", None)])
 
 
 class Admin(RegistryCase):
@@ -924,7 +848,7 @@ class Admin(RegistryCase):
         test_login, test_id = create_test_record("stage")
         for role in ("chat_stage", "factory"):
             finish(role, first_id, 1, True)
-        finish("qa_api", first_id, 1, False)
+        finish("chat_prod", first_id, 1, False)
         finish("chat_stage", test_id, 1, True)
         set_state(second, "revoke")
         rows = run("registry_admin", "SELECT * FROM access.admin_list()")
@@ -941,10 +865,10 @@ class Admin(RegistryCase):
         )
         created = run("registry_owner", "SELECT created_at FROM access.accounts WHERE id = %s", (first_id,))[0][0]
         self.assertEqual(
-            listed[first], (first, "Первый", "active", created, last_login["chat"], None, last_login["factory"], None)
+            listed[first], (first, "Первый", "active", created, last_login["chat"], None, last_login["factory"])
         )
         self.assertEqual(listed[second][1:3], (second, "revoked"))
-        self.assertEqual(listed[second][4:], (None, None, None, None))
+        self.assertEqual(listed[second][4:], (None, None, None))
 
     def test_log(self):
         login, account_id = create_participant()
@@ -958,7 +882,7 @@ class Admin(RegistryCase):
         finish("chat_stage", test_id, 1, True)
         self.assertEqual(run("registry_admin", "SELECT * FROM access.admin_log(%s, false, 1000)", (test_login,)), [])
         rows = run("registry_admin", "SELECT event, login FROM access.admin_log(%s, true, 1000)", (test_login,))
-        self.assertEqual(rows, [("login", test_login), ("create", test_login)])
+        self.assertEqual(rows, [("login", test_login)])
         rows = run("registry_admin", "SELECT id FROM access.admin_log(NULL, true, 1)")
         self.assertEqual(rows, [(last_event_id(),)])
 
@@ -976,7 +900,7 @@ class Admin(RegistryCase):
         self.assertEqual(rows, [("paid_stop", None)])
         self.assertEqual(run("registry_admin", "SELECT access.admin_set_paid(true)"), [(True,)])
         self.assertEqual(run("registry_admin", "SELECT access.admin_set_paid(true)"), [(False,)])
-        self.assertEqual(run("qa_runner", "SELECT access.paid_operations_allowed()"), [(True,)])
+        self.assertEqual(run("factory", "SELECT access.paid_operations_allowed()"), [(True,)])
         self.assertEqual(
             events_after(last),
             [("admin", None, event, None, "ok", None) for event in ("paid_stop", "paid_allow")],
@@ -1058,7 +982,7 @@ class Environments(RegistryCase):
         self.assertEqual(self.count("prod"), 0)
         self.assertEqual(register("registry_admin", "prod", prod_url, a), 1)
         self.assertEqual(self.version("prod", 1), (a, None, "register", None, "admin"))
-        current = run("qa_api", "SELECT environment, version_no, url, commit_sha, base_sha FROM environments.current() ORDER BY 1")
+        current = run("factory", "SELECT environment, version_no, url, commit_sha, base_sha FROM environments.current() ORDER BY 1")
         self.assertEqual(current, [("prod", 1, prod_url, a, None), ("stage", 8, other_url, a, c)])
 
 
@@ -1081,117 +1005,31 @@ class ProdRegistration(RegistryCase):
         return url, sha()
 
 
-class StageResearch(RegistryCase):
-    def call(self, query, params=None):
-        return run("qa_runner", query, params)[0][0]
-
-    def queue(self):
-        return run("qa_runner", "SELECT kind, object_id, state FROM environments.stage_queue()")
-
-    def lease(self, request):
-        return run("registry_owner", "SELECT state, lease_until > clock_timestamp() FROM environments.stage_requests"
-                                     " WHERE request_no = %s", (request,))[0]
-
-    def tearDown(self):
-        run("registry_owner", "UPDATE environments.stage_requests SET state = 'released', lease_until = NULL"
-                              " WHERE state <> 'released'")
-
-    def test_order_with_runs(self):
-        self.assertTrue(self.call("SELECT environments.take_stage('run_first', 'Участник')"))
-        research = self.call("SELECT environments.request_research('tsk_one', 'Автор')")
-        self.assertFalse(self.call("SELECT environments.take_research(%s)", (research,)))
-        self.assertFalse(self.call("SELECT environments.take_stage('run_second', 'Участник')"))
-        run("qa_runner", "SELECT environments.release_stage('run_first')")
-        self.assertFalse(self.call("SELECT environments.take_stage('run_second', 'Участник')"))
-        self.assertTrue(self.call("SELECT environments.take_research(%s)", (research,)))
-        self.assertFalse(self.call("SELECT environments.take_research(%s)", (research,)))
-        self.assertEqual(self.queue(), [("research", "tsk_one", "held"), ("run", "run_second", "waiting")])
-        self.assertTrue(self.call("SELECT environments.renew_research(%s)", (research,)))
-        self.assertTrue(self.call("SELECT environments.release_research(%s)", (research,)))
-        self.assertFalse(self.call("SELECT environments.release_research(%s)", (research,)))
-        self.assertTrue(self.call("SELECT environments.take_stage('run_second', 'Участник')"))
-
-    def test_single_request_and_owner(self):
-        first = self.call("SELECT environments.request_research('tsk_two', 'Автор')")
-        self.assertSqlstate("55006", "qa_runner", "SELECT environments.request_research('tsk_two', 'Автор')")
-        other = self.call("SELECT environments.request_research('tsk_three', 'Автор')")
-        self.assertFalse(self.call("SELECT environments.take_research(%s)", (other,)))
-        self.assertTrue(self.call("SELECT environments.take_research(%s)", (first,)))
-        self.assertFalse(self.call("SELECT environments.renew_research(%s)", (other,)))
-        self.assertFalse(self.call("SELECT environments.take_stage('run_waiting', 'Участник')"))
-        waiting = run("registry_owner", "SELECT request_no FROM environments.stage_requests"
-                                        " WHERE kind = 'run' AND object_id = 'run_waiting'")[0][0]
-        self.assertFalse(self.call("SELECT environments.release_research(%s)", (waiting,)))
-        self.assertEqual(self.queue()[-1], ("run", "run_waiting", "waiting"))
-        self.assertEqual(self.lease(first), ("held", True))
-        self.assertTrue(self.call("SELECT environments.release_research(%s)", (other,)))
-        self.assertEqual(self.lease(first), ("held", True))
-        self.assertTrue(self.call("SELECT environments.release_research(%s)", (first,)))
-        again = self.call("SELECT environments.request_research('tsk_two', 'Автор')")
-        self.assertNotEqual(again, first)
-        self.assertFalse(self.call("SELECT environments.renew_research(%s)", (first,)))
-        self.assertFalse(self.call("SELECT environments.take_research(%s)", (again,)))
-        run("qa_runner", "SELECT environments.release_stage('run_waiting')")
-        self.assertTrue(self.call("SELECT environments.take_research(%s)", (again,)))
-
-    def test_expired_lease_not_renewed_or_taken(self):
-        request = self.call("SELECT environments.request_research('tsk_four', 'Автор')")
-        self.assertTrue(self.call("SELECT environments.take_research(%s)", (request,)))
-        run("registry_owner", "UPDATE environments.stage_requests SET lease_until = clock_timestamp()"
-                              " WHERE request_no = %s", (request,))
-        self.assertFalse(self.call("SELECT environments.renew_research(%s)", (request,)))
-        self.assertFalse(self.call("SELECT environments.take_research(%s)", (request,)))
-        self.assertFalse(self.call("SELECT environments.take_stage('run_late', 'Участник')"))
-        self.assertEqual(self.lease(request), ("held", False))
-
-    def test_invalid_arguments(self):
-        for query in ("SELECT environments.request_research(NULL, 'Автор')",
-                      "SELECT environments.request_research('run_one', 'Автор')",
-                      "SELECT environments.request_research('tsk_one', '')",
-                      "SELECT environments.request_research('tsk_one', NULL)",
-                      "SELECT environments.take_research(NULL)"):
-            with self.subTest(query):
-                self.assertSqlstate("22023", "qa_runner", query)
-        self.assertEqual(self.queue(), [])
-
-
 class StageFactory(RegistryCase):
     def tearDown(self):
         run("registry_owner", "UPDATE environments.stage_requests SET state = 'released', lease_until = NULL"
                               " WHERE state <> 'released'")
 
-    def test_four_kinds_and_expired_browser(self):
-        self.assertTrue(run("qa_runner", "SELECT environments.take_stage('run_one', 'QA')")[0][0])
+    def test_order_of_both_kinds(self):
+        holder = request_release("rel_holder")
+        self.assertTrue(take_release(holder))
         first = request_release("rel_first")
-        research = run("qa_runner", "SELECT environments.request_research('tsk_research', 'QA')")[0][0]
         last = request_release("rel_last", "rollback")
         self.assertEqual(request_release("rel_first"), first)
         self.assertFalse(take_release(first))
-        self.assertFalse(finish_release(research))
-        self.assertFalse(take_release(research))
-        run("registry_owner", "UPDATE environments.stage_requests SET lease_until = clock_timestamp() WHERE state = 'held'")
-        self.assertFalse(take_release(first))
         query = "SELECT kind, state FROM environments.stage_queue()"
-        self.assertEqual(run("factory", query), [
-            ("run", "held"), ("release", "waiting"), ("research", "waiting"), ("rollback", "waiting"),
-        ])
-        run("qa_runner", "SELECT environments.release_stage('run_one')")
+        self.assertEqual(run("factory", query), [("release", "held"), ("release", "waiting"), ("rollback", "waiting")])
+        self.assertTrue(finish_release(holder))
         self.assertFalse(take_release(last))
         self.assertTrue(take_release(first))
         self.assertEqual(request_release("rel_first"), first)
         self.assertTrue(take_release(first))
         self.assertFalse(take_release(last))
-        self.assertFalse(run("qa_runner", "SELECT environments.release_research(%s)", (first,))[0][0])
-        run("qa_runner", "SELECT environments.release_stage(%s)", ("rel_first",))
         self.assertEqual(run("registry_owner", "SELECT request_no, lease_until FROM environments.stage_requests"
                                               " WHERE state = 'held'"), [(first, None)])
         self.assertTrue(finish_release(first))
-        self.assertFalse(take_release(last))
-        self.assertTrue(run("qa_runner", "SELECT environments.take_research(%s)", (research,))[0][0])
-        self.assertTrue(run("qa_runner", "SELECT environments.release_research(%s)", (research,))[0][0])
         self.assertTrue(take_release(last))
-        self.assertFalse(run("qa_runner", "SELECT environments.take_stage('run_next', 'QA')")[0][0])
-        self.assertEqual(run("qa_api", query), [("rollback", "held"), ("run", "waiting")])
+        self.assertEqual(run("factory", query), [("rollback", "held")])
 
     def test_one_grant_and_stale_request(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -1233,12 +1071,13 @@ class StageFactory(RegistryCase):
         self.assertSqlstate("22023", "factory", publish, (url, sha(), "release", "rel_auto"))
         self.assertSqlstate("22023", "factory", publish, (url, commit, "release", "rel_auto"))
         self.assertEqual(run("registry_owner", "SELECT count(*) FROM environments.versions"), before)
-        self.assertFalse(run("qa_runner", "SELECT environments.take_stage('run_after_rollback', 'QA')")[0][0])
+        waiting = request_release("rel_afterrollback")
+        self.assertFalse(take_release(waiting))
         self.assertEqual(run("factory", "SELECT request_no, kind, state FROM environments.stage_queue()")[0],
                          (release, "release", "held"))
         self.assertEqual(run("factory", "SELECT kind, state FROM environments.stage_queue()")[1:],
-                         [("run", "waiting")])
-        run("qa_runner", "SELECT environments.release_stage('run_after_rollback')")
+                         [("release", "waiting")])
+        self.assertTrue(finish_release(waiting))
         self.assertSqlstate("55006", "registry_admin", *manual)
         self.assertTrue(finish_release(release))
         self.assertEqual(register("factory", "stage", url, commit, change="rollback", release_ref="rel_auto"), rollback)
@@ -1312,37 +1151,28 @@ class StageConcurrency(RegistryCase):
     def queue(self):
         return run("factory", "SELECT kind, object_id, state FROM environments.stage_queue()")
 
-    def test_research_request_blocks_run_grant(self):
-        research, blocked, future = self.race(
-            ("qa_runner", "SELECT environments.request_research('tsk_race', 'QA')", None),
-            ("qa_runner", "SELECT environments.take_stage('run_race', 'QA')", None),
-        )
-        self.assertTrue(blocked)
-        self.assertFalse(future.result(timeout=10))
-        self.assertEqual(self.queue(), [("research", "tsk_race", "waiting"), ("run", "run_race", "waiting")])
-        self.assertTrue(run("qa_runner", "SELECT environments.take_research(%s)", (research,))[0][0])
-
-    def test_factory_request_blocks_run_grant(self):
-        release, blocked, future = self.race(
+    def test_request_blocks_other_request(self):
+        first, blocked, future = self.race(
             ("factory", "SELECT environments.request_factory_stage('release', 'rel_race', 'QA')", None),
-            ("qa_runner", "SELECT environments.take_stage('run_race_two', 'QA')", None),
+            ("factory", "SELECT environments.request_factory_stage('rollback', 'rel_racetwo', 'QA')", None),
         )
         self.assertTrue(blocked)
-        self.assertFalse(future.result(timeout=10))
-        self.assertEqual(self.queue(), [("release", "rel_race", "waiting"), ("run", "run_race_two", "waiting")])
-        self.assertTrue(take_release(release))
+        second = future.result(timeout=10)
+        self.assertEqual(self.queue(), [("release", "rel_race", "waiting"), ("rollback", "rel_racetwo", "waiting")])
+        self.assertFalse(take_release(second))
+        self.assertTrue(take_release(first))
 
-    def test_run_grant_blocks_factory_request(self):
+    def test_grant_blocks_other_grant(self):
+        first, second = request_release("rel_grant"), request_release("rel_granttwo")
         granted, blocked, future = self.race(
-            ("qa_runner", "SELECT environments.take_stage('run_race_three', 'QA')", None),
-            ("factory", "SELECT environments.request_factory_stage('rollback', 'rel_racethree', 'QA')", None),
+            ("factory", "SELECT environments.take_factory_stage(%s)", (first,)),
+            ("factory", "SELECT environments.take_factory_stage(%s)", (second,)),
         )
         self.assertTrue(granted)
         self.assertTrue(blocked)
-        release = future.result(timeout=10)
-        self.assertFalse(take_release(release))
-        run("qa_runner", "SELECT environments.release_stage('run_race_three')")
-        self.assertTrue(take_release(release))
+        self.assertFalse(future.result(timeout=10))
+        self.assertTrue(finish_release(first))
+        self.assertTrue(take_release(second))
 
     def test_factory_request_blocks_manual_registration(self):
         url = "https://stage.test"
@@ -1371,68 +1201,43 @@ class StageConcurrency(RegistryCase):
     def test_order_under_load(self):
         blocker = request_release("rel_blocker")
         self.assertTrue(take_release(blocker))
-        callers = []
-        for index in range(4):
-            callers.append(("factory", "SELECT environments.request_factory_stage(%s, %s, 'QA')",
-                            ("release" if index % 2 else "rollback", f"rel_load{index}")))
-            callers.append(("qa_runner", "SELECT environments.request_research(%s, 'QA')", (f"tsk_load{index}",)))
-            callers.append(("qa_runner", "SELECT environments.take_stage(%s, 'QA')", (f"run_load{index}",)))
-        start = threading.Barrier(len(callers))
+        requests = [("release" if index % 2 else "rollback", f"rel_load{index}") for index in range(12)]
+        start = threading.Barrier(len(requests))
 
-        def enqueue(caller):
-            role, query, params = caller
-            with connect(role) as conn:
+        def enqueue(request):
+            with connect("factory") as conn:
                 start.wait()
-                return conn.execute(query, params).fetchone()[0]
+                query = "SELECT environments.request_factory_stage(%s, %s, 'QA')"
+                return conn.execute(query, request).fetchone()[0]
 
-        with ThreadPoolExecutor(max_workers=len(callers)) as pool:
-            results = list(pool.map(enqueue, callers))
-        self.assertNotIn(True, [result for (role, query, _), result in zip(callers, results) if "take_stage" in query])
-        waiting = run("registry_owner", "SELECT request_no, kind, object_id FROM environments.stage_requests"
-                                        " WHERE state = 'waiting' ORDER BY request_no")
-        self.assertEqual(len(waiting), len(callers))
+        with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+            numbers = list(pool.map(enqueue, requests))
+        waiting = [row[0] for row in run("registry_owner", "SELECT request_no FROM environments.stage_requests"
+                                                           " WHERE state = 'waiting' ORDER BY request_no")]
+        self.assertEqual(waiting, sorted(numbers))
         self.assertTrue(finish_release(blocker))
 
-        take = {
-            "release": ("factory", "SELECT environments.take_factory_stage(%s)"),
-            "rollback": ("factory", "SELECT environments.take_factory_stage(%s)"),
-            "research": ("qa_runner", "SELECT environments.take_research(%s)"),
-        }
-        release = {
-            "release": ("factory", "SELECT environments.release_factory_stage(%s)"),
-            "rollback": ("factory", "SELECT environments.release_factory_stage(%s)"),
-            "research": ("qa_runner", "SELECT environments.release_research(%s)"),
-        }
         granted = []
         guard = threading.Lock()
         holders = []
 
-        def work(request):
-            number, kind, object_id = request
-            role = "qa_runner" if kind == "run" else take[kind][0]
-            with connect(role) as conn:
+        def work(number):
+            with connect("factory") as conn:
                 deadline = time.monotonic() + 60
                 while time.monotonic() < deadline:
-                    if kind == "run":
-                        ok = conn.execute("SELECT environments.take_stage(%s, 'QA')", (object_id,)).fetchone()[0]
-                    else:
-                        ok = conn.execute(take[kind][1], (number,)).fetchone()[0]
-                    if ok:
+                    if conn.execute("SELECT environments.take_factory_stage(%s)", (number,)).fetchone()[0]:
                         holders.append(run("postgres", "SELECT count(*) FROM environments.stage_requests"
                                                        " WHERE state = 'held'", dbname="vibe")[0][0])
                         with guard:
                             granted.append(number)
-                        if kind == "run":
-                            conn.execute("SELECT environments.release_stage(%s)", (object_id,))
-                        else:
-                            conn.execute(release[kind][1], (number,))
+                        conn.execute("SELECT environments.release_factory_stage(%s)", (number,))
                         return
                     time.sleep(0.01)
                 raise AssertionError(f"обращение {number} не получило доступ")
 
         with ThreadPoolExecutor(max_workers=len(waiting)) as pool:
             list(pool.map(work, waiting))
-        self.assertEqual(granted, [number for number, _, _ in waiting])
+        self.assertEqual(granted, waiting)
         self.assertEqual(holders, [1] * len(waiting))
         self.assertEqual(self.queue(), [])
 
@@ -1499,21 +1304,121 @@ class Upgrade(RegistryCase):
             "-U", "postgres", f"--restrict-key={RESTRICT_KEY}", "-d", self.DB, "-n", "access", "-n", "environments",
         )
 
-    def test_previous_database(self):
-        old = docker(
-            "exec", STAND["id"], "sh", "-c",
-            "rm -rf /tmp/v6 && mkdir /tmp/v6 && cp /migrations/000[1-6]_*.sql /tmp/v6/"
-            " && sed '/0007_stage_factory/,$d' /migrations/migrate.sql > /tmp/v6/migrate.sql"
-            " && sed 's#/migrations/migrate.sql#/tmp/v6/migrate.sql#' /prepare-db.sql > /tmp/v6/prepare-db.sql"
-            " && ls /tmp/v6 && grep -c 0007 /tmp/v6/migrate.sql /tmp/v6/prepare-db.sql || true",
-        )
-        self.assertIn("/tmp/v6/migrate.sql:0", old)
+    def create_database(self, script="/prepare-db.sql"):
         run("postgres", f"DROP DATABASE IF EXISTS {self.DB} WITH (FORCE)")
         run("postgres", f"CREATE DATABASE {self.DB}")
+        self.prepare(script)
+
+    def prepare(self, script="/prepare-db.sql"):
         try:
-            prepare(dbname=self.DB, script="/tmp/v6/prepare-db.sql")
+            prepare(dbname=self.DB, script=script)
         finally:
             grant_logins()
+
+    def create_previous(self, missing):
+        docker(
+            "exec", STAND["id"], "sh", "-c",
+            "rm -rf /tmp/old && cp -r /migrations /tmp/old"
+            f" && sed '/{missing}/,$d' /migrations/migrate.sql > /tmp/old/migrate.sql"
+            " && sed 's#/migrations/migrate.sql#/tmp/old/migrate.sql#' /prepare-db.sql > /tmp/old/prepare-db.sql",
+        )
+        self.create_database("/tmp/old/prepare-db.sql")
+        run(
+            "registry_owner",
+            "INSERT INTO access.applications (role_name, app) VALUES ('qa_api', 'qa'), ('qa_runner', 'qa_runner')",
+            dbname=self.DB,
+        )
+
+    def add_request(self, kind, object_id, state):
+        return run(
+            "registry_owner",
+            "INSERT INTO environments.stage_requests (kind, object_id, initiator, state, lease_until)"
+            " VALUES (%s, %s, 'QA', %s, CASE WHEN %s = 'held' THEN now() + interval '15 seconds' END) RETURNING request_no",
+            (kind, object_id, state, state),
+            dbname=self.DB,
+        )[0][0]
+
+    def test_held_run_does_not_block_factory(self):
+        self.create_previous("0011_remove_qa")
+        self.assertEqual(self.migrations()[-1], "0010_prod_factory")
+        self.add_request("run", "run_done", "released")
+        self.add_request("run", "run_held", "held")
+        self.add_request("research", "tsk_waiting", "waiting")
+        request = run("factory", "SELECT environments.request_factory_stage('release', 'rel_waiting', 'QA')",
+                      dbname=self.DB)[0][0]
+        take = "SELECT environments.take_factory_stage(%s)"
+        self.assertEqual(run("factory", take, (request,), dbname=self.DB), [(False,)])
+        self.prepare()
+        self.assertEqual(
+            run("factory", "SELECT request_no, kind, object_id, state FROM environments.stage_queue()", dbname=self.DB),
+            [(request, "release", "rel_waiting", "waiting")],
+        )
+        self.assertEqual(run("factory", take, (request,), dbname=self.DB), [(True,)])
+        self.assertEqual(self.catalog(self.DB), self.catalog("vibe"))
+
+    def test_only_qa_data_is_removed(self):
+        self.create_previous("0011_remove_qa")
+        login = new_login()
+        [(participant,)] = run("registry_admin", "SELECT access.admin_create(%s, NULL, %s)", (login, HASH), dbname=self.DB)
+        for role in ("chat_stage", "chat_prod", "factory"):
+            run(role, "SELECT * FROM access.login_finish(%s, 1, true)", (participant,), dbname=self.DB)
+        run("chat_stage", "SELECT * FROM access.login_finish(NULL, NULL, false)", dbname=self.DB)
+        token = secrets.token_bytes(32)
+        run("factory", "SELECT access.session_open(%s, %s, 1, NULL)", (token, participant), dbname=self.DB)
+        kept = self.data()
+        kept["applications"] = [row for row in kept["applications"] if row[0] not in QA_ROLES]
+        session = "SELECT * FROM access.sessions"
+        sessions = run("registry_owner", session, dbname=self.DB)
+        self.assertEqual(len(kept["events"]), 5)
+
+        _, test_id = create_test_record("stage", dbname=self.DB)
+        run("chat_stage", "SELECT * FROM access.login_finish(%s, 1, true)", (test_id,), dbname=self.DB)
+        with connect("registry_owner", dbname=self.DB) as conn:
+            conn.execute(
+                "INSERT INTO access.sessions (token_hash, account_id, access_version) VALUES (%s, %s, 1)",
+                (secrets.token_bytes(32), test_id),
+            )
+            for row in (
+                ("qa", None, "login", participant, "ok", None),
+                ("qa", None, "login_denied", None, "denied", "unknown_login"),
+                ("qa_runner", "stage", "create", test_id, "ok", None),
+            ):
+                conn.execute(
+                    "INSERT INTO access.events (app, environment, event, account_id, result, reason)"
+                    " VALUES (%s, %s, %s, %s, %s, %s)",
+                    row,
+                )
+        self.prepare()
+        self.assertEqual(self.data(), kept)
+        self.assertEqual(run("registry_owner", session, dbname=self.DB), sessions)
+        self.assertEqual(
+            run("factory", "SELECT account_id, state FROM access.session_status(%s)", (token,), dbname=self.DB),
+            [(participant, "active")],
+        )
+
+    def test_qa_roles_have_no_rights_and_can_be_dropped(self):
+        self.create_previous("0011_remove_qa")
+        for role in QA_ROLES:
+            run("postgres", f"ALTER ROLE {role} LOGIN PASSWORD 'old'")
+        self.prepare()
+        self.assertEqual(
+            run("postgres", "SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname LIKE 'qa%' ORDER BY 1"),
+            [(role, False) for role in QA_ROLES],
+        )
+        self.assertEqual(
+            run("postgres", "SELECT count(*) FROM pg_shdepend WHERE refobjid IN ('qa_api'::regrole, 'qa_runner'::regrole)"),
+            [(0,)],
+        )
+        run("postgres", "DROP ROLE qa_api, qa_runner")
+        dump = self.dump()
+        self.prepare()
+        self.assertEqual(self.dump(), dump)
+        self.assertEqual(run("postgres", "SELECT rolname FROM pg_roles WHERE rolname LIKE 'qa%'"), [])
+        self.create_database()
+        self.assertEqual(self.catalog(self.DB), self.catalog("vibe"))
+
+    def test_previous_database(self):
+        self.create_previous("0007_stage_factory")
         self.assertEqual(self.migrations(), [
             "0001_access", "0002_environments", "0003_test_users", "0004_stage_requests",
             "0005_stage_research", "0006_factory_rename",
@@ -1526,35 +1431,22 @@ class Upgrade(RegistryCase):
             (url, sha()), dbname=self.DB)
         run("factory", "SELECT environments.register('stage', %s, %s, NULL, 'release', 'rel_old')",
             (url, sha()), dbname=self.DB)
-        research, blocked, future = race(
-            ("qa_runner", "SELECT environments.request_research('tsk_old', 'QA')", None),
-            ("qa_runner", "SELECT environments.take_stage('run_old', 'QA')", None),
-            dbname=self.DB,
-        )
-        self.assertFalse(blocked)
-        self.assertTrue(future.result())
-        open_requests = run("registry_owner", "SELECT request_no, kind, state FROM environments.stage_requests"
-                                              " ORDER BY request_no", dbname=self.DB)
-        self.assertEqual([row[1:] for row in open_requests], [("research", "waiting"), ("run", "held")])
-        self.assertEqual(open_requests[0][0], research)
+        self.add_request("research", "tsk_old", "waiting")
+        self.add_request("run", "run_old", "held")
         before = self.data()
+        before["requests"] = []
+        before["applications"] = [row for row in before["applications"] if row[0] not in QA_ROLES]
 
-        try:
-            prepare(dbname=self.DB)
-        finally:
-            grant_logins()
+        self.prepare()
         self.assertEqual(
-            self.migrations()[-4:],
-            ["0007_stage_factory", "0008_panel_sessions", "0009_prod_rename", "0010_prod_factory"],
+            self.migrations()[-5:],
+            ["0007_stage_factory", "0008_panel_sessions", "0009_prod_rename", "0010_prod_factory", "0011_remove_qa"],
         )
         self.assertEqual(self.migrations(), self.migrations("vibe"))
         self.assertEqual(self.data(), before)
         self.assertEqual(self.catalog(self.DB), self.catalog("vibe"))
         dump = self.dump()
-        try:
-            prepare(dbname=self.DB)
-        finally:
-            grant_logins()
+        self.prepare()
         self.assertEqual(self.dump(), dump)
         self.assertEqual(self.data(), before)
 
@@ -1568,15 +1460,9 @@ class Upgrade(RegistryCase):
 
         release = run("factory", "SELECT environments.request_factory_stage('release', 'rel_new', 'QA')",
                       dbname=self.DB)[0][0]
-        take = "SELECT environments.take_factory_stage(%s)"
-        self.assertFalse(run("factory", take, (release,), dbname=self.DB)[0][0])
         self.assertSqlstate("55006", "registry_admin", "SELECT environments.register('stage', %s, %s, NULL, 'register', NULL)",
                             (url, sha()), dbname=self.DB)
-        run("qa_runner", "SELECT environments.release_stage('run_old')", dbname=self.DB)
-        self.assertFalse(run("factory", take, (release,), dbname=self.DB)[0][0])
-        self.assertTrue(run("qa_runner", "SELECT environments.take_research(%s)", (research,), dbname=self.DB)[0][0])
-        self.assertTrue(run("qa_runner", "SELECT environments.release_research(%s)", (research,), dbname=self.DB)[0][0])
-        self.assertTrue(run("factory", take, (release,), dbname=self.DB)[0][0])
+        self.assertEqual(run("factory", "SELECT environments.take_factory_stage(%s)", (release,), dbname=self.DB), [(True,)])
         self.assertEqual(
             run("factory", "SELECT environments.register('stage', %s, %s, NULL, 'release', 'rel_new')",
                 (url, sha()), dbname=self.DB)[0][0],
@@ -1617,18 +1503,13 @@ class Upgrade(RegistryCase):
             self.write_previous(Path(folder))
             docker("cp", folder, f"{STAND['id']}:/tmp/v8")
         docker("exec", STAND["id"], "chmod", "-R", "a+rX", "/tmp/v8")
-        run("postgres", f"DROP DATABASE IF EXISTS {self.DB} WITH (FORCE)")
-        run("postgres", f"CREATE DATABASE {self.DB}")
         self.addCleanup(self.restore_role)
         run("postgres", "ALTER ROLE chat_prod RENAME TO chat_demo_a")
-        try:
-            prepare(dbname=self.DB, script="/tmp/v8/prepare-db.sql")
-        finally:
-            grant_logins()
+        self.create_database("/tmp/v8/prepare-db.sql")
 
         login, commit, base = new_login(), sha(), sha()
         [(account_id,)] = run("registry_admin", "SELECT access.admin_create(%s, NULL, %s)", (login, HASH), dbname=self.DB)
-        run("qa_runner", "SELECT access.create_test_user('demo-a', 0, %s)", (HASH,), dbname=self.DB)
+        test_login, _ = create_test_record("demo-a", dbname=self.DB)
         register_query = "SELECT environments.register(%s, %s, %s, %s, 'register', NULL)"
         self.assertSqlstate("22023", "registry_admin", register_query,
                             ("demo-a", "https://demo-a.test", commit, None), dbname=self.DB)
@@ -1638,11 +1519,9 @@ class Upgrade(RegistryCase):
             conn.execute("CREATE TABLE kept AS SELECT 1 AS id")
         before = self.data()
         self.assertIn("demo-a", str(before))
+        before["accounts"] = [row for row in before["accounts"] if row[1] != test_login]
 
-        try:
-            prepare(dbname=self.DB)
-        finally:
-            grant_logins()
+        self.prepare()
         expected = {
             name: [tuple({"demo-a": "prod", "chat_demo_a": "chat_prod"}.get(value, value) for value in row) for row in rows]
             for name, rows in before.items()
@@ -1677,10 +1556,10 @@ class Journal(RegistryCase):
         finish("factory", account_id, 2, True)
         set_state(login, "resume")
         set_state(login, "revoke")
-        finish("qa_api", account_id, 3, True)
+        finish("factory", account_id, 3, True)
         test_login, test_id = create_test_record("stage", expired=True)
         finish("chat_stage", test_id, 1, True)
-        self.assertTrue(revoke_test_record(test_id))
+        revoke_test_record(test_id)
         run("registry_admin", "SELECT access.admin_set_paid(false)")
         run("registry_admin", "SELECT access.admin_set_paid(true)")
 
@@ -1722,7 +1601,7 @@ class Journal(RegistryCase):
         )
         for row in rows:
             app, environment, event, event_account, result, reason = row
-            self.assertIn(app, {"chat", "factory", "qa", "qa_runner", "admin"})
+            self.assertIn(app, {"chat", "factory", "admin"})
             self.assertIn(environment, {None, "stage", "prod"})
             self.assertIn(result, {"ok", "denied"})
             if reason == "unknown_login":

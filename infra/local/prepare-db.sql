@@ -4,9 +4,6 @@
 \getenv registry_admin_password REGISTRY_ADMIN_PASSWORD
 \set factory_password ''
 \getenv factory_password FACTORY_DB_PASSWORD
-\getenv qa_api_password QA_API_PASSWORD
-\set qa_runner_password ''
-\getenv qa_runner_password QA_RUNNER_PASSWORD
 
 BEGIN;
 
@@ -27,9 +24,20 @@ WHERE EXISTS (SELECT FROM pg_namespace WHERE nspname = 'chat_demo_a')
 
 SELECT format('CREATE ROLE %I', name)
 FROM (VALUES
-  ('chat_stage'), ('chat_prod'), ('registry_owner'), ('registry_admin'), ('factory'), ('qa_api'), ('qa_runner')
+  ('chat_stage'), ('chat_prod'), ('registry_owner'), ('registry_admin'), ('factory')
 ) AS wanted (name)
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = name)
+\gexec
+
+SELECT format('CREATE ROLE %I', name)
+FROM (VALUES ('qa_api'), ('qa_runner')) AS wanted (name)
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = name)
+  AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname = 'access')
+\gexec
+
+SELECT format('ALTER ROLE %I NOLOGIN PASSWORD NULL', rolname)
+FROM pg_roles
+WHERE rolname IN ('qa_api', 'qa_runner')
 \gexec
 
 ALTER ROLE chat_stage LOGIN PASSWORD :'stage_password';
@@ -48,17 +56,6 @@ ALTER ROLE factory LOGIN PASSWORD :'factory_password';
 \else
 ALTER ROLE factory NOLOGIN;
 \endif
-\if :{?qa_api_password}
-ALTER ROLE qa_api LOGIN PASSWORD :'qa_api_password';
-\else
-ALTER ROLE qa_api NOLOGIN;
-\endif
-SELECT :'qa_runner_password' <> '' AS runner_login \gset
-\if :runner_login
-ALTER ROLE qa_runner LOGIN PASSWORD :'qa_runner_password';
-\else
-ALTER ROLE qa_runner NOLOGIN;
-\endif
 
 CREATE SCHEMA IF NOT EXISTS access AUTHORIZATION registry_owner;
 CREATE SCHEMA IF NOT EXISTS environments AUTHORIZATION registry_owner;
@@ -71,8 +68,6 @@ VALUES
   ('chat_stage', 'chat', 'stage'),
   ('chat_prod', 'chat', 'prod'),
   ('factory', 'factory', NULL),
-  ('qa_api', 'qa', NULL),
-  ('qa_runner', 'qa_runner', NULL),
   ('registry_admin', 'admin', NULL)
 ON CONFLICT (role_name) DO UPDATE
 SET app = excluded.app, environment = excluded.environment

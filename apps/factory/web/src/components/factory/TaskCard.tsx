@@ -468,12 +468,6 @@ export function TaskCard({
           {releases.length > 0 && !awaitingRelease && (
             <a id="task-releases" href="#releases" className="textlink" onClick={onOpenQueue}>Очередь и история выпусков<Icon name="arrow" /></a>
           )}
-          {(task.head_sha || task.merge_sha) && (
-            <div className="no-link">
-              <h3><Icon name="qa" />QA Studio</h3>
-              <p>Нет данных о проверке этой сборки.</p>
-            </div>
-          )}
           {showCancel && (
             <div className="cancel">
               <ConfirmButton

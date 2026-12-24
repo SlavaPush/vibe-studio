@@ -1,9 +1,0 @@
-[Unit]
-Description=QA Studio repository copies update every minute
-
-[Timer]
-OnCalendar=minutely
-AccuracySec=1s
-
-[Install]
-WantedBy=timers.target
